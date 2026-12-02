@@ -28,7 +28,7 @@ Assistant de prospection B2B de SK Automation, inspiré de sm-agency-assistant. 
 L'outil tourne alors sans ordinateur allumé : interface et API sur Netlify, base de données et connexion sur Supabase.
 Une tâche planifiée réveille l'autopilote toutes les 5 minutes : envois, relances, lecture des réponses, chasse du jour.
 Les chasses s'exécutent en arrière-plan (fonction Netlify de 15 minutes, relancée tant qu'il reste des entreprises à analyser).
-Les offres gratuites de Netlify et de Supabase suffisent pour démarrer ; surveille la consommation des fonctions dans Netlify (Usage) les premières semaines.
+Les offres gratuites de Netlify et de Supabase suffisent. Sur Netlify (300 crédits par mois, plafond strict : le site se met en pause s'il est atteint), chaque mise en ligne coûte 15 crédits et le calcul des fonctions 10 crédits par Go-heure. Pour rester bas : la tâche planifiée ne tourne que les jours ouvrés de 6 h à 20 h UTC, elle ne réveille le worker que s'il y a du travail, et les changements de documentation ou de tests ne redéploient pas le site. Compter environ 100 crédits par mois en régime normal ; regrouper les mises à jour du code.
 
 ### 1. Supabase (5 minutes)
 

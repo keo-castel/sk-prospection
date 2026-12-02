@@ -218,6 +218,24 @@ async function sendStep(s, now) {
   }
 }
 
+// Y a-t-il du travail ? Vérification légère faite par la tâche planifiée avant de lancer le worker
+// (le worker en arrière-plan consomme du temps de calcul Netlify, même pour ne rien faire).
+export async function needsWorker(now = new Date()) {
+  const s = await db.settings();
+  const local = localParts(now, s.timezone);
+  const st = await db.getState('autopilot');
+  if (await db.jobsPending('enrich')) return 'chasse en cours';
+  if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
+    && (!s.joursOuvres || ![0, 6].includes(local.weekday))) return 'chasse du jour';
+  const enCours = await db.countProspects({ statut: ['envoye', 'relance'], a_repondu: false });
+  if (imapConfigured() && enCours && (!st.lastInbox || now - new Date(st.lastInbox) > INBOX_EVERY_MS)) return 'relève du courrier';
+  if (st.running && inWindow(s, now) && Date.now() >= (st.nextAt || 0)) {
+    if (await db.countProspects({ statut: 'approuve' })) return 'message à envoyer';
+    if (s.autoRelance && (await db.stats()).relancesDues) return 'relance à envoyer';
+  }
+  return null;
+}
+
 // jobs : vider aussi la file de la chasse (fonction en arrière-plan) jusqu'à deadline.
 export async function tick({ deadline = Date.now() + 25_000, jobs = false } = {}) {
   const s = await db.settings();

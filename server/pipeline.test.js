@@ -203,3 +203,20 @@ test('bureau : les agents racontent leur travail, le fil ne renvoie que les nouv
   const next = await api.handle({ method: 'GET', path: '/activity', query: { after: String(maxId) } });
   assert.deepEqual(next.json.events.map((e) => e.msg), ['Test']);
 });
+
+test('tâche planifiée : le worker n\'est réveillé que s\'il y a du travail', async () => {
+  const autopilot = await import('./autopilot.js');
+  await db.updateSettings({ dailyHunt: { enabled: false } });
+  await db.setState('autopilot', { running: false });
+  for (const p of await db.listProspects({ statut: 'approuve' })) await db.updateProspect(p.id, { statut: 'ecarte' });
+  assert.equal(await autopilot.needsWorker(), null);
+  const p = await db.addProspect({ nom: 'Fil', siren: '777', email: 'a@fil.fr', canal: 'email', statut: 'approuve', score: 80 });
+  assert.equal(await autopilot.needsWorker(), null, 'autopilote arrêté : rien à faire');
+  await db.setState('autopilot', { running: true, nextAt: 0 });
+  await db.updateSettings({ joursOuvres: false, activeFrom: 0, activeTo: 24 });
+  assert.equal(await autopilot.needsWorker(), 'message à envoyer');
+  await db.addJobs([{ type: 'enrich', payload: {} }]);
+  assert.equal(await autopilot.needsWorker(), 'chasse en cours');
+  await db.cancelJobs('enrich');
+  await db.deleteProspect(p.id);
+});
