@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 process.env.SMTP_HOST = 'json';
 process.env.SMTP_USER = 'keo@sk-automation.fr';
-process.env.SMTP_PASS = 'x';
+process.env.SMTP_PASS = 'mdp-secret-de-test-9f3a';
 for (const k of ['GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'TAVILY_API_KEY', 'IMAP_HOST', 'BREVO_API_KEY', 'SUPABASE_URL', 'VITE_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']) delete process.env[k];
 process.env.AI_PROVIDER = 'gemini';
 
@@ -181,3 +181,14 @@ test('file et verrous : une tâche n\'est donnée qu\'une fois', async () => {
 });
 
 test.after(() => { globalThis.fetch = real; });
+
+test('tester les connexions : chaque service rapporte son état sans exposer de clé', async () => {
+  process.env.SMTP_HOST = 'json';
+  const r = await call('POST', '/check');
+  const byLabel = Object.fromEntries(r.map((c) => [c.label.split(' (')[0], c]));
+  assert.equal(byLabel.IA.skipped, true);
+  assert.equal(byLabel['Recherche web'].skipped, true);
+  assert.equal(byLabel['Envoi des e-mails'].ok, true);
+  assert.equal(byLabel['Lecture des réponses'].skipped, true);
+  assert.ok(!JSON.stringify(r).includes(process.env.SMTP_PASS));
+});

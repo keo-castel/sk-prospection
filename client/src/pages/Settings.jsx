@@ -1,11 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { Field } from '../ui.jsx';
+import { Field, Spinner } from '../ui.jsx';
 
 export default function Settings({ status, notify, refresh }) {
   const [s, setS] = useState(null);
   const [opp, setOpp] = useState([]);
   const [newOpp, setNewOpp] = useState('');
+  const [checks, setChecks] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const runChecks = async () => {
+    setChecking(true);
+    try { setChecks(await api.post('/check')); } catch (err) { notify(err.message, true); } finally { setChecking(false); }
+  };
 
   useEffect(() => {
     api.get('/settings').then(setS);
@@ -102,8 +108,21 @@ export default function Settings({ status, notify, refresh }) {
       </div>
 
       <div className="card">
-        <p className="eyebrow">Connexions</p>
-        <div className="signals">
+        <div className="row between">
+          <p className="eyebrow" style={{ margin: 0 }}>Connexions</p>
+          <button className="btn sm" disabled={checking} onClick={runChecks}>{checking ? <Spinner /> : null}Tester les connexions</button>
+        </div>
+        {checks && (
+          <div className="stack" style={{ gap: 6, margin: '12px 0' }}>
+            {checks.map((c) => (
+              <div key={c.label} className={`chk ${c.ok ? '' : c.skipped ? 'warn' : 'bad'}`}>
+                <span>{c.ok ? '✓' : c.skipped ? '–' : '✕'}</span>
+                <span><b style={{ color: 'var(--cream)' }}>{c.label}</b> : {c.detail}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="signals" style={{ marginTop: 10 }}>
           <div>IA : <b>{status?.ai.label} {status?.ai.configured ? `(${status.ai.model})` : '— clé manquante'}</b></div>
           <div>Recherche de sites : <b>{status?.search.configured ? 'Tavily' : status?.ai.configured && status.ai.provider !== 'ollama' ? 'IA (recherche web)' : 'aucune'}</b></div>
           <div>Envoi : <b>{status?.autopilot.smtp ? status.autopilot.from : 'non configuré'}</b></div>

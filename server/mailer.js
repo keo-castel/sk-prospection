@@ -105,3 +105,18 @@ export async function checkInbox(prospects) {
   }
   return { replies, bounces };
 }
+
+// Test de connexion à la boîte de réception (Réglages → Tester les connexions).
+export async function verifyImap() {
+  if (!imapConfigured()) throw new Error('IMAP non configuré');
+  const client = new ImapFlow({
+    host: process.env.IMAP_HOST,
+    port: +(process.env.IMAP_PORT || 993),
+    secure: true,
+    auth: { user: process.env.IMAP_USER || process.env.SMTP_USER, pass: process.env.IMAP_PASS || process.env.SMTP_PASS },
+    logger: false,
+  });
+  await client.connect();
+  await client.logout().catch(() => {});
+  return true;
+}

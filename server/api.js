@@ -3,11 +3,11 @@
 import * as db from './db.js';
 import * as autopilot from './autopilot.js';
 import * as pipeline from './pipeline.js';
-import { aiInfo } from './ai/providers.js';
+import { aiInfo, generateJSON } from './ai/providers.js';
 import { suggestReply } from './ai/tasks.js';
-import { searchConfigured, searchQuota, refreshQuota } from './websearch.js';
+import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
-import { verifySmtp, sendEmail, fromAddress } from './mailer.js';
+import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
 import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, callScript, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX } from './rules.js';
 
@@ -213,6 +213,34 @@ route('GET', '/autopilot', async () => ({ ...(await autopilot.autopilotState()),
 route('POST', '/autopilot/start', async () => { await autopilot.start(); await kick(); return autopilot.autopilotState(); });
 route('POST', '/autopilot/stop', async () => { await autopilot.stop(); return autopilot.autopilotState(); });
 route('POST', '/autopilot/inbox', () => autopilot.syncInbox());
+// Vérifie chaque service depuis le serveur (les clés restent côté serveur, seules les erreurs remontent).
+route('POST', '/check', async () => {
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('pas de réponse (délai dépassé)')), ms))]);
+  const run = async (label, configured, fn) => {
+    if (!configured) return { label, ok: false, skipped: true, detail: 'non configuré' };
+    try {
+      return { label, ok: true, detail: (await withTimeout(fn(), 25000)) || 'OK' };
+    } catch (err) {
+      return { label, ok: false, detail: err.message.slice(0, 300) };
+    }
+  };
+  const ai = aiInfo();
+  return Promise.all([
+    run(`IA (${ai.label} · ${ai.model})`, ai.configured, async () => {
+      const r = await generateJSON({ system: 'Réponds en JSON.', prompt: 'Réponds {"ok": true}.', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] } });
+      return r?.ok ? 'répond correctement' : 'répond';
+    }),
+    run('Recherche web (Tavily)', searchConfigured(), checkTavily),
+    run("Annuaire des entreprises", true, async () => {
+      const res = await fetch('https://recherche-entreprises.api.gouv.fr/search?q=renault&per_page=1', { signal: AbortSignal.timeout(15000) });
+      if (!res.ok) throw new Error(`répond ${res.status}`);
+      return 'joignable';
+    }),
+    run(`Envoi des e-mails (${fromAddress() || 'SMTP'})`, smtpConfigured(), async () => { await verifySmtp(); return 'connexion acceptée'; }),
+    run('Lecture des réponses (IMAP)', imapConfigured(), async () => { await verifyImap(); return 'connexion acceptée'; }),
+  ]);
+});
+
 route('POST', '/autopilot/test-email', async () => {
   await verifySmtp();
   await sendEmail({ to: fromAddress(), subject: 'Test SK Prospection', text: "Si tu lis ceci, la boîte d'envoi est bien configurée." });

@@ -90,3 +90,14 @@ export async function findLinkedIn(p) {
   }
   return null;
 }
+
+// Test de la clé (Réglages → Tester les connexions) : lit le compteur de crédits, gratuit.
+export async function checkTavily() {
+  if (!searchConfigured()) throw new Error('TAVILY_API_KEY absente');
+  const res = await fetch('https://api.tavily.com/usage', { headers: { Authorization: `Bearer ${process.env.TAVILY_API_KEY}` }, signal: AbortSignal.timeout(10000) });
+  if (res.status === 401 || res.status === 403) throw new Error('clé refusée par Tavily (vérifie TAVILY_API_KEY)');
+  if (!res.ok) throw new Error(`Tavily répond ${res.status}`);
+  await refreshQuota();
+  const q = searchQuota();
+  return q.limit != null ? `${q.used} / ${q.limit} recherches utilisées ce mois-ci` : 'clé acceptée';
+}
