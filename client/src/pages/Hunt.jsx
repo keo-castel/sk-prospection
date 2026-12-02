@@ -10,7 +10,15 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
   const [max, setMax] = useState(25);
   const [busy, setBusy] = useState(false);
   const [manual, setManual] = useState({ siren: '', site: '', nom: '', ville: '' });
-  const hunt = status?.hunt;
+  const [hunt, setHunt] = useState(status?.hunt || null);
+
+  // Journal complet de la chasse (le statut général n'en garde que les dernières lignes).
+  useEffect(() => {
+    const load = () => api.get('/hunt').then(setHunt).catch(() => {});
+    load();
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, []);
 
   useEffect(() => {
     api.get('/settings').then((st) => {
@@ -27,8 +35,8 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
   const launch = async () => {
     setBusy(true);
     try {
-      await api.post('/hunt', { secteurs, zones: zones.split(/[,;]+/).map((z) => z.trim()).filter(Boolean), tranches, max, remember: true });
-      notify('Chasse lancée');
+      setHunt(await api.post('/hunt', { secteurs, zones: zones.split(/[,;]+/).map((z) => z.trim()).filter(Boolean), tranches, max, remember: true }));
+      notify('Chasse lancée : les entreprises sont analysées en arrière-plan');
       refresh();
     } catch (err) {
       notify(err.message, true);
@@ -108,7 +116,9 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
               <>
                 <div className="row between" style={{ margin: '10px 0 6px' }}>
                   <span>{hunt.examined} / {hunt.target} analysées · <b>{hunt.added}</b> ajoutées</span>
-                  {!hunt.running && <button className="btn sm" onClick={() => go('review')}>Voir les messages</button>}
+                  {hunt.running
+                    ? <button className="btn sm danger" onClick={async () => setHunt(await api.post('/hunt/cancel'))}>Arrêter</button>
+                    : <button className="btn sm" onClick={() => go('review')}>Voir les messages</button>}
                 </div>
                 <div className="bar"><div style={{ width: `${hunt.running ? pct : 100}%` }} /></div>
                 <div className="log" style={{ marginTop: 12 }}>

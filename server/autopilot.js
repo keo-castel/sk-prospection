@@ -1,154 +1,156 @@
 // Autopilote : envoie seul les messages approuvés et les relances, lit les réponses, relance la chasse chaque jour.
-// Garde-fous : plafond quotidien avec montée en charge, heures de bureau, délai aléatoire entre deux envois,
+// Fonctionne par « tours » (tick) : toutes les 5 minutes sur Netlify (tâche planifiée), toutes les 30 secondes en local.
+// Garde-fous : plafond quotidien avec montée en charge, heures de bureau (heure de Paris), délai aléatoire entre deux envois,
 // liste d'opposition, un seul contact par entreprise, pause automatique si trop d'e-mails reviennent en erreur.
 import * as db from './db.js';
 import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress } from './mailer.js';
 import { sendSms, smsConfigured } from './sms.js';
 import { relanceDue, relanceText, doitStopper, mobileOf } from './rules.js';
-import { validate, runHunt, huntRunning } from './pipeline.js';
+import { validate, startHunt, processJobs } from './pipeline.js';
 
-const TICK_MS = 30_000;
-const INBOX_EVERY_MS = 10 * 60_000;
-const state = { running: false, nextAt: null, pausedReason: null, lastAction: null, lastInbox: null, busy: false };
-let timer = null;
-
-const today = () => new Date().toISOString().slice(0, 10);
+const INBOX_EVERY_MS = 15 * 60_000;
 const rand = (a, b) => a + Math.random() * (b - a);
 
-export function emailCap() {
-  const s = db.settings();
-  return s.warmup ? Math.min(s.dailyCap, 10 + 5 * db.sendingDays()) : s.dailyCap;
-}
-
-export function inWindow(now = new Date()) {
-  const s = db.settings();
-  const day = now.getDay();
-  if (s.joursOuvres && (day === 0 || day === 6)) return false;
-  const h = now.getHours() + now.getMinutes() / 60;
-  return h >= s.activeFrom && h < s.activeTo;
-}
-
-export const autopilotState = () => {
-  const s = db.settings();
+// Heure locale (Europe/Paris par défaut), quel que soit le fuseau du serveur.
+export function localParts(date, timeZone = 'Europe/Paris') {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date).map((x) => [x.type, x.value]));
   return {
-    ...state,
+    weekday: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday),
+    hour: +parts.hour + +parts.minute / 60,
+    ymd: `${parts.year}-${parts.month}-${parts.day}`,
+  };
+}
+
+export function inWindow(s, now = new Date()) {
+  const { weekday, hour } = localParts(now, s.timezone);
+  if (s.joursOuvres && (weekday === 0 || weekday === 6)) return false;
+  return hour >= s.activeFrom && hour < s.activeTo;
+}
+
+export async function emailCap(s) {
+  return s.warmup ? Math.min(s.dailyCap, 10 + 5 * (await db.sendingDays())) : s.dailyCap;
+}
+
+export async function autopilotState() {
+  const s = await db.settings();
+  const [st, cap, sentToday, smsToday] = await Promise.all([db.getState('autopilot'), emailCap(s), db.sentToday('email'), db.sentToday('sms')]);
+  return {
+    running: !!st.running,
+    nextAt: st.nextAt || null,
+    pausedReason: st.pausedReason || null,
+    lastAction: st.lastAction || null,
+    lastInbox: st.lastInbox || null,
     dryRun: s.dryRun,
-    emailCap: emailCap(),
-    sentToday: db.sentToday('email'),
-    smsToday: db.sentToday('sms'),
+    emailCap: cap,
+    sentToday,
+    smsToday,
     smsCap: s.smsDailyCap,
-    inWindow: inWindow(),
+    inWindow: inWindow(s),
     smtp: smtpConfigured(),
     imap: imapConfigured(),
     sms: s.sms && smsConfigured(),
     from: fromAddress(),
+    storage: db.storeKind(),
   };
-};
-
-export function start() {
-  if (!smtpConfigured()) throw Object.assign(new Error("Configure d'abord la boîte d'envoi (SMTP) dans .env"), { status: 400 });
-  state.running = true;
-  state.pausedReason = null;
-  state.nextAt ||= Date.now();
-  db.updateSettings({ autopilotOn: true });
-  db.log(`Autopilote démarré${db.settings().dryRun ? ' (mode test : les e-mails arrivent dans ta propre boîte)' : ''}`);
 }
 
-export function stop(reason = null) {
-  state.running = false;
-  state.pausedReason = reason;
-  db.updateSettings({ autopilotOn: false });
-  db.log(reason ? `Autopilote en pause : ${reason}` : 'Autopilote arrêté', reason ? 'error' : 'info');
+export async function start() {
+  if (!smtpConfigured()) throw Object.assign(new Error("Configure d'abord la boîte d'envoi (SMTP_HOST, SMTP_USER, SMTP_PASS)"), { status: 400 });
+  await db.setState('autopilot', { running: true, pausedReason: null, nextAt: Date.now() });
+  await db.log(`Autopilote démarré${(await db.settings()).dryRun ? ' (mode test : les e-mails arrivent dans ta propre boîte)' : ''}`);
+}
+
+export async function stop(reason = null) {
+  await db.setState('autopilot', { running: false, pausedReason: reason });
+  await db.log(reason ? `Autopilote en pause : ${reason}` : 'Autopilote arrêté', reason ? 'error' : 'info');
 }
 
 // ---------- Envois ----------
-
-const senderName = () => {
-  const s = db.settings().sender;
-  return [s.nom, s.societe].filter(Boolean).join(' · ');
-};
+const senderName = (s) => [s.sender.nom, s.sender.societe].filter(Boolean).join(' · ');
 
 // Premier message (e-mail ou SMS). force : envoi manuel immédiat (hors plages et délais, mais jamais hors règles).
 export async function sendFirst(p, { force = false } = {}) {
-  const s = db.settings();
-  const validation = validate(p);
+  const s = await db.settings();
+  const validation = await validate(p);
   if (!validation.ok) {
-    db.updateProspect(p.id, { statut: 'a_valider', validation }, `Renvoyé en relecture : ${validation.errors[0]}`);
+    await db.updateProspect(p.id, { statut: 'a_valider', validation }, `Renvoyé en relecture : ${validation.errors[0]}`);
     throw new Error(`Message non conforme : ${validation.errors.join(' ; ')}`);
   }
   if (p.canal === 'sms') {
     const to = mobileOf(p);
-    if (db.isOpposed(to)) throw new Error('Numéro dans la liste d\'opposition');
+    if (await db.isOpposed(to)) throw new Error("Numéro dans la liste d'opposition");
     if (s.dryRun && !force) {
-      db.updateProspect(p.id, { test_at: new Date().toISOString() }, 'SMS simulé (mode test)');
-      db.log(`[TEST] SMS pour ${p.nom} (${to}) : ${p.sms}`);
+      await db.updateProspect(p.id, { test_at: new Date().toISOString() }, 'SMS simulé (mode test)');
+      await db.log(`[TEST] SMS pour ${p.nom} (${to}) : ${p.sms}`);
       return { test: true };
     }
     const r = await sendSms({ to, content: p.sms });
-    db.countSend('sms');
-    db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `SMS envoyé à ${to}`);
-    db.log(`SMS envoyé à ${p.nom} (${to})`);
+    await db.countSend('sms');
+    await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `SMS envoyé à ${to}`);
+    await db.log(`SMS envoyé à ${p.nom} (${to})`);
     return r;
   }
-  if (db.isOpposed(p.email)) {
-    db.updateProspect(p.id, { statut: 'stop' }, "Adresse dans la liste d'opposition");
+  if (await db.isOpposed(p.email)) {
+    await db.updateProspect(p.id, { statut: 'stop' }, "Adresse dans la liste d'opposition");
     throw new Error("Adresse dans la liste d'opposition");
   }
-  if (db.domainAlreadyContacted(p.email, p.id)) {
-    db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: 'Entreprise déjà contactée (même domaine)' }, 'Écarté : domaine déjà contacté');
+  if (await db.domainAlreadyContacted(p.email, p.id)) {
+    await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: 'Entreprise déjà contactée (même domaine)' }, 'Écarté : domaine déjà contacté');
     throw new Error('Une autre adresse de cette entreprise a déjà été contactée');
   }
   if (s.dryRun && !force) {
-    await sendEmail({ to: fromAddress(), subject: `[TEST → ${p.email}] ${p.objet}`, text: p.message, senderName: senderName() });
-    db.updateProspect(p.id, { test_at: new Date().toISOString() }, 'E-mail de test envoyé dans ta boîte');
-    db.log(`[TEST] E-mail pour ${p.nom} envoyé dans ta boîte (${p.email} n'a rien reçu)`);
+    await sendEmail({ to: fromAddress(), subject: `[TEST → ${p.email}] ${p.objet}`, text: p.message, senderName: senderName(s) });
+    await db.updateProspect(p.id, { test_at: new Date().toISOString() }, 'E-mail de test envoyé dans ta boîte');
+    await db.log(`[TEST] E-mail pour ${p.nom} envoyé dans ta boîte (${p.email} n'a rien reçu)`);
     return { test: true };
   }
-  const r = await sendEmail({ to: p.email, subject: p.objet, text: p.message, senderName: senderName() });
-  db.countSend('email');
-  db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `E-mail envoyé à ${p.email}`);
-  db.log(`E-mail envoyé à ${p.nom} (${p.email})`);
+  const r = await sendEmail({ to: p.email, subject: p.objet, text: p.message, senderName: senderName(s) });
+  await db.countSend('email');
+  await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `E-mail envoyé à ${p.email}`);
+  await db.log(`E-mail envoyé à ${p.nom} (${p.email})`);
   return r;
 }
 
 export async function sendRelance(p) {
+  const s = await db.settings();
   const n = relanceDue(p) || (p.relances || []).length + 1;
-  const s = db.settings();
   const text = relanceText(p, n, s.sender);
-  if (db.isOpposed(p.email)) {
-    db.updateProspect(p.id, { statut: 'stop' }, "Relance annulée : liste d'opposition");
+  if (await db.isOpposed(p.email)) {
+    await db.updateProspect(p.id, { statut: 'stop' }, "Relance annulée : liste d'opposition");
     return null;
   }
   if (s.dryRun) {
-    await sendEmail({ to: fromAddress(), subject: `[TEST relance ${n} → ${p.email}] Re: ${p.objet}`, text, senderName: senderName() });
-    db.updateProspect(p.id, { test_at: new Date().toISOString() }, `Relance ${n} de test`);
+    await sendEmail({ to: fromAddress(), subject: `[TEST relance ${n} → ${p.email}] Re: ${p.objet}`, text, senderName: senderName(s) });
+    await db.updateProspect(p.id, { test_at: new Date().toISOString() }, `Relance ${n} de test`);
     return { test: true };
   }
-  const r = await sendEmail({ to: p.email, subject: `Re: ${p.objet}`, text, inReplyTo: p.message_id, senderName: senderName() });
-  db.countSend('email');
-  db.updateProspect(p.id, { statut: 'relance', relances: [...(p.relances || []), { date: new Date().toISOString(), message_id: r.messageId, texte: text }] }, `Relance ${n} envoyée`);
-  db.log(`Relance ${n} envoyée à ${p.nom}`);
+  const r = await sendEmail({ to: p.email, subject: `Re: ${p.objet}`, text, inReplyTo: p.message_id, senderName: senderName(s) });
+  await db.countSend('email');
+  await db.updateProspect(p.id, { statut: 'relance', relances: [...(p.relances || []), { date: new Date().toISOString(), message_id: r.messageId, texte: text }] }, `Relance ${n} envoyée`);
+  await db.log(`Relance ${n} envoyée à ${p.nom}`);
   return r;
 }
 
 const recentlyTested = (p) => p.test_at && Date.now() - new Date(p.test_at) < 20 * 3600_000;
 
 // Prochaine action : relances dues d'abord (elles ont plus de chances d'aboutir), puis premiers e-mails, puis SMS.
-export function nextAction() {
-  const s = db.settings();
-  const list = db.prospects();
-  const emailRoom = db.sentToday('email') < emailCap();
+export async function nextAction() {
+  const s = await db.settings();
+  const emailRoom = (await db.sentToday('email')) < (await emailCap(s));
   if (emailRoom && s.autoRelance) {
-    const r = list.find((p) => relanceDue(p) && p.email && !recentlyTested(p));
+    const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, light: true, order: 'date_envoi', limit: 1000 });
+    const r = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p));
     if (r) return { type: 'relance', p: r };
   }
   // Les meilleurs scores partent en premier.
-  const approved = list.filter((p) => p.statut === 'approuve' && !recentlyTested(p)).sort((a, b) => (b.score || 0) - (a.score || 0));
+  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p));
   if (emailRoom) {
     const e = approved.find((p) => p.canal === 'email');
     if (e) return { type: 'email', p: e };
   }
-  if (s.sms && smsConfigured() && db.sentToday('sms') < s.smsDailyCap) {
+  if (s.sms && smsConfigured() && (await db.sentToday('sms')) < s.smsDailyCap) {
     const m = approved.find((p) => p.canal === 'sms');
     if (m) return { type: 'sms', p: m };
   }
@@ -158,73 +160,79 @@ export function nextAction() {
 // ---------- Boîte de réception ----------
 export async function syncInbox() {
   if (!imapConfigured()) return { replies: 0, bounces: 0 };
-  const watched = db.prospects().filter((p) => ['envoye', 'relance'].includes(p.statut) && p.email && p.date_envoi && p.canal !== 'sms');
+  const watched = (await db.listProspects({ statut: ['envoye', 'relance'], envoye: true, light: true, order: 'date_envoi', limit: 300 }))
+    .filter((p) => p.email && p.canal !== 'sms');
   const { replies, bounces } = await checkInbox(watched);
   for (const r of replies) {
-    const p = db.getProspect(r.id);
+    const p = watched.find((x) => x.id === r.id);
     if (r.stop) {
-      db.addOpposition(p.email);
-      db.updateProspect(r.id, { statut: 'stop', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait }, 'A demandé à ne plus être contacté');
+      await db.addOpposition(p.email);
+      await db.updateProspect(r.id, { statut: 'stop', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait }, 'A demandé à ne plus être contacté');
     } else {
-      db.updateProspect(r.id, { statut: 'repondu', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait }, 'A répondu');
+      await db.updateProspect(r.id, { statut: 'repondu', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait }, 'A répondu');
     }
-    db.log(`Réponse de ${p.nom}${r.stop ? ' (stop)' : ''}`);
+    await db.log(`Réponse de ${p.nom}${r.stop ? ' (stop)' : ''}`);
   }
   for (const id of bounces) {
-    db.updateProspect(id, { statut: 'erreur', erreur: 'E-mail non distribué (adresse invalide)', bounce: true }, 'E-mail revenu en erreur');
+    await db.updateProspect(id, { statut: 'erreur', erreur: 'E-mail non distribué (adresse invalide)', bounce: true }, 'E-mail revenu en erreur');
   }
-  state.lastInbox = new Date().toISOString();
+  await db.setState('autopilot', { lastInbox: new Date().toISOString() });
   // Trop d'adresses invalides abîme la réputation de la boîte : pause.
-  const lastSent = db.prospects().filter((p) => p.date_envoi && p.canal !== 'sms').sort((a, b) => new Date(b.date_envoi) - new Date(a.date_envoi)).slice(0, 20);
+  const lastSent = (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 20 })).filter((p) => p.canal !== 'sms');
   const rate = lastSent.length ? lastSent.filter((p) => p.bounce).length / lastSent.length : 0;
-  if (state.running && lastSent.length >= 10 && rate > db.settings().maxBounceRate) {
-    stop(`${Math.round(rate * 100)} % des derniers e-mails sont revenus en erreur : vérifie la qualité des adresses avant de reprendre`);
+  const st = await db.getState('autopilot');
+  if (st.running && lastSent.length >= 10 && rate > (await db.settings()).maxBounceRate) {
+    await stop(`${Math.round(rate * 100)} % des derniers e-mails sont revenus en erreur : vérifie la qualité des adresses avant de reprendre`);
   }
   return { replies: replies.length, bounces: bounces.length };
 }
 
-// ---------- Boucle ----------
-async function tick() {
-  if (state.busy) return;
-  state.busy = true;
+// ---------- Un tour ----------
+async function sendStep(s, now) {
+  const st = await db.getState('autopilot');
+  if (!st.running || !inWindow(s, now) || Date.now() < (st.nextAt || 0)) return;
+  if (!(await db.lock('send', 120))) return;
   try {
-    const s = db.settings();
-    const now = new Date();
-    // Chasse quotidienne, une fois secteurs et zones choisis dans l'onglet Chasse (même autopilote arrêté : la file se remplit, rien ne part sans autopilote).
-    if (s.dailyHunt.enabled && s.huntConfigured && now.getHours() >= s.dailyHunt.hour && s.lastHuntDate !== today() && !huntRunning() && (!s.joursOuvres || ![0, 6].includes(now.getDay()))) {
-      db.updateSettings({ lastHuntDate: today() });
-      runHunt({}).catch((err) => db.log(`Chasse quotidienne : ${err.message}`, 'error'));
-    }
-    for (const p of db.prospects()) if (doitStopper(p)) db.updateProspect(p.id, { statut: 'stop' }, 'Sans réponse après 2 relances');
-    if (imapConfigured() && (!state.lastInbox || Date.now() - new Date(state.lastInbox) > INBOX_EVERY_MS)) {
-      await syncInbox().catch((err) => db.log(`Lecture des réponses impossible : ${err.message}`, 'error'));
-    }
-    if (!state.running || !inWindow(now) || Date.now() < (state.nextAt || 0)) return;
-    const action = nextAction();
+    const action = await nextAction();
     if (!action) return;
     try {
       if (action.type === 'relance') await sendRelance(action.p);
       else await sendFirst(action.p);
-      state.lastAction = { date: new Date().toISOString(), type: action.type, nom: action.p.nom };
+      await db.setState('autopilot', { lastAction: { date: new Date().toISOString(), type: action.type, nom: action.p.nom } });
     } catch (err) {
-      db.log(`${action.p.nom} : ${err.message}`, 'error');
-      if (/auth|login|credentials|535|534/i.test(err.message)) stop(`la boîte d'envoi refuse la connexion (${err.message})`);
-      else if (!/non conforme|opposition|déjà été contactée/.test(err.message)) db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message }, `Erreur d'envoi : ${err.message}`);
+      await db.log(`${action.p.nom} : ${err.message}`, 'error');
+      if (/auth|login|credentials|535|534/i.test(err.message)) await stop(`la boîte d'envoi refuse la connexion (${err.message})`);
+      else if (!/non conforme|opposition|déjà été contactée/.test(err.message)) await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message }, `Erreur d'envoi : ${err.message}`);
     }
-    state.nextAt = Date.now() + rand(s.minDelayMin, s.maxDelayMin) * 60_000;
+    await db.setState('autopilot', { nextAt: Date.now() + rand(s.minDelayMin, s.maxDelayMin) * 60_000 });
   } finally {
-    state.busy = false;
+    await db.unlock('send');
   }
 }
 
-export function initAutopilot() {
-  if (db.settings().autopilotOn && smtpConfigured()) {
-    state.running = true;
-    state.nextAt = Date.now() + 60_000;
-    db.log('Autopilote relancé au démarrage');
-  }
-  timer = setInterval(() => tick().catch((err) => console.error(err)), TICK_MS);
-  setTimeout(() => tick().catch((err) => console.error(err)), 3000);
-}
+// jobs : vider aussi la file de la chasse (fonction en arrière-plan) jusqu'à deadline.
+export async function tick({ deadline = Date.now() + 25_000, jobs = false } = {}) {
+  const s = await db.settings();
+  const now = new Date();
+  const local = localParts(now, s.timezone);
+  const st = await db.getState('autopilot');
 
-export const stopTimer = () => clearInterval(timer);
+  // Chasse quotidienne, une fois secteurs et zones choisis dans l'onglet Chasse (même autopilote arrêté :
+  // la file se remplit, rien ne part sans autopilote).
+  if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
+    && (!s.joursOuvres || ![0, 6].includes(local.weekday)) && (await db.lock('daily-hunt', 300))) {
+    await db.setState('autopilot', { lastHuntDate: local.ymd });
+    await startHunt({}).catch((err) => db.log(`Chasse quotidienne : ${err.message}`, 'error'));
+  }
+
+  // Fin de séquence : plus de réponse après la dernière relance.
+  const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, light: true, order: 'date_envoi', limit: 1000 });
+  for (const p of sent) if (doitStopper(p, now)) await db.updateProspect(p.id, { statut: 'stop' }, 'Sans réponse après 2 relances');
+
+  if (imapConfigured() && (!st.lastInbox || Date.now() - new Date(st.lastInbox) > INBOX_EVERY_MS) && (await db.lock('inbox', 600))) {
+    try { await syncInbox(); } catch (err) { await db.log(`Lecture des réponses impossible : ${err.message}`, 'error'); } finally { await db.unlock('inbox'); }
+  }
+
+  await sendStep(s, now);
+  if (jobs) await processJobs({ deadline });
+}

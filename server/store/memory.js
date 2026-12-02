@@ -1,0 +1,175 @@
+// Stockage local : un fichier JSON (data/db.json), écrit de façon atomique. Sert au mode « sur mon PC » et aux tests.
+// Même interface (asynchrone) que store/supabase.js.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { relanceDue } from '../rules.js';
+
+export function createMemoryStore(dataDir) {
+  const file = dataDir ? path.join(dataDir, 'db.json') : null;
+  let s = null;
+  const load = () => {
+    if (s) return s;
+    if (file && fs.existsSync(file)) s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    else s = {};
+    s.prospects ||= []; s.kv ||= {}; s.opposition ||= []; s.corrections ||= []; s.journal ||= []; s.envois ||= {}; s.jobs ||= []; s.locks ||= {};
+    // Ancien format (avant Supabase) : réglages à la racine.
+    if (s.settings && !s.kv.settings) { s.kv.settings = s.settings; delete s.settings; }
+    return s;
+  };
+  let timer = null;
+  const flush = () => {
+    clearTimeout(timer);
+    if (!s || !file) return;
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(s, null, 1));
+    fs.renameSync(`${file}.tmp`, file);
+  };
+  const save = () => { clearTimeout(timer); timer = setTimeout(flush, 50); };
+  if (file) process.on('exit', flush);
+  const clone = (x) => (x == null ? x : structuredClone(x));
+  const lc = (x) => (x || '').toLowerCase();
+  const asArr = (x) => (Array.isArray(x) ? x : [x]);
+
+  function match(p, f) {
+    if (f.statut != null && !asArr(f.statut).includes(p.statut)) return false;
+    if (f.secteur && p.secteur !== f.secteur) return false;
+    if (f.secteurs && !f.secteurs.includes(p.secteur)) return false;
+    if (f.canal && p.canal !== f.canal) return false;
+    if (f.a_repondu != null && !!p.a_repondu !== f.a_repondu) return false;
+    if (f.envoye != null && !!p.date_envoi !== f.envoye) return false;
+    if (f.siren && !asArr(f.siren).includes(p.siren)) return false;
+    if (f.email && lc(p.email) !== lc(f.email)) return false;
+    if (f.email_domain && !lc(p.email).endsWith(`@${lc(f.email_domain)}`)) return false;
+    if (f.site_domain && p.site_domain !== f.site_domain) return false;
+    if (f.linkedin_statut && !asArr(f.linkedin_statut).includes(p.linkedin_statut)) return false;
+    if (f.has_linkedin != null && !!p.linkedin_url !== f.has_linkedin) return false;
+    if (f.not_id && p.id === f.not_id) return false;
+    if (f.q) {
+      const n = lc(f.q);
+      if (![p.nom, p.ville, p.email, p.site, p.siren, p.dirigeant?.nom].some((v) => lc(v).includes(n))) return false;
+    }
+    return true;
+  }
+
+  const ORDERS = {
+    score: (a, b) => (b.score || 0) - (a.score || 0),
+    date_envoi: (a, b) => new Date(b.date_envoi || 0) - new Date(a.date_envoi || 0),
+    recent: (a, b) => new Date(b.date_ajout || 0) - new Date(a.date_ajout || 0),
+  };
+
+  return {
+    kind: 'local',
+    flush,
+    async pList(f = {}) {
+      let list = load().prospects.filter((p) => match(p, f));
+      list = list.sort(ORDERS[f.order || 'recent']);
+      if (f.limit) list = list.slice(0, f.limit);
+      return list.map((p) => {
+        const c = clone(p);
+        if (f.light) { delete c.audit; delete c.historique; }
+        return c;
+      });
+    },
+    async pCount(f = {}) { return load().prospects.filter((p) => match(p, f)).length; },
+    async pGet(id) { return clone(load().prospects.find((p) => p.id === id) || null); },
+    async pInsert(p) {
+      const row = { id: crypto.randomUUID(), ...p };
+      load().prospects.unshift(row);
+      save();
+      return clone(row);
+    },
+    async pUpdate(id, patch) {
+      const p = load().prospects.find((x) => x.id === id);
+      if (!p) return null;
+      Object.assign(p, clone(patch));
+      save();
+      return clone(p);
+    },
+    async pDelete(id) { const st = load(); st.prospects = st.prospects.filter((p) => p.id !== id); save(); },
+    async stats(now = new Date()) {
+      const list = load().prospects;
+      const count = (fn) => list.filter(fn).length;
+      const today = now.toISOString().slice(0, 10);
+      return {
+        total: list.length,
+        aValider: count((p) => p.statut === 'a_valider'),
+        aAppeler: count((p) => p.statut === 'a_appeler'),
+        approuves: count((p) => p.statut === 'approuve'),
+        envoyes: count((p) => p.date_envoi),
+        repondus: count((p) => p.a_repondu),
+        rdv: count((p) => ['rdv', 'devis', 'signe'].includes(p.statut)),
+        signes: count((p) => p.statut === 'signe'),
+        relancesDues: count((p) => relanceDue(p, now) > 0),
+        erreurs: count((p) => p.statut === 'erreur'),
+        linkedinAInviter: count((p) => p.linkedin_statut === 'a_inviter' && !['stop', 'refuse', 'signe', 'erreur'].includes(p.statut)),
+        linkedinConnectes: count((p) => p.linkedin_statut === 'connecte'),
+        linkedinInvitesAujourdhui: count((p) => (p.linkedin_invite_at || '').startsWith(today)),
+      };
+    },
+
+    async kvGet(key) { return clone(load().kv[key] ?? null); },
+    async kvSet(key, value) { load().kv[key] = clone(value); save(); },
+
+    async oppList() { return [...load().opposition]; },
+    async oppAdd(v) { const st = load(); if (!st.opposition.includes(v)) st.opposition.push(v); save(); },
+    async oppRemove(v) { const st = load(); st.opposition = st.opposition.filter((o) => o !== v); save(); },
+
+    async corrAdd(c) { const st = load(); st.corrections.unshift({ date: new Date().toISOString(), ...c }); st.corrections = st.corrections.slice(0, 200); save(); },
+    async corrList(groupe, limit) { return clone(load().corrections.filter((c) => !groupe || c.groupe === groupe).slice(0, limit)); },
+
+    async logAdd(msg, level) { const st = load(); st.journal.unshift({ date: new Date().toISOString(), msg, level }); st.journal = st.journal.slice(0, 300); save(); },
+    async logList(limit) { return clone(load().journal.slice(0, limit)); },
+
+    async sendGet(day, canal) { const v = load().envois[day]; return typeof v === 'number' ? (canal === 'email' ? v : 0) : v?.[canal] || 0; },
+    async sendInc(day, canal) {
+      const st = load();
+      const v = st.envois[day];
+      const c = typeof v === 'number' ? { email: v } : { ...v };
+      c[canal] = (c[canal] || 0) + 1;
+      st.envois[day] = c;
+      save();
+    },
+    async sendDays(beforeDay) {
+      return Object.entries(load().envois).filter(([d, v]) => d < beforeDay && (typeof v === 'number' ? v : v.email || 0) > 0).length;
+    },
+
+    async jobsAdd(items) {
+      const st = load();
+      for (const it of items) st.jobs.push({ id: crypto.randomUUID(), status: 'pending', priority: 0, attempts: 0, created_at: new Date().toISOString(), ...it });
+      save();
+    },
+    async jobClaim() {
+      const st = load();
+      const stale = Date.now() - 10 * 60_000;
+      const j = st.jobs
+        .filter((x) => x.status === 'pending' || (x.status === 'running' && new Date(x.started_at) < stale && x.attempts < 3))
+        .sort((a, b) => b.priority - a.priority || new Date(a.created_at) - new Date(b.created_at))[0];
+      if (!j) return null;
+      Object.assign(j, { status: 'running', started_at: new Date().toISOString(), attempts: j.attempts + 1 });
+      save();
+      return clone(j);
+    },
+    async jobDone(id, error = null) {
+      const st = load();
+      const j = st.jobs.find((x) => x.id === id);
+      if (j) Object.assign(j, { status: error ? 'failed' : 'done', error, finished_at: new Date().toISOString() });
+      st.jobs = st.jobs.filter((x) => x.status === 'pending' || x.status === 'running' || Date.now() - new Date(x.finished_at) < 86400_000);
+      save();
+    },
+    async jobsPending(type) {
+      const fresh = Date.now() - 10 * 60_000;
+      return load().jobs.filter((x) => (x.status === 'pending' || (x.status === 'running' && new Date(x.started_at) > fresh)) && (!type || x.type === type)).length;
+    },
+    async jobsCancel(type) { const st = load(); st.jobs = st.jobs.filter((x) => !(x.status === 'pending' && x.type === type)); save(); },
+
+    async lock(name, ttlSec) {
+      const st = load();
+      const now = Date.now();
+      if (st.locks[name] && st.locks[name] > now) return false;
+      st.locks[name] = now + ttlSec * 1000;
+      return true;
+    },
+    async unlock(name) { delete load().locks[name]; },
+  };
+}

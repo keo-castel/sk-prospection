@@ -1,0 +1,24 @@
+// Vérifie la session Supabase envoyée par le navigateur et réserve l'accès aux adresses de ALLOWED_EMAILS.
+import crypto from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
+
+export const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+let client;
+const supabase = () => (client ||= createClient(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } }));
+
+const allowed = () => (process.env.ALLOWED_EMAILS || '').split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
+
+export async function requireUser(req) {
+  if (!allowed().length) throw Object.assign(new Error("ALLOWED_EMAILS n'est pas réglé sur Netlify : ajoute ton adresse e-mail dans les variables d'environnement."), { status: 503 });
+  const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  if (!token) throw Object.assign(new Error("Tu n'es pas connecté"), { status: 401 });
+  const { data, error } = await supabase().auth.getUser(token);
+  if (error || !data?.user) throw Object.assign(new Error('Session expirée, reconnecte-toi'), { status: 401 });
+  if (!allowed().includes((data.user.email || '').toLowerCase())) throw Object.assign(new Error("Ce compte n'a pas accès à l'outil"), { status: 403 });
+  return data.user;
+}
+
+// Secret partagé entre l'API, la tâche planifiée et le worker (dérivé de la clé serveur : rien de plus à régler).
+export const workerSecret = () => process.env.WORKER_SECRET
+  || crypto.createHash('sha256').update(`skp-worker:${process.env.SUPABASE_SERVICE_ROLE_KEY || ''}`).digest('hex');

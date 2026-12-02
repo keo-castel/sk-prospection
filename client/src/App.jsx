@@ -22,7 +22,7 @@ const TABS = [
   ['settings', 'Réglages'],
 ];
 
-export default function App() {
+export default function App({ user, onLogout }) {
   const [tab, setTab] = useState(() => location.hash.slice(1) || 'home');
   const [status, setStatus] = useState(null);
   const [rules, setRules] = useState(null);
@@ -33,10 +33,11 @@ export default function App() {
     setTimeout(() => setToast(null), err ? 6000 : 2800);
   }, []);
 
-  const refresh = useCallback(() => api.get('/status').then(setStatus).catch(() => {}), []);
+  const [apiError, setApiError] = useState(null);
+  const refresh = useCallback(() => api.get('/status').then((s) => { setStatus(s); setApiError(null); }).catch((e) => setApiError(e.message)), []);
 
   useEffect(() => {
-    api.get('/rules').then(setRules);
+    api.get('/rules').then(setRules).catch((e) => setApiError(e.message));
     refresh();
     const t = setInterval(refresh, 8000);
     return () => clearInterval(t);
@@ -63,6 +64,7 @@ export default function App() {
             <span className="pill"><span className={`dot ${ap?.smtp ? 'on' : 'off'}`} /> E-mail</span>
           </div>
         )}
+        {user && <button className="btn sm ghost" title={user.email} onClick={onLogout}>Déconnexion</button>}
       </header>
       <nav className="nav">
         {TABS.map(([id, label, badge]) => {
@@ -75,6 +77,7 @@ export default function App() {
           );
         })}
       </nav>
+      {apiError && <div className="notice" style={{ marginTop: 20 }}>{apiError}</div>}
       {rules && (
         <main className="page">
           {tab === 'home' && <Home {...ctx} />}

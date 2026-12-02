@@ -1,12 +1,29 @@
+import { accessToken } from './supabase.js';
+
+async function headers(json) {
+  const h = json ? { 'Content-Type': 'application/json' } : {};
+  const token = await accessToken();
+  if (token) h.Authorization = `Bearer ${token}`;
+  return h;
+}
+
 async function call(method, url, body) {
-  const res = await fetch(`/api${url}`, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const res = await fetch(`/api${url}`, { method, headers: await headers(!!body), body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
   return data;
+}
+
+// Téléchargement d'un fichier de l'API (l'en-tête de connexion ne passe pas par un simple lien).
+export async function download(url) {
+  const res = await fetch(`/api${url}`, { headers: await headers(false) });
+  if (!res.ok) throw new Error(`Erreur ${res.status}`);
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || 'export.csv';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 export const api = {

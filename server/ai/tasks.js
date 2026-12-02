@@ -58,12 +58,11 @@ function facts(p) {
 
 // Premier message (e-mail + version SMS). Sans IA : modèles fixes de rules.js.
 export async function writeMessage(p, { useAI = true } = {}) {
-  const settings = db.settings();
+  const settings = await db.settings();
   const sender = settings.sender;
   if (!useAI || !aiReady()) return { ...templateMessage(p, sender), ia: false };
   const groupe = secteurById(p.secteur)?.groupe;
-  const corrections = db.corrections(groupe, 3);
-  const examples = db.winningExamples(groupe, secteurById, 2);
+  const [corrections, examples] = await Promise.all([db.corrections(groupe, 3), db.winningExamples(groupe, 2)]);
   const principal = besoinPrincipal(p.besoins);
   const prompt = [
     facts(p),
@@ -110,7 +109,7 @@ export async function findWebsiteAI(company) {
 
 // Réponse proposée quand un prospect a répondu.
 export async function suggestReply(p, reponseProspect) {
-  const settings = db.settings();
+  const settings = await db.settings();
   if (!aiReady()) throw new Error("Aucune IA configurée : ajoute une clé dans .env pour les suggestions de réponse.");
   const prix = Object.entries(settings.prix).filter(([, v]) => v).map(([k, v]) => `${OFFRES[k].label} : ${v}`).join(' ; ');
   const r = await generateJSON({

@@ -5,6 +5,8 @@ import { TRANCHES } from './sectors.js';
 const API = 'https://recherche-entreprises.api.gouv.fr';
 const GEO = 'https://geo.api.gouv.fr';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Service extérieur indisponible : erreur 502 (pas un bug de l'outil).
+const upstream = (message) => Object.assign(new Error(message), { status: 502 });
 
 let last = 0;
 async function throttled(url) {
@@ -16,15 +18,15 @@ async function throttled(url) {
     try {
       res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
     } catch (err) {
-      if (attempt === 2) throw new Error(`Annuaire des entreprises injoignable (${err.message})`);
+      if (attempt === 2) throw upstream(`Annuaire des entreprises injoignable (${err.message})`);
       await sleep(1500);
       continue;
     }
     if (res.status === 429) { await sleep(1500 * (attempt + 1)); continue; }
-    if (!res.ok) throw new Error(`Annuaire des entreprises : erreur ${res.status}`);
+    if (!res.ok) throw upstream(`Annuaire des entreprises : erreur ${res.status}`);
     return res.json();
   }
-  throw new Error('Annuaire des entreprises : trop de requêtes, réessaie dans une minute');
+  throw upstream('Annuaire des entreprises : trop de requêtes, réessaie dans une minute');
 }
 
 // Une zone saisie librement : « 76 » (département), « 76000 » (code postal) ou « Rouen » (commune).

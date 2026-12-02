@@ -1,0 +1,18 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  # Modules livrés tels quels (chargements dynamiques que l'empaqueteur ne suit pas toujours).
+  external_node_modules = ["@anthropic-ai/sdk", "@google/genai", "@supabase/supabase-js", "cheerio", "imapflow", "nodemailer"]
+
+# Application d'une seule page : toutes les adresses servent index.html (l'API /api/* est prise par la fonction).
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

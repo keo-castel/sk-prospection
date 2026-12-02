@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, STATUT_LABELS, CANAL_LABELS, fmtDate } from '../api.js';
+import { api, download, STATUT_LABELS, CANAL_LABELS, fmtDate } from '../api.js';
 import { StatutPill, ScorePill, Field, Spinner, copy, Empty } from '../ui.jsx';
 import { CompanyCard, AuditCard, MessageEditor, History } from '../Prospect.jsx';
 
@@ -55,7 +55,7 @@ export default function Tracker({ rules, notify, refresh }) {
           <h1 className="title">Suivi</h1>
           <p className="subtitle" style={{ margin: 0 }}>Tous les prospects, leurs envois, relances et réponses. Les réponses sont détectées seules si la boîte de réception est branchée (IMAP).</p>
         </div>
-        <a className="btn" href="/api/export.csv">Exporter (CSV)</a>
+        <button className="btn" onClick={() => download('/export.csv').catch((e) => notify(e.message, true))}>Exporter (CSV)</button>
       </div>
       <div className="row">
         <div className="chips">{FILTRES.map(([k, l]) => <button key={k} className={`chip ${filtre === k ? 'on' : ''}`} onClick={() => setFiltre(k)}>{l}</button>)}</div>

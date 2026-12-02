@@ -1,21 +1,17 @@
-// Bout en bout, sans réseau : annuaire et sites simulés, boîte d'envoi factice.
+// Bout en bout, sans réseau : annuaire et sites simulés, boîte d'envoi factice, stockage en mémoire.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import os from 'node:os';
-import fs from 'node:fs';
-import path from 'node:path';
 
-process.env.SKP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'skp-'));
 process.env.SMTP_HOST = 'json';
 process.env.SMTP_USER = 'keo@sk-automation.fr';
 process.env.SMTP_PASS = 'x';
-for (const k of ['GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'TAVILY_API_KEY', 'IMAP_HOST', 'BREVO_API_KEY']) delete process.env[k];
+for (const k of ['GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'TAVILY_API_KEY', 'IMAP_HOST', 'BREVO_API_KEY', 'SUPABASE_URL', 'VITE_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']) delete process.env[k];
 process.env.AI_PROVIDER = 'gemini';
 
-const company = (siren, nom, extra = {}) => ({
+const company = (siren, nom) => ({
   siren, nom_complet: nom, nom_raison_sociale: nom, tranche_effectif_salarie: '02',
-  siege: { siret: `${siren}00011`, activite_principale: '43.21A', code_postal: '76000', libelle_commune: 'ROUEN', adresse: `1 RUE X 76000 ROUEN` },
-  dirigeants: [{ type_dirigeant: 'personne physique', nom: nom.split(' ')[0], prenoms: 'PAUL' }], ...extra,
+  siege: { siret: `${siren}00011`, activite_principale: '43.21A', code_postal: '76000', libelle_commune: 'ROUEN', adresse: '1 RUE X 76000 ROUEN' },
+  dirigeants: [{ type_dirigeant: 'personne physique', nom: nom.split(' ')[0], prenoms: 'PAUL' }],
 });
 
 const SITE = `<html><head><title>Martin Électricité Rouen</title></head><body><h1>Martin Électricité</h1>
@@ -35,17 +31,26 @@ globalThis.fetch = async (url) => {
   throw new Error(`réseau coupé dans les tests : ${u}`);
 };
 
-let db; let pipeline; let autopilot; let mailer;
+let db; let api; let autopilot; let mailer; let pipeline;
+const call = async (method, path, body) => {
+  const r = await api.handle({ method, path, body, query: {} });
+  if (r.status >= 400) throw Object.assign(new Error(r.json.error), { status: r.status });
+  return r.json ?? r.text;
+};
+
 before(async () => {
   db = await import('./db.js');
-  pipeline = await import('./pipeline.js');
+  const { createMemoryStore } = await import('./store/memory.js');
+  db.useStore(createMemoryStore(null));
+  api = await import('./api.js');
   autopilot = await import('./autopilot.js');
   mailer = await import('./mailer.js');
-  db.updateSettings({ sender: { nom: 'Kéo Castel' } });
+  pipeline = await import('./pipeline.js');
+  await db.updateSettings({ sender: { nom: 'Kéo Castel' } });
 });
 
 test('ajout par le site : SIREN lu dans les mentions, audit, e-mail, message, approbation auto', async () => {
-  const p = await pipeline.addManual({ site: 'martin-elec.fr' });
+  const p = await call('POST', '/prospects', { site: 'martin-elec.fr' });
   assert.equal(p.siren, '222222222');
   assert.equal(p.secteur, 'electricite');
   assert.equal(p.email, 'contact@martin-elec.fr');
@@ -58,52 +63,121 @@ test('ajout par le site : SIREN lu dans les mentions, audit, e-mail, message, ap
 });
 
 test('doublon refusé', async () => {
-  await assert.rejects(pipeline.addManual({ site: 'martin-elec.fr' }), /Déjà dans la base/);
+  await assert.rejects(call('POST', '/prospects', { site: 'martin-elec.fr' }), /Déjà dans la base/);
 });
 
-test('chasse : entreprises sans site ni e-mail → à appeler, avec script', async () => {
-  await pipeline.runHunt({ secteurs: ['electricite'], zones: ['76'], max: 5 });
-  while (pipeline.huntRunning()) await new Promise((r) => setTimeout(r, 20));
-  const st = pipeline.huntState();
-  assert.equal(st.added, 2, JSON.stringify(st.log));
-  const durand = db.prospects().find((p) => p.siren === '111111111');
+test('chasse en file : l\'API remplit la file, le worker la vide, sans doublon', async () => {
+  let kicked = 0;
+  api.setKicker(() => { kicked++; });
+  const st = await call('POST', '/hunt', { secteurs: ['electricite'], zones: ['76'], max: 5, remember: true });
+  assert.equal(st.running, true);
+  assert.equal(st.pending, 2);
+  assert.equal(kicked, 1);
+  await assert.rejects(call('POST', '/hunt', { secteurs: ['electricite'], zones: ['76'] }), /déjà en cours/);
+  const done = await pipeline.processJobs({ deadline: Date.now() + 5 * 60_000 });
+  assert.equal(done, 2);
+  const after = await call('GET', '/hunt');
+  assert.equal(after.running, false);
+  assert.equal(after.added, 2);
+  assert.ok(after.finishedAt);
+  const durand = (await db.listProspects({ siren: '111111111' }))[0];
   assert.equal(durand.site, null);
-  assert.ok(['a_appeler', 'ecarte'].includes(durand.statut));
+  assert.equal(durand.statut, 'ecarte');
+  assert.match(durand.raison_ecart, /Aucun e-mail ni téléphone/);
+  assert.equal((await db.settings()).huntConfigured, true);
 });
 
-test('autopilote : envoi réel (boîte factice), compteur, pas de second contact', async () => {
-  const action = autopilot.nextAction();
-  assert.equal(action.type, 'email');
-  await autopilot.sendFirst(action.p);
-  const p = db.getProspect(action.p.id);
+test('statistiques de l\'accueil', async () => {
+  const st = await call('GET', '/status');
+  assert.equal(st.stats.total, 3);
+  assert.equal(st.stats.approuves, 1);
+  assert.equal(st.autopilot.storage, 'local');
+});
+
+test('autopilote : un tour en heures de bureau envoie le message approuvé, puis attend le délai', async () => {
+  await db.updateSettings({ joursOuvres: false, activeFrom: 0, activeTo: 24 });
+  await call('POST', '/autopilot/start');
+  await autopilot.tick();
+  const p = (await db.listProspects({ siren: '222222222' }))[0];
   assert.equal(p.statut, 'envoye');
   assert.equal(mailer.sentForTests.length, 1);
   assert.equal(mailer.sentForTests[0].to[0].address, 'contact@martin-elec.fr');
   assert.match(mailer.sentForTests[0].headers['List-Unsubscribe'], /mailto:keo@sk-automation.fr/);
-  assert.equal(db.sentToday('email'), 1);
-  assert.equal(autopilot.nextAction(), null);
+  assert.equal(await db.sentToday('email'), 1);
+  const st = await db.getState('autopilot');
+  assert.ok(st.nextAt > Date.now() + 2 * 60_000, 'délai aléatoire avant le prochain envoi');
+  await autopilot.tick();
+  assert.equal(mailer.sentForTests.length, 1, 'rien de plus pendant le délai');
+});
+
+test('hors heures de bureau : rien ne part', async () => {
+  await db.updateSettings({ activeFrom: 0, activeTo: 0 });
+  await db.setState('autopilot', { nextAt: 0 });
+  const p = await db.addProspect({ nom: 'Autre', siren: '444', email: 'contact@autre.fr', canal: 'email', statut: 'approuve', score: 90 });
+  await autopilot.tick();
+  assert.equal((await db.getProspect(p.id)).statut, 'approuve');
+  await db.deleteProspect(p.id);
+  await db.updateSettings({ activeFrom: 0, activeTo: 24 });
 });
 
 test('mode test : l\'e-mail arrive dans notre boîte, le prospect ne reçoit rien', async () => {
-  db.updateSettings({ dryRun: true });
-  const p = db.getProspect(db.prospects().find((x) => x.statut === 'envoye').id);
-  const fake = db.addProspect({ ...p, id: undefined, siren: '999', email: 'contact@autre.fr', statut: 'approuve', date_envoi: null });
+  await db.updateSettings({ dryRun: true });
+  const sent = (await db.listProspects({ siren: '222222222' }))[0];
+  const { id, ...rest } = sent;
+  const fake = await db.addProspect({ ...rest, siren: '999', email: 'contact@autre.fr', statut: 'approuve', date_envoi: null });
   await autopilot.sendFirst(fake);
   const last = mailer.sentForTests.at(-1);
   assert.equal(last.to[0].address, 'keo@sk-automation.fr');
   assert.match(last.subject, /^\[TEST → contact@autre\.fr\]/);
-  assert.equal(db.getProspect(fake.id).statut, 'approuve');
-  db.updateSettings({ dryRun: false });
+  assert.equal((await db.getProspect(fake.id)).statut, 'approuve');
+  await db.deleteProspect(fake.id);
+  await db.updateSettings({ dryRun: false });
 });
 
-test('relance J+4 : même fil (Re:), puis stop après 2 relances', async () => {
-  const p = db.prospects().find((x) => x.statut === 'envoye');
-  db.updateProspect(p.id, { date_envoi: new Date(Date.now() - 5 * 86400000).toISOString() });
-  await autopilot.sendRelance(db.getProspect(p.id));
+test('relance J+4 : même fil (Re:), puis arrêt automatique après 2 relances sans réponse', async () => {
+  const p = (await db.listProspects({ siren: '222222222' }))[0];
+  await db.updateProspect(p.id, { date_envoi: new Date(Date.now() - 5 * 86400000).toISOString() });
+  await db.setState('autopilot', { nextAt: 0 });
+  await autopilot.tick();
   const last = mailer.sentForTests.at(-1);
   assert.match(last.subject, /^Re: /);
   assert.ok(last.inReplyTo);
-  assert.equal(db.getProspect(p.id).statut, 'relance');
+  assert.equal((await db.getProspect(p.id)).statut, 'relance');
+  await db.updateProspect(p.id, { date_envoi: new Date(Date.now() - 18 * 86400000).toISOString(), relances: [{}, {}] });
+  await autopilot.tick();
+  assert.equal((await db.getProspect(p.id)).statut, 'stop');
 });
 
-test.after(() => { globalThis.fetch = real; db.flush(); });
+test('stop manuel : adresse ajoutée à la liste d\'opposition', async () => {
+  const p = (await db.listProspects({ siren: '222222222' }))[0];
+  await call('PATCH', `/prospects/${p.id}`, { statut: 'stop' });
+  assert.ok(await db.isOpposed('contact@martin-elec.fr'));
+  assert.ok(await db.isOpposed('quelquun@martin-elec.fr') === false);
+});
+
+test('export CSV', async () => {
+  const r = await api.handle({ method: 'GET', path: '/export.csv' });
+  assert.match(r.headers['Content-Type'], /text\/csv/);
+  assert.match(r.text, /Martin Electricite/);
+});
+
+test('heures de bureau calculées à l\'heure de Paris', () => {
+  const s = { timezone: 'Europe/Paris', joursOuvres: true, activeFrom: 9, activeTo: 18 };
+  assert.equal(autopilot.inWindow(s, new Date('2026-12-02T07:30:00Z')), false); // 8 h 30 à Paris
+  assert.equal(autopilot.inWindow(s, new Date('2026-12-02T08:30:00Z')), true); // 9 h 30 à Paris
+  assert.equal(autopilot.inWindow(s, new Date('2026-12-05T10:00:00Z')), false); // samedi
+});
+
+test('file et verrous : une tâche n\'est donnée qu\'une fois', async () => {
+  await db.addJobs([{ type: 'x', payload: {} }]);
+  const a = await db.claimJob();
+  const b = await db.claimJob();
+  assert.ok(a && !b);
+  await db.jobDone(a.id);
+  assert.equal(await db.lock('l', 60), true);
+  assert.equal(await db.lock('l', 60), false);
+  await db.unlock('l');
+  assert.equal(await db.lock('l', 60), true);
+});
+
+test.after(() => { globalThis.fetch = real; });

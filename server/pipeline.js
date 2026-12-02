@@ -1,15 +1,16 @@
 // Chaîne complète pour une entreprise : site → audit → coordonnées → besoins → score → canal → message → validation.
-// Et la chasse : interroger l'annuaire pour des secteurs × zones, puis passer chaque nouvelle entreprise dans la chaîne.
+// Chasse : l'annuaire donne les entreprises, elles entrent dans une file de travail (jobs) que le worker vide
+// (fonction Netlify en arrière-plan, ou boucle locale), 3 entreprises à la fois.
 import * as db from './db.js';
 import { searchCompanies, resolveZone, getCompany } from './sirene.js';
 import { auditSite, matchScore, rankEmails, normalizeUrl, domainOf } from './site.js';
 import { searchConfigured, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
-import { secteurById, secteurFromNaf, SECTEURS } from './sectors.js';
-import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, mobileOf, callScript, buildLinkedInNote, buildLinkedInMessage } from './rules.js';
+import { secteurById, secteurFromNaf } from './sectors.js';
+import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage } from './rules.js';
 import { smsConfigured } from './sms.js';
 
-const smsOn = () => db.settings().sms && smsConfigured();
+const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // ---------- Site officiel ----------
 async function findWebsite(company, log) {
@@ -55,29 +56,25 @@ async function linkedinFor(p, log) {
   return url;
 }
 
-function linkedinTexts(p) {
-  const sender = db.settings().sender;
-  return { linkedin_note: buildLinkedInNote(p, sender), linkedin_message: buildLinkedInMessage(p, sender) };
-}
+const linkedinTexts = (p, sender) => ({ linkedin_note: buildLinkedInNote(p, sender), linkedin_message: buildLinkedInMessage(p, sender) });
 
-// Champs dérivés (besoins, score, canal, contacts) recalculés après chaque changement de site ou d'e-mail.
-export function derive(p) {
+// Champs dérivés (besoins, score, canal) recalculés après chaque changement de site ou d'e-mail.
+export function derive(p, s) {
   const besoins = detectBesoins(p);
   const withBesoins = { ...p, besoins };
-  const canal = chooseCanal(withBesoins, { smsEnabled: smsOn() });
+  const canal = chooseCanal(withBesoins, { smsEnabled: s.sms && smsConfigured() });
   const score = scoreProspect(withBesoins);
   return { besoins, besoin_principal: besoinPrincipal(besoins), offres: offresPour(besoins), score, temperature: temperature(score), canal };
 }
 
-export function validate(p) {
-  const s = db.settings();
-  if (p.canal === 'sms') return validateSms(p.sms, p, { opposition: db.opposition() });
-  return validateMessage({ objet: p.objet, corps: p.message }, p, { sender: s.sender, opposition: db.opposition() });
+export async function validate(p) {
+  const [s, opposition] = await Promise.all([db.settings(), db.opposition()]);
+  if (p.canal === 'sms') return validateSms(p.sms, p, { opposition });
+  return validateMessage({ objet: p.objet, corps: p.message }, p, { sender: s.sender, opposition });
 }
 
 // Approbation automatique : validateur OK et aucun avertissement (détail non retrouvé, chiffre douteux…).
-function autoStatut(p, validation) {
-  const s = db.settings();
+function autoStatut(p, validation, s) {
   if (!p.email && !(p.phones || []).length) return { statut: 'ecarte', raison_ecart: p.linkedin_url ? 'Aucun e-mail ni téléphone (LinkedIn seulement)' : 'Aucun e-mail ni téléphone trouvé' };
   if (p.score < s.minScore) return { statut: 'ecarte', raison_ecart: `Score trop bas (${p.score} < ${s.minScore})` };
   if (p.canal === 'appel') return { statut: 'a_appeler' };
@@ -87,6 +84,7 @@ function autoStatut(p, validation) {
 
 // Données d'une entreprise → fiche complète prête à envoyer (ou à valider / appeler).
 export async function enrich(company, { siteUrl = null, log } = {}) {
+  const s = await db.settings();
   const secteur = company.secteur || secteurFromNaf(company.naf)?.id || null;
   let siteInfo;
   if (siteUrl) {
@@ -111,23 +109,24 @@ export async function enrich(company, { siteUrl = null, log } = {}) {
     phones: a?.phones || [],
     telephone: a?.phones?.[0] || null,
   };
-  Object.assign(p, derive(p));
+  Object.assign(p, derive(p, s));
   p.linkedin_url = await linkedinFor(p, log);
   p.linkedin_statut = p.linkedin_url ? 'a_inviter' : null;
-  Object.assign(p, linkedinTexts(p));
+  Object.assign(p, linkedinTexts(p, s.sender));
   // Pas de contact du tout : le message ne partira pas, inutile de payer l'IA (modèle fixe, réécrit si un contact est ajouté).
   const m = await writeMessage(p, { useAI: !!(p.email || p.phones.length) });
   Object.assign(p, { objet: m.objet, message: m.corps, message_ia: m.corps, sms: m.sms, accroche_detail: m.accroche_detail, ia: m.ia, ia_erreur: m.ia_erreur || null });
   if (m.besoin_principal) p.besoin_principal = m.besoin_principal;
-  if (p.canal === 'appel') p.script_appel = callScript(p, db.settings().sender);
-  p.validation = validate(p);
-  return { ...p, ...autoStatut(p, p.validation) };
+  if (p.canal === 'appel') p.script_appel = callScript(p, s.sender);
+  p.validation = await validate(p);
+  return { ...p, ...autoStatut(p, p.validation, s) };
 }
 
-// Après modification (site, e-mail, message) : recalcule et revalide sans réécrire le message.
+// Après modification (site, e-mail, message) : recalcule et revalide, réécrit le message si demandé.
 export async function refresh(id, { rewrite = false, reaudit = false } = {}) {
-  let p = db.getProspect(id);
-  if (!p) throw Object.assign(new Error('Fiche introuvable'), { status: 404 });
+  const s = await db.settings();
+  let p = await db.getProspect(id);
+  if (!p) throw fail(404, 'Fiche introuvable');
   const patch = {};
   if (reaudit && p.site) {
     try {
@@ -141,17 +140,17 @@ export async function refresh(id, { rewrite = false, reaudit = false } = {}) {
     }
   }
   p = { ...p, ...patch };
-  Object.assign(patch, derive(p));
+  Object.assign(patch, derive(p, s));
   p = { ...p, ...patch };
   if (rewrite) {
     const m = await writeMessage(p);
     Object.assign(patch, { objet: m.objet, message: m.corps, message_ia: m.corps, sms: m.sms, accroche_detail: m.accroche_detail, ia: m.ia, ia_erreur: m.ia_erreur || null });
     p = { ...p, ...patch };
   }
-  if (p.canal === 'appel') patch.script_appel = callScript(p, db.settings().sender);
-  Object.assign(patch, linkedinTexts(p));
+  if (p.canal === 'appel') patch.script_appel = callScript(p, s.sender);
+  Object.assign(patch, linkedinTexts(p, s.sender));
   if (p.linkedin_url && !p.linkedin_statut) patch.linkedin_statut = 'a_inviter';
-  patch.validation = validate({ ...p, ...patch });
+  patch.validation = await validate({ ...p, ...patch });
   return db.updateProspect(id, patch, rewrite ? 'Message réécrit' : reaudit ? 'Site réanalysé' : null);
 }
 
@@ -169,97 +168,128 @@ export async function addManual({ siren, site, nom, ville, secteur }) {
     company = results[0] || null;
   }
   if (!company) {
-    if (!nom && !site) throw Object.assign(new Error('Entreprise introuvable : indique un SIREN, un site ou un nom'), { status: 400 });
+    if (!nom && !site) throw fail(400, 'Entreprise introuvable : indique un SIREN, un site ou un nom');
     company = { siren: null, nom: nom || domainOf(normalizeUrl(site)), ville: ville || '' };
   }
   if (secteur) company.secteur = secteur;
-  const dup = db.findDuplicate({ siren: company.siren, site });
-  if (dup) throw Object.assign(new Error(`Déjà dans la base : ${dup.nom} (${dup.statut})`), { status: 409 });
+  const dup = await db.findDuplicate({ siren: company.siren, site });
+  if (dup) throw fail(409, `Déjà dans la base : ${dup.nom} (${dup.statut})`);
   const p = await enrich(company, { siteUrl: site || null });
   return db.addProspect({ ...p, source: 'manuel' });
 }
 
 // ---------- Chasse ----------
-const job = { running: false, startedAt: null, finishedAt: null, log: [], added: 0, examined: 0, target: 0, error: null };
-export const huntState = () => ({ ...job, log: job.log.slice(-80), searchQuota: searchQuota() });
-
-function jlog(msg) {
-  job.log.push({ date: new Date().toISOString(), msg });
-  if (job.log.length > 300) job.log.shift();
+// État affiché dans l'onglet Chasse (stocké en base : plusieurs fonctions peuvent y écrire).
+export async function huntState() {
+  const [st, pending] = await Promise.all([db.getState('hunt'), db.jobsPending('enrich')]);
+  return { log: [], added: 0, examined: 0, target: 0, ...st, running: pending > 0, pending, searchQuota: searchQuota() };
 }
 
-// Exécute une passe de chasse. Plusieurs entreprises sont analysées en parallèle (3 à la fois).
-export async function runHunt(params = {}) {
-  if (job.running) throw Object.assign(new Error('Une chasse est déjà en cours'), { status: 409 });
-  const s = db.settings();
+// Les écritures du journal de chasse passent l'une après l'autre (3 analyses en parallèle).
+let huntWrite = Promise.resolve();
+function huntUpdate(fn) {
+  huntWrite = huntWrite.then(async () => {
+    const st = await db.getState('hunt');
+    await db.setState('hunt', fn(st));
+  }).catch((err) => console.error('état de chasse :', err.message));
+  return huntWrite;
+}
+const logLine = (msg) => ({ date: new Date().toISOString(), msg });
+export const huntLog = (msg) => huntUpdate((st) => ({ ...st, log: [...(st.log || []), logLine(msg)].slice(-200) }));
+
+// Interroge l'annuaire et remplit la file. Rapide (quelques secondes) : l'analyse se fait ensuite dans le worker.
+export async function startHunt(params = {}) {
+  if (await db.jobsPending('enrich')) throw fail(409, 'Une chasse est déjà en cours');
+  const s = await db.settings();
   const secteurs = (params.secteurs?.length ? params.secteurs : s.hunt.secteurs).map(secteurById).filter(Boolean);
   const zones = params.zones?.length ? params.zones : s.hunt.zones;
   const tranches = params.tranches?.length ? params.tranches : s.hunt.tranches;
   const max = Math.max(1, Math.min(200, +(params.max || s.hunt.max)));
-  if (!secteurs.length) throw Object.assign(new Error('Choisis au moins un secteur'), { status: 400 });
-  if (!zones.length) throw Object.assign(new Error('Choisis au moins une zone (département, code postal ou ville)'), { status: 400 });
-  Object.assign(job, { running: true, startedAt: new Date().toISOString(), finishedAt: null, log: [], added: 0, examined: 0, target: max, error: null });
-  db.log(`Chasse lancée : ${secteurs.map((x) => x.label).join(', ')} · ${zones.join(', ')} · ${max} entreprises`);
-  (async () => {
-    try {
-      await refreshQuota();
-      const known = db.knownSirens();
-      const queue = [];
-      const resolved = [];
-      for (const z of zones) {
-        try { resolved.push(await resolveZone(z)); } catch (err) { jlog(err.message); }
+  if (!secteurs.length) throw fail(400, 'Choisis au moins un secteur');
+  if (!zones.length) throw fail(400, 'Choisis au moins une zone (département, code postal ou ville)');
+  const log = [];
+  const resolved = [];
+  for (const z of zones) {
+    try { resolved.push(await resolveZone(z)); } catch (err) { log.push(logLine(err.message)); }
+  }
+  // Répartition équitable : chaque couple secteur × zone fournit sa part.
+  const pairs = secteurs.flatMap((sec) => resolved.map((zone) => ({ sec, zone })));
+  const perPair = Math.ceil(max / Math.max(1, pairs.length));
+  const queue = [];
+  const seen = new Set();
+  for (const { sec, zone } of pairs) {
+    let got = 0;
+    for (let page = 1; got < perPair && page <= 10; page++) {
+      const r = await searchCompanies({ naf: sec.naf, zoneParams: zone.params, tranches, page });
+      if (page === 1) log.push(logLine(`${sec.label} · ${zone.label} : ${r.total} entreprises actives dans l'annuaire`));
+      const fresh = r.results.filter((c) => c.siren && !seen.has(c.siren));
+      const known = await db.knownSirens(fresh.map((c) => c.siren));
+      for (const c of fresh) {
+        seen.add(c.siren);
+        if (known.has(c.siren) || got >= perPair) continue;
+        queue.push({ ...c, secteur: sec.id });
+        got++;
       }
-      // Répartition équitable : chaque couple secteur × zone fournit sa part.
-      const pairs = secteurs.flatMap((sec) => resolved.map((zone) => ({ sec, zone, page: 1, done: false })));
-      const perPair = Math.ceil(max / Math.max(1, pairs.length));
-      for (const pair of pairs) {
-        let got = 0;
-        while (!pair.done && got < perPair && pair.page <= 20) {
-          const r = await searchCompanies({ naf: pair.sec.naf, zoneParams: pair.zone.params, tranches, page: pair.page });
-          if (pair.page === 1) jlog(`${pair.sec.label} · ${pair.zone.label} : ${r.total} entreprises actives dans l'annuaire`);
-          for (const c of r.results) {
-            if (got >= perPair) break;
-            if (!c.siren || known.has(c.siren)) continue;
-            known.add(c.siren);
-            queue.push({ ...c, secteur: pair.sec.id });
-            got++;
-          }
-          pair.done = pair.page >= r.totalPages;
-          pair.page++;
-        }
-      }
-      jlog(`${queue.length} nouvelles entreprises à analyser`);
-      const work = queue.slice(0, max);
-      let i = 0;
-      const worker = async () => {
-        while (i < work.length) {
-          const c = work[i++];
-          try {
-            const p = await enrich(c, { log: jlog });
-            db.addProspect({ ...p, source: 'chasse' });
-            job.added++;
-            const dest = { approuve: 'approuvé, part automatiquement', a_valider: 'à valider', a_appeler: 'à appeler', ecarte: `écarté (${p.raison_ecart})` }[p.statut] || p.statut;
-            jlog(`${c.nom} (${c.ville}) · ${p.site ? 'site trouvé' : 'pas de site'} · ${p.email ? 'e-mail' : p.canal === 'sms' ? 'SMS' : 'sans e-mail'} · score ${p.score} → ${dest}`);
-          } catch (err) {
-            jlog(`${c.nom} : erreur (${err.message})`);
-          }
-          job.examined++;
-        }
-      };
-      await Promise.all([worker(), worker(), worker()]);
-      db.log(`Chasse terminée : ${job.added} fiches ajoutées`);
-    } catch (err) {
-      job.error = err.message;
-      jlog(`Chasse interrompue : ${err.message}`);
-      db.log(`Chasse interrompue : ${err.message}`, 'error');
-    } finally {
-      job.running = false;
-      job.finishedAt = new Date().toISOString();
-      db.flush();
+      if (page >= r.totalPages) break;
     }
-  })();
+  }
+  const work = queue.slice(0, max);
+  log.push(logLine(`${work.length} nouvelles entreprises à analyser`));
+  await db.setState('hunt', { startedAt: new Date().toISOString(), finishedAt: null, target: work.length, added: 0, examined: 0, error: null, log });
+  await db.addJobs(work.map((company) => ({ type: 'enrich', payload: { company } })));
+  await db.log(`Chasse lancée : ${secteurs.map((x) => x.label).join(', ')} · ${zones.join(', ')} · ${work.length} entreprises`);
   return huntState();
 }
 
-export const huntRunning = () => job.running;
-export { SECTEURS, mobileOf };
+async function runEnrichJob(job) {
+  const c = job.payload.company;
+  try {
+    if (await db.findDuplicate({ siren: c.siren })) return;
+    const p = await enrich(c, { log: huntLog });
+    await db.addProspect({ ...p, source: 'chasse' });
+    const dest = { approuve: 'approuvé, part automatiquement', a_valider: 'à valider', a_appeler: 'à appeler', ecarte: `écarté (${p.raison_ecart})` }[p.statut] || p.statut;
+    await huntUpdate((st) => ({
+      ...st,
+      added: (st.added || 0) + 1,
+      examined: (st.examined || 0) + 1,
+      log: [...(st.log || []), logLine(`${c.nom} (${c.ville}) · ${p.site ? 'site trouvé' : 'pas de site'} · ${p.email ? 'e-mail' : p.canal === 'sms' ? 'SMS' : 'sans e-mail'} · score ${p.score} → ${dest}`)].slice(-200),
+    }));
+  } catch (err) {
+    await huntUpdate((st) => ({ ...st, examined: (st.examined || 0) + 1, log: [...(st.log || []), logLine(`${c.nom} : erreur (${err.message})`)].slice(-200) }));
+    throw err;
+  }
+}
+
+// Vide la file jusqu'à l'échéance (marge : une analyse prend jusqu'à ~60 s). Retourne le nombre de tâches faites.
+export async function processJobs({ deadline, concurrency = 3 } = {}) {
+  await refreshQuota();
+  let done = 0;
+  const worker = async () => {
+    while (Date.now() < deadline - 70_000) {
+      const job = await db.claimJob();
+      if (!job) return;
+      try {
+        if (job.type === 'enrich') await runEnrichJob(job);
+        await db.jobDone(job.id);
+      } catch (err) {
+        await db.jobDone(job.id, err.message);
+      }
+      done++;
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  await huntWrite;
+  if (done && !(await db.jobsPending('enrich'))) {
+    const st = await db.getState('hunt');
+    if (!st.finishedAt) {
+      await db.setState('hunt', { ...st, finishedAt: new Date().toISOString(), log: [...(st.log || []), logLine('Chasse terminée')].slice(-200) });
+      await db.log(`Chasse terminée : ${st.added || 0} fiches ajoutées`);
+    }
+  }
+  return done;
+}
+
+export async function cancelHunt() {
+  await db.cancelJobs('enrich');
+  await huntLog('Chasse arrêtée');
+}

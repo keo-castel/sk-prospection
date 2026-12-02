@@ -23,9 +23,46 @@ Assistant de prospection B2B de SK Automation, inspiré de sm-agency-assistant. 
 
 **Pourquoi pas de robot LinkedIn :** les conditions de LinkedIn interdisent l'automatisation, et un compte détecté est restreint, parfois définitivement. Ton profil est un outil de vente trop précieux pour ça. L'onglet LinkedIn prépare tout : profil du dirigeant, note d'invitation de 300 caractères, puis message de suivi une fois connecté. « Inviter » copie la note et ouvre le profil. Compte environ 1 minute pour 15 invitations par jour.
 
-## Installation (une fois)
+## Mettre en ligne (Netlify + Supabase)
 
-Il faut [Node.js](https://nodejs.org) 20 ou plus.
+L'outil tourne alors sans ordinateur allumé : interface et API sur Netlify, base de données et connexion sur Supabase.
+Une tâche planifiée réveille l'autopilote toutes les 5 minutes : envois, relances, lecture des réponses, chasse du jour.
+Les chasses s'exécutent en arrière-plan (fonction Netlify de 15 minutes, relancée tant qu'il reste des entreprises à analyser).
+Les offres gratuites de Netlify et de Supabase suffisent pour démarrer ; surveille la consommation des fonctions dans Netlify (Usage) les premières semaines.
+
+### 1. Supabase (5 minutes)
+
+1. Crée un projet gratuit sur https://supabase.com (région Europe, par ex. Paris ou Francfort).
+2. **SQL Editor → New query** : colle tout le fichier `supabase/schema.sql`, puis **Run**.
+3. **Authentication → URL Configuration** : mets l'adresse Netlify du site (par ex. `https://sk-prospection.netlify.app`) dans **Site URL** et dans **Redirect URLs**.
+4. **Project Settings → API** : note la **Project URL**, la clé **anon public** et la clé **service_role** (secrète).
+
+### 2. Netlify (5 minutes)
+
+1. https://app.netlify.com → **Add new project → Import an existing project → GitHub** → `keo-castel/sk-prospection`. Les réglages de build sont lus dans `netlify.toml`.
+2. **Project configuration → Environment variables**, ajoute :
+
+| Variable | Valeur |
+|---|---|
+| `SUPABASE_URL` et `VITE_SUPABASE_URL` | Project URL de Supabase |
+| `SUPABASE_SERVICE_ROLE_KEY` | clé service_role (secrète) |
+| `VITE_SUPABASE_ANON_KEY` | clé anon public |
+| `ALLOWED_EMAILS` | ton adresse (et celles de ton équipe), séparées par des virgules |
+| `AI_PROVIDER`, `ANTHROPIC_API_KEY` | l'IA (voir plus bas) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `IMAP_HOST` | la boîte mail |
+| `TAVILY_API_KEY` | recherche des sites et des profils LinkedIn |
+
+3. **Deploys → Trigger deploy**. Ouvre le site, **Créer le compte** avec une adresse de `ALLOWED_EMAILS`, confirme l'e-mail, connecte-toi.
+
+La connexion est obligatoire et seules les adresses de `ALLOWED_EMAILS` voient les données. La base n'est lisible que par les fonctions Netlify (clé service_role) : la clé publique du site ne donne accès à aucune table.
+
+À chaque `git push` sur `main`, Netlify redéploie tout seul.
+
+## Sur ton PC (sans Netlify)
+
+### Installation (une fois)
+
+Il faut [Node.js](https://nodejs.org) 20 ou plus. Sans variables Supabase, les données restent dans `data/db.json` sur ton ordinateur et l'autopilote tourne tant que l'outil est lancé.
 
 ```bash
 git clone <url-du-dépôt> sk-prospection
@@ -49,7 +86,7 @@ Vérifie tout (aucune clé n'est affichée) :
 npm run check
 ```
 
-## Lancer
+### Lancer
 
 ```bash
 npm start
@@ -103,9 +140,14 @@ server/websearch.js   recherche du site officiel et du profil LinkedIn (Tavily)
 server/rules.js       besoins, score, messages types, validateur, relances, SMS, LinkedIn, script d'appel
 server/ai/            IA (Claude, Gemini, Ollama) et prompts
 server/pipeline.js    chaîne complète d'une entreprise + chasse
-server/autopilot.js   envois, relances, lecture des réponses, chasse quotidienne
+server/autopilot.js   envois, relances, lecture des réponses, chasse quotidienne (par tours)
+server/api.js         toutes les routes /api (utilisées en ligne et en local)
+server/db.js          accès aux données : Supabase (store/supabase.js) ou fichier local (store/memory.js)
 server/mailer.js      SMTP et IMAP
 server/sms.js         SMS Brevo
-client/               interface (React)
-data/db.json          la base (créée au premier lancement, à sauvegarder, jamais dans git)
+server/index.js       serveur local (Lancer.bat, npm start)
+netlify/functions/    api (routes), worker (arrière-plan, 15 min), tick (toutes les 5 min)
+supabase/schema.sql   tables et fonctions de la base en ligne
+client/               interface (React), connexion Supabase en ligne
+data/db.json          la base en mode local (jamais dans git)
 ```

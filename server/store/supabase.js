@@ -1,0 +1,145 @@
+// Stockage en ligne : Supabase (Postgres), avec la clé serveur (service_role). Schéma : supabase/schema.sql.
+// Même interface que store/memory.js.
+import { createClient } from '@supabase/supabase-js';
+
+// Colonnes réelles (filtres, tri) ; le reste de la fiche va dans `data` (JSON), l'audit et l'historique à part.
+const COLS = ['siren', 'statut', 'secteur', 'canal', 'score', 'email', 'site_domain', 'date_envoi', 'linkedin_statut', 'a_repondu'];
+const LIGHT = `id,${COLS.join(',')},data,created_at`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function toRow(p) {
+  const { id, audit, historique, ...rest } = p;
+  const row = { data: {} };
+  for (const [k, v] of Object.entries(rest)) {
+    if (COLS.includes(k)) row[k] = v ?? null;
+    else if (k !== 'created_at' && k !== 'updated_at') row.data[k] = v;
+  }
+  if (row.email) row.email = row.email.toLowerCase();
+  if ('a_repondu' in row) row.a_repondu = !!row.a_repondu;
+  if (audit !== undefined) row.audit = audit;
+  if (historique !== undefined) row.historique = historique || [];
+  if (id) row.id = id;
+  return row;
+}
+
+function fromRow(r) {
+  if (!r) return null;
+  const { data, created_at, updated_at, ...cols } = r;
+  return { ...(data || {}), ...cols, date_ajout: data?.date_ajout || created_at };
+}
+
+function check({ data, error, count }) {
+  if (error) {
+    if (error.code === '23505') throw Object.assign(new Error('Déjà dans la base (même SIREN)'), { status: 409 });
+    if (/relation .* does not exist|schema cache/i.test(error.message)) throw new Error("Tables absentes : exécute supabase/schema.sql dans l'éditeur SQL de Supabase");
+    throw new Error(`Base de données : ${error.message}`);
+  }
+  return count ?? data;
+}
+
+const clean = (q) => String(q).replace(/[%*,()\\]/g, ' ').trim();
+
+export function createSupabaseStore({ url, key }) {
+  const sb = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+
+  function filtered(query, f) {
+    const arr = (x) => (Array.isArray(x) ? x : [x]);
+    if (f.statut != null) query = Array.isArray(f.statut) ? query.in('statut', f.statut) : query.eq('statut', f.statut);
+    if (f.secteur) query = query.eq('secteur', f.secteur);
+    if (f.secteurs) query = query.in('secteur', f.secteurs);
+    if (f.canal) query = query.eq('canal', f.canal);
+    if (f.a_repondu != null) query = query.eq('a_repondu', f.a_repondu);
+    if (f.envoye === true) query = query.not('date_envoi', 'is', null);
+    if (f.envoye === false) query = query.is('date_envoi', null);
+    if (f.siren) query = query.in('siren', arr(f.siren));
+    if (f.email) query = query.eq('email', f.email.toLowerCase());
+    if (f.email_domain) query = query.ilike('email', `%@${clean(f.email_domain)}`);
+    if (f.site_domain) query = query.eq('site_domain', f.site_domain);
+    if (f.linkedin_statut) query = query.in('linkedin_statut', arr(f.linkedin_statut));
+    if (f.has_linkedin === true) query = query.not('data->>linkedin_url', 'is', null);
+    if (f.has_linkedin === false) query = query.is('data->>linkedin_url', null);
+    if (f.not_id) query = query.neq('id', f.not_id);
+    if (f.q && clean(f.q)) {
+      const q = clean(f.q);
+      query = query.or(`data->>nom.ilike.*${q}*,data->>ville.ilike.*${q}*,email.ilike.*${q}*,siren.ilike.*${q}*,data->>site.ilike.*${q}*`);
+    }
+    return query;
+  }
+
+  return {
+    kind: 'supabase',
+    flush() {},
+    async pList(f = {}) {
+      let q = filtered(sb.from('prospects').select(f.light ? LIGHT : '*'), f);
+      const order = { score: 'score', date_envoi: 'date_envoi', recent: 'created_at' }[f.order || 'recent'];
+      q = q.order(order, { ascending: false, nullsFirst: false }).limit(Math.min(f.limit || 1000, 1000));
+      return check(await q).map(fromRow);
+    },
+    async pCount(f = {}) {
+      return check(await filtered(sb.from('prospects').select('id', { count: 'exact', head: true }), f)) || 0;
+    },
+    async pGet(id) {
+      if (!UUID.test(id || '')) return null;
+      return fromRow(check(await sb.from('prospects').select('*').eq('id', id).maybeSingle()));
+    },
+    async pInsert(p) {
+      return fromRow(check(await sb.from('prospects').insert(toRow(p)).select('*').single()));
+    },
+    async pUpdate(id, patch) {
+      const cur = await this.pGet(id);
+      if (!cur) return null;
+      const row = toRow({ ...cur, ...patch });
+      delete row.id;
+      row.updated_at = new Date().toISOString();
+      return fromRow(check(await sb.from('prospects').update(row).eq('id', id).select('*').single()));
+    },
+    async pDelete(id) {
+      if (UUID.test(id || '')) check(await sb.from('prospects').delete().eq('id', id));
+    },
+    async stats() { return check(await sb.rpc('prospect_stats')); },
+
+    async kvGet(key) { return check(await sb.from('kv').select('value').eq('key', key).maybeSingle())?.value ?? null; },
+    async kvSet(key, value) { check(await sb.from('kv').upsert({ key, value, updated_at: new Date().toISOString() })); },
+
+    async oppList() { return check(await sb.from('opposition').select('value').order('created_at')).map((r) => r.value); },
+    async oppAdd(v) { check(await sb.from('opposition').upsert({ value: v }, { ignoreDuplicates: true })); },
+    async oppRemove(v) { check(await sb.from('opposition').delete().eq('value', v)); },
+
+    async corrAdd(c) { check(await sb.from('corrections').insert({ groupe: c.groupe, avant: c.avant, apres: c.apres, raisons: c.raisons || [] })); },
+    async corrList(groupe, limit) {
+      let q = sb.from('corrections').select('*').order('created_at', { ascending: false }).limit(limit);
+      if (groupe) q = q.eq('groupe', groupe);
+      return check(await q).map((r) => ({ date: r.created_at, groupe: r.groupe, avant: r.avant, apres: r.apres, raisons: r.raisons }));
+    },
+
+    async logAdd(msg, level) { check(await sb.from('journal').insert({ msg, level })); },
+    async logList(limit) {
+      return check(await sb.from('journal').select('*').order('id', { ascending: false }).limit(limit)).map((r) => ({ date: r.created_at, msg: r.msg, level: r.level }));
+    },
+
+    async sendGet(day, canal) { return check(await sb.from('envois').select('n').eq('jour', day).eq('canal', canal).maybeSingle())?.n || 0; },
+    async sendInc(day, canal) { check(await sb.rpc('inc_envoi', { p_jour: day, p_canal: canal })); },
+    async sendDays(beforeDay) {
+      return check(await sb.from('envois').select('jour', { count: 'exact', head: true }).eq('canal', 'email').gt('n', 0).lt('jour', beforeDay)) || 0;
+    },
+
+    async jobsAdd(items) {
+      if (items.length) check(await sb.from('jobs').insert(items.map((it) => ({ type: it.type, payload: it.payload, priority: it.priority || 0 }))));
+    },
+    async jobClaim() { return check(await sb.rpc('claim_job'))?.[0] || null; },
+    async jobDone(id, error = null) {
+      check(await sb.from('jobs').update({ status: error ? 'failed' : 'done', error, finished_at: new Date().toISOString() }).eq('id', id));
+      await sb.from('jobs').delete().in('status', ['done', 'failed']).lt('finished_at', new Date(Date.now() - 86400_000).toISOString());
+    },
+    async jobsPending(type) {
+      const fresh = new Date(Date.now() - 10 * 60_000).toISOString();
+      let q = sb.from('jobs').select('id', { count: 'exact', head: true }).or(`status.eq.pending,and(status.eq.running,started_at.gt."${fresh}")`);
+      if (type) q = q.eq('type', type);
+      return check(await q) || 0;
+    },
+    async jobsCancel(type) { check(await sb.from('jobs').delete().eq('status', 'pending').eq('type', type)); },
+
+    async lock(name, ttlSec) { return !!check(await sb.rpc('try_lock', { p_name: name, p_ttl: ttlSec })); },
+    async unlock(name) { check(await sb.from('locks').delete().eq('name', name)); },
+  };
+}
