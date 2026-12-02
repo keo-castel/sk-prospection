@@ -9,6 +9,7 @@ import { relanceDue, relanceText, doitStopper, mobileOf } from './rules.js';
 import { validate, startHunt, processJobs } from './pipeline.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
+import { traiterReponses } from './ines.js';
 import { demanderEtude } from './marche.js';
 import { aiInfo } from './ai/providers.js';
 
@@ -189,6 +190,8 @@ export async function syncInbox() {
     await db.activity('standardiste', 'Un e-mail est revenu (adresse invalide), je retire la fiche', 'error');
   }
   await db.setState('autopilot', { lastInbox: new Date().toISOString() });
+  // Inès traite tout de suite les réponses (classe les refus, vous demande pour les intéressés).
+  if (replies.length) await traiterReponses().catch((err) => db.log(`Inès : ${err.message}`, 'error'));
   // Trop d'adresses invalides abîme la réputation de la boîte : pause.
   const lastSent = (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 20 })).filter((p) => p.canal !== 'sms');
   const rate = lastSent.length ? lastSent.filter((p) => p.bounce).length / lastSent.length : 0;

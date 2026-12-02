@@ -1,0 +1,253 @@
+// Inès, la superviseure : le relais entre l'équipe d'agents et vous.
+// - Elle valide à votre place ce qui est sans risque (messages en attente, refus, « stop »), selon ses réglages.
+// - Dès qu'il y a un vrai choix à faire, elle vous pose une question (onglet Inès), avec une proposition prête.
+// - Elle vous prévient par e-mail quand c'est urgent (prospect intéressé).
+import crypto from 'node:crypto';
+import * as db from './db.js';
+import { generateJSON, aiInfo } from './ai/providers.js';
+import { suggestReply } from './ai/tasks.js';
+import { sendEmail, smtpConfigured, fromAddress } from './mailer.js';
+import { validate } from './pipeline.js';
+import * as gestion from './gestion.js';
+import { env } from './env.js';
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const now = () => new Date().toISOString();
+const DAY = 86400_000;
+
+export const DEFAULT_REGLAGES = {
+  approuverMessages: true, // relit les messages « À valider » et approuve ceux qui sont sans risque
+  corrigerMessages: true, // corrige une affirmation douteuse puis approuve
+  classerRefus: true, // « stop » → liste d'opposition ; « pas intéressé » → classé, sans réponse
+  notifierEmail: true, // e-mail quand un prospect est intéressé ou qu'une question est urgente
+  maxRevuesParRonde: 8,
+};
+
+async function state() {
+  const st = await db.getState('ines');
+  return { questions: [], fait: [], dejaPose: {}, ...st, reglages: { ...DEFAULT_REGLAGES, ...st.reglages } };
+}
+const save = (patch) => db.setState('ines', patch);
+
+export async function reglages() { return (await state()).reglages; }
+export async function setReglages(patch) {
+  const st = await state();
+  const r = { ...st.reglages, ...patch };
+  r.maxRevuesParRonde = Math.max(0, Math.min(30, +r.maxRevuesParRonde || 0));
+  await save({ reglages: r });
+  return r;
+}
+
+// Ce qu'Inès a fait seule (visible dans l'onglet Inès).
+async function journal(action, detail = '') {
+  const st = await state();
+  await save({ fait: [{ date: now(), action, detail }, ...st.fait].slice(0, 150) });
+  await db.activity('superviseur', `${action}${detail ? ` : ${detail}` : ''}`.slice(0, 220));
+}
+
+// Une question pour vous, sans doublon (même sujet ouvert, ou posé il y a moins de 3 jours).
+async function demander(q) {
+  const st = await state();
+  const key = `${q.type}:${q.ref}`;
+  if (st.questions.some((x) => x.key === key && x.statut === 'ouverte')) return null;
+  if (st.dejaPose[key] && Date.now() - st.dejaPose[key] < 3 * DAY) return null;
+  const question = { id: crypto.randomUUID(), key, statut: 'ouverte', urgence: 'normale', created_at: now(), ...q };
+  await save({ questions: [question, ...st.questions].slice(0, 200), dejaPose: { ...st.dejaPose, [key]: Date.now() } });
+  await db.activity('superviseur', `J'ai une question pour toi : ${q.titre}`);
+  if (question.urgence === 'haute') await notifier(`Inès : ${q.titre}`, `${q.detail || ''}\n\nRéponds-moi dans Le QG, onglet Inès.`).catch(() => {});
+  return question;
+}
+
+async function notifier(subject, text) {
+  const st = await state();
+  if (!st.reglages.notifierEmail || !smtpConfigured()) return;
+  const s = await db.settings();
+  const to = s.sender.email || env('ALLOWED_EMAILS').split(/[\s,;]+/)[0] || fromAddress();
+  if (to) await sendEmail({ to, subject, text, senderName: 'Inès · Le QG' });
+}
+
+export async function questionsOuvertes() {
+  return (await state()).questions.filter((q) => q.statut === 'ouverte');
+}
+
+// ---------- 1. Messages en attente de validation ----------
+const REVUE = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: ['ok', 'corriger', 'demander'] },
+    raison: { type: 'string' },
+    objet_corrige: { type: 'string' },
+    corps_corrige: { type: 'string' },
+  },
+  required: ['verdict', 'raison', 'objet_corrige', 'corps_corrige'],
+};
+const SYSTEM_REVUE = `Tu es Inès, superviseure de l'équipe de prospection de SK Automation. Tu relis un e-mail de prospection B2B avant son envoi.
+Il est « sans risque » si : chaque affirmation sur l'entreprise est soutenue par les faits ou l'extrait du site fournis ; le ton est poli, vouvoyé, sans pression ; il n'y a ni chiffre inventé, ni promesse de résultat, ni prix.
+- verdict "ok" : envoyable tel quel (recopie l'objet et le corps à l'identique).
+- verdict "corriger" : une phrase pose problème (affirmation invérifiable, maladresse) : renvoie l'objet et le corps COMPLETS corrigés, en ne touchant qu'à ce qui pose problème, sans modifier la salutation, la signature ni la phrase de désinscription.
+- verdict "demander" : tu doutes de l'opportunité de l'envoi (entreprise atypique, sujet sensible, cible incertaine) : explique pourquoi dans la raison.`;
+
+async function revoirMessage(p, r) {
+  const v = p.validation || (await validate(p));
+  const bloquants = (v.errors || []).filter((e) => !/Aucune adresse|opposition/i.test(e));
+  if ((v.errors || []).some((e) => /Aucune adresse|opposition/i.test(e))) return 'ignore';
+  if (!aiInfo().configured) {
+    await demander({ type: 'message', ref: p.id, titre: `Valider le message pour ${p.nom} ?`, detail: [...(v.errors || []), ...(v.warnings || [])].join(' · ') || 'À relire', objet: p.objet, texte: p.message, options: [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+    return 'question';
+  }
+  const out = await generateJSON({
+    system: SYSTEM_REVUE,
+    schema: REVUE,
+    prompt: `Entreprise : ${p.nom} (${p.ville || ''}), secteur ${p.secteur || 'inconnu'}, ${p.effectif_label || ''}.\nPoints relevés par le validateur automatique : ${[...bloquants, ...(v.warnings || [])].join(' ; ') || 'aucun'}.\nExtrait du site :\n"""${(p.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nObjet : ${p.objet}\n\n${p.message}`,
+  });
+  if (out.verdict === 'demander') {
+    await demander({ type: 'message', ref: p.id, titre: `J'hésite pour ${p.nom}`, detail: out.raison, objet: p.objet, texte: p.message, options: [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+    return 'question';
+  }
+  let cible = p;
+  if (out.verdict === 'corriger') {
+    if (!r.corrigerMessages) {
+      await demander({ type: 'message', ref: p.id, titre: `Je propose de corriger le message pour ${p.nom}`, detail: out.raison, objet: out.objet_corrige, texte: out.corps_corrige, options: [{ id: 'approuver', label: 'Approuver ma version', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+      return 'question';
+    }
+    cible = { ...p, objet: out.objet_corrige, message: out.corps_corrige };
+  }
+  const v2 = await validate(cible);
+  if (!v2.ok) {
+    await demander({ type: 'message', ref: p.id, titre: `Le message pour ${p.nom} ne passe toujours pas`, detail: v2.errors.join(' · '), objet: cible.objet, texte: cible.message, options: [{ id: 'approuver', label: 'Approuver quand même', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+    return 'question';
+  }
+  await db.updateProspect(p.id, { objet: cible.objet, message: cible.message, validation: v2, statut: 'approuve', date_approbation: now(), auto_approuve: true, approuve_par: 'Inès' }, out.verdict === 'corriger' ? `Corrigé et approuvé par Inès : ${out.raison}` : 'Approuvé par Inès');
+  await journal(out.verdict === 'corriger' ? `J'ai corrigé et validé le message pour ${p.nom}` : `J'ai validé le message pour ${p.nom}`, out.verdict === 'corriger' ? out.raison : '');
+  return out.verdict;
+}
+
+export async function revoirMessages(limit) {
+  const r = await reglages();
+  if (!r.approuverMessages) return 0;
+  const list = await db.listProspects({ statut: 'a_valider', order: 'score', limit: limit ?? r.maxRevuesParRonde });
+  const st = await state();
+  let n = 0;
+  for (const p of list) {
+    if (st.questions.some((q) => q.key === `message:${p.id}` && q.statut === 'ouverte')) continue;
+    try { await revoirMessage(p, r); n++; } catch (err) { await db.activity('superviseur', `Relecture impossible pour ${p.nom} (${err.message.slice(0, 80)})`, 'error'); }
+  }
+  return n;
+}
+
+// ---------- 2. Réponses des prospects ----------
+const STOP = /\b(stop|désinscri|desinscri|ne plus (?:me )?(?:contacter|écrire|recevoir)|retirez|unsubscribe)\b/i;
+const NON = /\b(pas intéress|non merci|pas besoin|pas pour (?:le moment|l'instant)|déjà (?:un|une) (?:site|prestataire)|on a déjà)\b/i;
+
+export async function traiterReponses() {
+  const r = await reglages();
+  const list = (await db.listProspects({ statut: 'repondu', limit: 50 })).filter((p) => !p.ines_vu && p.reponse_extrait);
+  for (const p of list) {
+    let intention = STOP.test(p.reponse_extrait) ? 'stop' : NON.test(p.reponse_extrait) ? 'pas_interesse' : 'autre';
+    let proposition = null;
+    if (aiInfo().configured && intention === 'autre') {
+      try { const s = await suggestReply(p, p.reponse_extrait); intention = s.intention; proposition = s.reponse; } catch { /* IA indisponible : question sans proposition */ }
+    }
+    await db.updateProspect(p.id, { ines_vu: true });
+    if (intention === 'stop' && r.classerRefus) {
+      if (p.email) await db.addOpposition(p.email);
+      await db.updateProspect(p.id, { statut: 'stop' }, 'Classé « stop » par Inès');
+      await journal(`${p.nom} ne veut plus être contacté : c'est noté`, 'ajouté à la liste d\'opposition');
+      continue;
+    }
+    if (intention === 'pas_interesse' && r.classerRefus) {
+      await db.updateProspect(p.id, { statut: 'refuse' }, 'Classé « pas intéressé » par Inès');
+      await journal(`${p.nom} n'est pas intéressé pour l'instant : je l'ai classé`);
+      continue;
+    }
+    const chaud = intention === 'interesse';
+    await demander({
+      type: 'reponse', ref: p.id, urgence: chaud ? 'haute' : 'normale',
+      titre: chaud ? `🔥 ${p.nom} est intéressé : j'envoie cette réponse ?` : `${p.nom} a répondu : que fait-on ?`,
+      detail: `Sa réponse : « ${p.reponse_extrait.slice(0, 600)} »`,
+      objet: `Re: ${p.objet || ''}`,
+      texte: proposition || '',
+      options: [
+        ...(p.email ? [{ id: 'envoyer', label: 'Envoyer cette réponse', tone: 'primary' }] : []),
+        { id: 'rdv', label: 'RDV pris', tone: 'green' },
+        { id: 'moi', label: 'Je m\'en occupe' },
+      ],
+    });
+  }
+  return list.length;
+}
+
+// ---------- 3. Gestion : devis sans réponse, acomptes à émettre, factures en retard ----------
+export async function surveillerGestion() {
+  const docs = await gestion.listDocuments({});
+  const clients = Object.fromEntries((await gestion.listClients()).map((c) => [c.id, c]));
+  for (const d of docs.filter((x) => x.type === 'devis' && x.statut === 'envoye' && x.envoye_at && Date.now() - new Date(x.envoye_at) > 5 * DAY)) {
+    await demander({ type: 'devis', ref: d.id, titre: `Relancer ${clients[d.client_id]?.nom || 'le client'} pour le devis ${d.numero} ?`, detail: `Envoyé le ${new Date(d.envoye_at).toLocaleDateString('fr-FR')}, pas encore signé (${gestion.euro(d.total_unique)}${d.total_mensuel ? ` + ${gestion.euro(d.total_mensuel)}/mois` : ''}).`, options: [{ id: 'relancer', label: 'Oui, relance-le', tone: 'primary' }, { id: 'refuse', label: 'Il a refusé', tone: 'danger' }, { id: 'attendre', label: 'Attendre' }] });
+  }
+  for (const f of docs.filter((x) => x.type === 'facture' && x.kind === 'acompte' && x.statut === 'brouillon')) {
+    await demander({ type: 'acompte', ref: f.id, titre: `Émettre la facture d'acompte de ${clients[f.client_id]?.nom || 'ce client'} (${gestion.euro(f.montant)}) ?`, detail: 'Le devis est signé ; la facture d\'acompte attend d\'être émise et envoyée.', options: [{ id: 'emettre', label: 'Émettre et envoyer', tone: 'primary' }, { id: 'attendre', label: 'Plus tard' }] });
+  }
+  for (const f of docs.filter((x) => gestion.statutAffiche(x) === 'en_retard')) {
+    await demander({ type: 'retard', ref: f.id, urgence: 'haute', titre: `Facture ${f.numero} en retard (${gestion.euro(f.montant)}) : je relance ${clients[f.client_id]?.nom || 'le client'} ?`, detail: `Échéance dépassée le ${new Date(f.echeance).toLocaleDateString('fr-FR')}.`, options: [{ id: 'relancer', label: 'Envoyer un rappel', tone: 'primary' }, { id: 'payee', label: 'Elle est payée', tone: 'green' }, { id: 'attendre', label: 'Attendre' }] });
+  }
+}
+
+// Une ronde complète (appelée toutes les heures par la superviseure, et à la demande).
+export async function travail({ limit } = {}) {
+  await traiterReponses();
+  const revus = await revoirMessages(limit);
+  await surveillerGestion();
+  return { revus, questions: (await questionsOuvertes()).length };
+}
+
+// ---------- Vos réponses ----------
+export async function repondre(id, { choix, texte, objet, baseUrl }) {
+  const st = await state();
+  const q = st.questions.find((x) => x.id === id);
+  if (!q) throw fail(404, 'Question introuvable');
+  if (q.statut !== 'ouverte') throw fail(409, 'Déjà traitée');
+  if (!q.options.some((o) => o.id === choix) && !['attendre', 'moi'].includes(choix)) throw fail(400, 'Choix inconnu');
+  let resultat = '';
+  if (q.type === 'message') {
+    const p = await db.getProspect(q.ref);
+    if (choix === 'approuver') {
+      const cible = { ...p, objet: objet ?? q.objet ?? p.objet, message: texte ?? q.texte ?? p.message };
+      const v = await validate(cible);
+      await db.updateProspect(p.id, { objet: cible.objet, message: cible.message, validation: v, statut: 'approuve', date_approbation: now(), auto_approuve: false }, 'Approuvé (réponse à Inès)');
+      resultat = `Message pour ${p.nom} approuvé`;
+    } else if (choix === 'ecarter') {
+      await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: 'Écarté sur conseil d\'Inès' }, 'Écarté (réponse à Inès)');
+      resultat = `${p.nom} écarté`;
+    }
+  } else if (q.type === 'reponse') {
+    const p = await db.getProspect(q.ref);
+    if (choix === 'envoyer') {
+      const corps = String(texte ?? q.texte ?? '').trim();
+      if (!corps) throw fail(400, 'La réponse est vide');
+      if (!smtpConfigured()) throw fail(400, "La boîte d'envoi n'est pas configurée");
+      await sendEmail({ to: p.email, subject: objet || q.objet || `Re: ${p.objet}`, text: corps, inReplyTo: p.message_id || null, senderName: [(await db.settings()).sender.nom, 'SK Automation'].filter(Boolean).join(' · ') });
+      await db.updateProspect(p.id, { derniere_reponse: { date: now(), texte: corps } }, 'Réponse envoyée (validée via Inès)');
+      resultat = `Réponse envoyée à ${p.nom}`;
+    } else if (choix === 'rdv') {
+      await db.updateProspect(p.id, { statut: 'rdv', a_repondu: true }, 'RDV pris');
+      resultat = `RDV noté avec ${p.nom}`;
+    }
+  } else if (q.type === 'devis') {
+    if (choix === 'relancer') { await gestion.relancerDevis(q.ref, { baseUrl }); resultat = 'Devis relancé'; }
+    if (choix === 'refuse') { await db.store().docUpdate(q.ref, { statut: 'refuse' }); resultat = 'Devis classé refusé'; }
+  } else if (q.type === 'acompte') {
+    if (choix === 'emettre') { const f = await gestion.emitFacture(q.ref, { baseUrl }); resultat = `Facture ${f.numero} émise${f.envoye ? ' et envoyée' : ''}`; }
+  } else if (q.type === 'retard') {
+    if (choix === 'relancer') { await gestion.relancePaiement(q.ref, { baseUrl }); resultat = 'Rappel de paiement envoyé'; }
+    if (choix === 'payee') { await gestion.markPaid(q.ref); resultat = 'Facture marquée payée'; }
+  }
+  const fresh = await state();
+  await save({ questions: fresh.questions.map((x) => (x.id === id ? { ...x, statut: 'traitee', reponse: { choix, date: now(), resultat } } : x)) });
+  if (resultat) await journal(`Fait à ta demande : ${resultat}`);
+  return { ok: true, resultat };
+}
+
+export async function vue() {
+  const st = await state();
+  return { questions: st.questions.filter((q) => q.statut === 'ouverte'), traitees: st.questions.filter((q) => q.statut === 'traitee').slice(0, 20), fait: st.fait.slice(0, 60), reglages: st.reglages, ia: aiInfo().configured };
+}

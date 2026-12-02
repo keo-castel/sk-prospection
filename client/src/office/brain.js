@@ -5,13 +5,13 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TEAM } from './team.js';
 
-// Plan du bureau (1000 × 560, y = profondeur, 120 = mur du fond).
-export const W = 1000;
+// Plan du bureau (1260 × 560, y = profondeur, 120 = mur du fond). Au-delà de x = 1080 : le bureau vitré d'Inès.
+export const W = 1260;
 export const H = 560;
 export const DESKS = {
   chasseur: [140, 250], enqueteur: [320, 250], auditeur: [500, 250], linkedin: [680, 250],
   redacteur: [140, 440], validateur: [320, 440], facteur: [500, 440], standardiste: [680, 440],
-  superviseur: [835, 245], analyste: [835, 470],
+  superviseur: [1150, 240], analyste: [835, 470],
 };
 export const SPOTS = {
   coffee: { x: 940, y: 196 }, couch: { x: 905, y: 392 }, window: { x: 470, y: 160 }, whiteboard: { x: 215, y: 160 },
@@ -23,6 +23,16 @@ export const SAY_MS = 8_000;
 export const MAX_BUBBLES = 2;
 
 export const seat = (id) => ({ x: DESKS[id][0], y: DESKS[id][1] - 6 });
+
+// Bureau vitré d'Inès : on y entre et on en sort par la porte (cloison de gauche), jamais à travers les vitres.
+export const BOSS = { x: 1080, yMax: 380, porte: 330 };
+const inBoss = (p) => p.x > BOSS.x && p.y < BOSS.yMax;
+function trajet(from, to) {
+  if (inBoss(from) === inBoss(to)) return [to];
+  const dehors = { x: BOSS.x - 45, y: BOSS.porte };
+  const dedans = { x: BOSS.x + 45, y: BOSS.porte };
+  return inBoss(from) ? [dedans, dehors, to] : [dehors, dedans, to];
+}
 const front = (id) => ({ x: DESKS[id][0] + (Math.random() * 40 - 20), y: DESKS[id][1] + 46 });
 const jitter = (p, r = 22) => ({ x: p.x + (Math.random() * 2 - 1) * r, y: p.y + (Math.random() * 2 - 1) * (r / 2) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -80,15 +90,20 @@ export function useOfficeBrain() {
   const moveTo = async (id, target) => {
     const a = rt.current[id];
     const p = target === 'seat' ? seat(id) : typeof target === 'string' && target.startsWith('desk:') ? front(target.slice(5)) : target;
-    const cur = positionAt(a);
-    const dist = Math.hypot(p.x - cur.x, p.y - cur.y);
-    if (dist < 3) return;
-    const dur = Math.max(0.6, dist / SPEED);
-    if (Math.abs(p.x - cur.x) > 2) a.facing = p.x < cur.x ? -1 : 1;
-    Object.assign(a, { fx: cur.x, fy: cur.y, x: p.x, y: p.y, t0: Date.now(), dur, walking: true, at: target === 'seat' ? 'seat' : 'away' });
-    bump();
-    await sleep(dur * 1000);
+    const my = a.seq;
+    for (const step of trajet(positionAt(a), p)) {
+      if (a.seq !== my) return;
+      const cur = positionAt(a);
+      const dist = Math.hypot(step.x - cur.x, step.y - cur.y);
+      if (dist < 3) continue;
+      const dur = Math.max(0.5, dist / SPEED);
+      if (Math.abs(step.x - cur.x) > 2) a.facing = step.x < cur.x ? -1 : 1;
+      Object.assign(a, { fx: cur.x, fy: cur.y, x: step.x, y: step.y, t0: Date.now(), dur, walking: true, at: 'away' });
+      bump();
+      await sleep(dur * 1000);
+    }
     a.walking = false;
+    if (target === 'seat') a.at = 'seat';
     bump();
   };
 

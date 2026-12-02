@@ -7,6 +7,7 @@ import { sendEmail, smtpConfigured } from './mailer.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const today = () => new Date().toISOString().slice(0, 10);
+const now = () => new Date().toISOString();
 const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 export const euro = (n) => `${round2(n).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -383,4 +384,43 @@ export async function tableauDeBord() {
     devisEnAttente: docs.filter((d) => d.type === 'devis' && d.statut === 'envoye').length,
     brouillons: factures.filter((f) => f.statut === 'brouillon').length,
   };
+}
+
+// Relance d'un devis envoyé et pas encore signé (validée par vous, via Inès).
+export async function relancerDevis(id, { baseUrl } = {}) {
+  const d = await getDocument(id);
+  if (d.type !== 'devis' || d.statut !== 'envoye') throw fail(400, "Ce devis n'est pas en attente de signature");
+  const client = await getClient(d.client_id);
+  if (!client.email) throw fail(400, "Le client n'a pas d'adresse e-mail");
+  if (!smtpConfigured()) throw fail(400, "La boîte d'envoi n'est pas configurée");
+  const g = await gestionSettings();
+  const lien = lienPublic(d, baseUrl);
+  await sendEmail({
+    to: client.email,
+    subject: `Re: Votre devis ${d.numero}`,
+    text: `Bonjour${client.contact ? ` ${client.contact.split(',')[0]}` : ''},\n\nJe me permets de revenir vers vous au sujet du devis ${d.numero}. Avez-vous eu le temps de le regarder ? Je peux l'ajuster si besoin, ou en parler de vive voix quelques minutes.\n\nPour le consulter et le signer : ${lien}\n\nBien cordialement,\n${g.emetteur.nom || 'SK Automation'}${g.emetteur.telephone ? `\n${g.emetteur.telephone}` : ''}`,
+    senderName: g.emetteur.nom || 'SK Automation',
+  });
+  await db.store().docUpdate(id, { relances: [...(d.relances || []), now()] });
+  await db.activity('facteur', `Relance du devis ${d.numero} envoyée à ${client.nom}`);
+  return { ok: true };
+}
+
+// Rappel de paiement d'une facture échue.
+export async function relancePaiement(id, { baseUrl } = {}) {
+  const f = await getDocument(id);
+  if (f.type !== 'facture' || f.statut !== 'emise') throw fail(400, "Cette facture n'est pas en attente de paiement");
+  const client = await getClient(f.client_id);
+  if (!client.email) throw fail(400, "Le client n'a pas d'adresse e-mail");
+  if (!smtpConfigured()) throw fail(400, "La boîte d'envoi n'est pas configurée");
+  const g = await gestionSettings();
+  await sendEmail({
+    to: client.email,
+    subject: `Rappel : facture ${f.numero}`,
+    text: `Bonjour,\n\nSauf erreur de notre part, la facture ${f.numero} de ${euro(f.montant)}, arrivée à échéance le ${new Date(f.echeance).toLocaleDateString('fr-FR')}, n'a pas encore été réglée.\n\nVous pouvez la consulter ici : ${lienPublic(f, baseUrl)}${g.banque.iban ? `\nRèglement par virement : IBAN ${g.banque.iban}${g.banque.bic ? ` – BIC ${g.banque.bic}` : ''}` : ''}\n\nSi le paiement est en cours, merci de ne pas tenir compte de ce message.\n\nBien cordialement,\n${g.emetteur.nom}`,
+    senderName: g.emetteur.nom,
+  });
+  await db.store().docUpdate(id, { rappels: [...(f.rappels || []), now()] });
+  await db.activity('facteur', `Rappel de paiement envoyé pour la facture ${f.numero}`);
+  return { ok: true };
 }

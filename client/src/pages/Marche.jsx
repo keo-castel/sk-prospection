@@ -40,6 +40,11 @@ export default function Marche({ notify, go }) {
           </div>
         </div>
         <div className="row">
+          <div className="chips" title="Niveau de prix visé pour les prix conseillés">
+            {Object.entries(m.positionnements || {}).map(([k, p]) => (
+              <button key={k} className={`chip ${m.positionnement === k ? 'on' : ''}`} onClick={async () => { try { setM(await api.post('/marche/positionnement', { positionnement: k })); setChoix(null); notify(`Positionnement : ${p.label}`); } catch (e) { notify(e.message, true); } }}>{p.label}</button>
+            ))}
+          </div>
           {m.date && <span className="small">Étude du {dateFr(m.date)}</span>}
           <button className="btn primary" disabled={busy || m.enCours || !m.iaPrete} onClick={lancer}>{m.enCours ? <><Spinner /> Étude en cours…</> : m.date ? "Relancer l'étude" : "Lancer l'étude"}</button>
         </div>
@@ -86,7 +91,8 @@ export default function Marche({ notify, go }) {
           </div>
           <div className="split">
             <div className="card">
-              <p className="eyebrow">Prix conseillés pour ton catalogue</p>
+              <p className="eyebrow">Prix conseillés pour ton catalogue · {(m.positionnements?.[m.positionnement]?.label || '').toLowerCase()}</p>
+              <p className="small" style={{ marginTop: 0 }}>Jamais sous la médiane du marché ; ton offre se vend sur la valeur (un chantier ou un mandat de plus rembourse le site).</p>
               <table className="t"><tbody>{(m.recommandations || []).map((r) => (
                 <tr key={r.catalogue}>
                   <td style={{ width: 30 }}><input type="checkbox" checked={choix?.has(r.catalogue)} onChange={(e) => { const c = new Set(choix); if (e.target.checked) c.add(r.catalogue); else c.delete(r.catalogue); setChoix(c); }} /></td>

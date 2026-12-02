@@ -7,6 +7,7 @@ import { aiInfo, generateJSON } from './ai/providers.js';
 import { suggestReply } from './ai/tasks.js';
 import * as gestion from './gestion.js';
 import * as marche from './marche.js';
+import * as ines from './ines.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
@@ -57,7 +58,7 @@ route('GET', '/rules', () => ({ SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRA
 
 route('GET', '/status', async () => {
   const [stats, ap, hunt] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState()]);
-  return { ai: aiInfo(), search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats };
+  return { ai: aiInfo(), search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length } };
 });
 
 // ---------- LinkedIn ----------
@@ -310,6 +311,7 @@ route('POST', '/public/doc/:token/sign', ({ params, body, meta }) => gestion.sig
 // ---------- Marché (Malik) ----------
 route('GET', '/marche', () => marche.etude());
 route('POST', '/marche/etude', async () => { const r = await marche.demanderEtude(); await kick(); return r; });
+route('POST', '/marche/positionnement', ({ body }) => marche.setPositionnement(body.positionnement));
 // Applique les prix conseillés au catalogue des devis (seulement les lignes choisies).
 route('POST', '/marche/appliquer', async ({ body }) => {
   const e = await marche.etude();
@@ -320,3 +322,9 @@ route('POST', '/marche/appliquer', async ({ body }) => {
   await gestion.updateGestion({ catalogue });
   return { catalogue, appliques: Object.keys(prix).length };
 });
+
+// ---------- Inès : questions, réglages, ronde à la demande ----------
+route('GET', '/ines', () => ines.vue());
+route('POST', '/ines/questions/:id', ({ params, body }) => ines.repondre(params.id, body));
+route('PATCH', '/ines/reglages', ({ body }) => ines.setReglages(body));
+route('POST', '/ines/ronde', async () => ines.travail({ limit: 3 }));

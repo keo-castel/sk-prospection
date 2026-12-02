@@ -22,8 +22,12 @@ Le QG : l'assistant de prospection B2B de SK Automation, inspiré de sm-agency-a
 
 ## Marché (Malik) et supervision (Inès)
 
-- **Malik** calcule les besoins réels de tes prospects par secteur (à partir des sites analysés) et, une fois par mois, étudie les prix pratiqués en France (recherche web + Claude) pour proposer une grille de prix à appliquer au catalogue.
-- **Inès** fait une ronde toutes les heures (réponses en attente, erreurs, factures en retard, devis sans réponse) et un bilan en fin de journée, visibles dans le Bureau.
+- **Malik** calcule les besoins réels de tes prospects par secteur (à partir des sites analysés) et, une fois par mois, étudie les prix pratiqués en France (recherche web + Claude). Il raisonne en valeur (ce que l'outil rapporte au client) et ne descend jamais sous la médiane du marché. Le positionnement (« marché » ou « premium », +30 % minimum) se choisit dans l'onglet Marché.
+- **Inès** est le relais entre vous et les agents. À chaque ronde (toutes les heures), elle :
+  - relit les messages « à valider » : elle approuve ceux qui sont sans risque, corrige les petites erreurs et vous pose la question pour le reste ;
+  - classe les réponses claires des prospects (STOP, « pas intéressé ») et vous signale celles qui demandent un humain ;
+  - surveille la gestion (devis sans réponse depuis 5 jours, acomptes à envoyer, factures en retard).
+  Ses questions arrivent dans l'onglet **Inès**, et par e-mail quand c'est urgent. Ce qu'elle a le droit de faire seule se règle dans ce même onglet.
 - Le **Bureau** montre toute l'équipe en 3D (ou 2D) : chaque action réelle de l'outil fait bouger quelqu'un.
 
 ## Le bon canal pour chaque entreprise

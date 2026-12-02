@@ -174,11 +174,11 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 /* ---------- Bureau des agents ---------- */
 .office { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(280px, 1fr); gap: 18px; align-items: start; }
 @media (max-width: 1100px) { .office { grid-template-columns: 1fr; } }
-.scene { position: relative; width: 100%; aspect-ratio: 1000 / 560; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 20px 60px -30px rgba(0, 0, 0, 0.8); background: #1b2133; container-type: inline-size; }
+.scene { position: relative; width: 100%; aspect-ratio: 1260 / 560; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 20px 60px -30px rgba(0, 0, 0, 0.8); background: #1b2133; container-type: inline-size; }
 .scene-bg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.desk-obj { position: absolute; width: 15%; transform: translate(-50%, -38%); pointer-events: none; }
+.desk-obj { position: absolute; width: 11.9%; transform: translate(-50%, -38%); pointer-events: none; }
 .desk-obj svg { width: 100%; display: block; }
-.chibi-wrap { position: absolute; width: 6.8%; transform: translate(-50%, -100%); transition-property: left, top; transition-timing-function: linear; }
+.chibi-wrap { position: absolute; width: 5.4%; transform: translate(-50%, -100%); transition-property: left, top; transition-timing-function: linear; }
 .chibi-flip { transition: transform 0.15s; }
 .chibi { display: block; width: 100%; overflow: visible; }
 .chibi .leg, .chibi .arm { transform-box: fill-box; }
@@ -285,3 +285,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
   .public-h2 { break-before: page; }
 }
 @media (max-width: 640px) { .paper { padding: 24px 18px; } .d-head { flex-direction: column; } .d-ref { text-align: left; } }
+
+/* Questions d'Inès */
+.ines-q { border-left: 3px solid #f0a3c0; }
+.ines-q.urgent { border-left-color: var(--red); box-shadow: 0 0 0 1px rgba(224, 138, 126, 0.25); }

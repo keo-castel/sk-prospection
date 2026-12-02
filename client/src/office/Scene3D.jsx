@@ -9,10 +9,11 @@ import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { TEAM } from './team.js';
-import { DESKS, W, positionAt } from './brain.js';
+import { DESKS, positionAt } from './brain.js';
 
 const S = 50; // unités du plan par mètre
-const to3 = (x, y) => ({ x: (x - W / 2) / S, z: (y - 330) / S });
+// Le plan est centré sur x = 500 (la grande salle) ; le bureau d'Inès prolonge la pièce à droite.
+const to3 = (x, y) => ({ x: (x - 500) / S, z: (y - 330) / S });
 
 // ---------- Matériaux ----------
 const cache = new Map();
@@ -180,13 +181,13 @@ function buildRoom(scene) {
     }
   });
   wood.wrapS = wood.wrapT = THREE.RepeatWrapping;
-  wood.repeat.set(5, 2.4);
+  wood.repeat.set(6, 2.4);
   const side = std('#8a6446');
-  g.add(mesh(new THREE.BoxGeometry(22.4, 0.4, 10.4), [side, side, new THREE.MeshStandardMaterial({ map: wood, roughness: 0.65 }), side, side, side], { y: -0.2, z: 0.5, shadow: false }));
+  g.add(mesh(new THREE.BoxGeometry(27, 0.4, 10.4), [side, side, new THREE.MeshStandardMaterial({ map: wood, roughness: 0.65 }), side, side, side], { x: 2.3, y: -0.2, z: 0.5, shadow: false }));
   // Murs coupés (fond et gauche), crème chaud, plinthes
-  g.add(mesh(new THREE.BoxGeometry(22.4, 4.2, 0.25), std('#efe4d3'), { y: 2.1, z: -4.58 }));
+  g.add(mesh(new THREE.BoxGeometry(27, 4.2, 0.25), std('#efe4d3'), { x: 2.3, y: 2.1, z: -4.58 }));
   g.add(mesh(new THREE.BoxGeometry(0.25, 4.2, 10.4), std('#e6d8c4'), { x: -11.33, y: 2.1, z: 0.5 }));
-  g.add(mesh(new THREE.BoxGeometry(22.4, 0.16, 0.06), std('#c9b49a'), { y: 0.08, z: -4.43, shadow: false }));
+  g.add(mesh(new THREE.BoxGeometry(27, 0.16, 0.06), std('#c9b49a'), { x: 2.3, y: 0.08, z: -4.43, shadow: false }));
   g.add(mesh(new THREE.BoxGeometry(0.06, 0.16, 10.4), std('#c9b49a'), { x: -11.18, y: 0.08, z: 0.5, shadow: false }));
   // Tapis sous les postes de travail
   for (const z of [-1.0, 2.8]) g.add(rbox(15.6, 0.02, 2.5, std('#c3ccd6', { roughness: 1 }), { x: -1.6, y: 0.011, z, shadow: false }, 0.01));
@@ -317,6 +318,90 @@ function buildRoom(scene) {
   }
 }
 
+// Bureau vitré de la direction (Inès) : cloisons en verre avec porte, grand bureau, fauteuils, plante.
+function buildBossOffice(scene, agent) {
+  const g = new THREE.Group();
+  scene.add(g);
+  const verre = memo('verre', () => new THREE.MeshStandardMaterial({ color: '#cfe8ff', transparent: true, opacity: 0.2, roughness: 0.05, metalness: 0.1, depthWrite: false }));
+  const cadre = std('#2a2e38', { metalness: 0.5, roughness: 0.4 });
+  const H = 2.7;
+  const vitre = (x, z, w, d) => {
+    g.add(mesh(new THREE.BoxGeometry(w, H, d), verre, { x, y: H / 2, z, shadow: false, receive: false }));
+    g.add(mesh(new THREE.BoxGeometry(w + 0.04, 0.06, d + 0.04), cadre, { x, y: H, z, shadow: false }));
+    g.add(mesh(new THREE.BoxGeometry(w + 0.04, 0.05, d + 0.04), cadre, { x, y: 0.03, z, shadow: false }));
+  };
+  // Cloison de gauche (porte entre z = -0,6 et 0,6) et cloison avant
+  vitre(11.6, -2.52, 0.05, 3.86);
+  vitre(11.6, 0.8, 0.05, 0.4);
+  vitre(13.5, 1.0, 3.8, 0.05);
+  for (const [x, z] of [[11.6, -4.45], [11.6, -0.6], [11.6, 0.6], [11.6, 1.0], [15.38, 1.0]]) g.add(mesh(new THREE.BoxGeometry(0.07, H, 0.07), cadre, { x, y: H / 2, z }));
+  g.add(mesh(new THREE.BoxGeometry(0.07, 0.07, 1.2), cadre, { x: 11.6, y: 2.2, z: 0, shadow: false }));
+  // Plaque « Direction » sur la vitre
+  const plaque = canvasTexture(512, 128, (c) => {
+    c.fillStyle = 'rgba(36,48,74,.88)'; c.fillRect(0, 0, 512, 128);
+    c.fillStyle = agent.color; c.font = '600 54px "Cormorant Garamond", Georgia, serif'; c.textAlign = 'center'; c.fillText('Direction', 256, 62);
+    c.fillStyle = '#efe4d3'; c.font = '600 30px Montserrat, sans-serif'; c.fillText(`${agent.nom} · superviseure`, 256, 104);
+  });
+  g.add(mesh(new THREE.PlaneGeometry(1.5, 0.38), new THREE.MeshBasicMaterial({ map: plaque, transparent: true }), { x: 13.5, y: 1.95, z: 1.03, shadow: false }));
+  // Sol : tapis rond, éclairage chaud
+  g.add(mesh(new THREE.CircleGeometry(1.7, 48), std('#2f3e63', { roughness: 1 }), { x: 13.5, y: 0.013, z: -1.6, rx: -Math.PI / 2, shadow: false }));
+  // Grand bureau en noyer, pieds noirs
+  const desk = new THREE.Group();
+  const [x0, y0] = DESKS.superviseur;
+  const { x, z } = to3(x0, y0);
+  desk.position.set(x, 0, z);
+  g.add(desk);
+  desk.add(rbox(2.9, 0.1, 1.05, std('#6b4630', { roughness: 0.45 }), { y: 0.82, z: 0.5 }, 0.04));
+  for (const lx of [-1.3, 1.3]) desk.add(rbox(0.09, 0.8, 0.95, cadre, { x: lx, y: 0.4, z: 0.5 }, 0.02));
+  desk.add(rbox(2.6, 0.5, 0.05, std('#6b4630'), { y: 0.52, z: 1.0 }, 0.01));
+  desk.add(rbox(0.62, 0.025, 0.42, std('#c7ccd6', { metalness: 0.5, roughness: 0.35 }), { x: -0.35, y: 0.88, z: 0.3 }, 0.01));
+  const lid = new THREE.Group();
+  lid.position.set(-0.35, 0.89, 0.5);
+  lid.rotation.x = 0.28;
+  desk.add(lid);
+  lid.add(rbox(0.62, 0.4, 0.025, std('#c7ccd6', { metalness: 0.5, roughness: 0.35 }), { y: 0.2 }, 0.01));
+  const logo = new THREE.MeshBasicMaterial({ color: agent.color, transparent: true, opacity: 0.15, toneMapped: false });
+  lid.add(mesh(new THREE.CircleGeometry(0.055, 20), logo, { y: 0.21, z: 0.014, shadow: false }));
+  // Lampe de bureau, dossier, tasse, plaque
+  desk.add(mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.03, 16), std('#2a2e38'), { x: 1.0, y: 0.88, z: 0.25 }));
+  desk.add(mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.45, 8), std('#2a2e38'), { x: 1.0, y: 1.1, z: 0.25 }));
+  desk.add(mesh(new THREE.ConeGeometry(0.16, 0.18, 20, 1, true), std('#c99272', { side: THREE.DoubleSide, metalness: 0.4 }), { x: 1.0, y: 1.35, z: 0.3, rx: 0.4 }));
+  desk.add(rbox(0.36, 0.04, 0.27, std('#f0a3c0'), { x: 0.4, y: 0.88, z: 0.5, ry: -0.2 }, 0.01));
+  desk.add(mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.12, 16), std('#fffdf9'), { x: 0.75, y: 0.93, z: 0.75 }));
+  // Fauteuil de direction (dossier haut)
+  const chair = new THREE.Group();
+  chair.position.set(0, 0, -0.2);
+  desk.add(chair);
+  const cuir = std('#3a2a2e', { roughness: 0.5 });
+  chair.add(rbox(0.7, 0.14, 0.62, cuir, { y: 0.38 }, 0.06));
+  chair.add(rbox(0.7, 0.95, 0.12, cuir, { y: 0.92, z: -0.3, rx: -0.1 }, 0.06));
+  for (const sx of [-1, 1]) chair.add(rbox(0.08, 0.2, 0.5, cuir, { x: 0.38 * sx, y: 0.55, z: -0.02 }, 0.03));
+  chair.add(mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.3, 8), std('#9aa3b5', { metalness: 0.6 }), { y: 0.2 }));
+  // Deux fauteuils visiteurs face au bureau
+  for (const vx of [-0.95, 0.95]) {
+    const a = new THREE.Group();
+    a.position.set(x + vx, 0, z + 1.65);
+    a.rotation.y = Math.PI;
+    g.add(a);
+    a.add(rbox(0.62, 0.32, 0.6, std('#c99272'), { y: 0.3 }, 0.1));
+    a.add(rbox(0.62, 0.5, 0.14, std('#c99272'), { y: 0.62, z: -0.26 }, 0.07));
+  }
+  // Meuble bas et cadres sur le mur du fond, grande plante, lampadaire
+  g.add(rbox(2.2, 0.75, 0.45, std('#6b4630'), { x: 13.6, y: 0.38, z: -4.2 }, 0.03));
+  for (const [cx, col] of [[12.9, '#f2c14e'], [13.6, '#8ec5ff'], [14.3, '#f08ab0']]) {
+    g.add(rbox(0.5, 0.65, 0.04, std('#2a2630'), { x: cx, y: 2.1, z: -4.43, shadow: false }, 0.01));
+    g.add(mesh(new THREE.PlaneGeometry(0.4, 0.55), std(col), { x: cx, y: 2.1, z: -4.4, shadow: false }));
+  }
+  for (const [dx, dy, dz, r, col] of [[0, 1.05, 0, 0.48, '#4e9a62'], [0.25, 1.4, 0.1, 0.36, '#5fb070'], [-0.2, 1.35, -0.1, 0.33, '#3f8a5a']]) g.add(mesh(new THREE.IcosahedronGeometry(r, 1), std(col, { flatShading: true }), { x: 14.85 + dx, y: dy, z: 0.45 + dz }));
+  g.add(mesh(new THREE.CylinderGeometry(0.32, 0.25, 0.6, 20), std('#e9ddd0'), { x: 14.85, y: 0.3, z: 0.45 }));
+  g.add(mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.9, 8), std('#2a2e38'), { x: 12.1, y: 0.95, z: -3.9 }));
+  g.add(mesh(new THREE.SphereGeometry(0.2, 16, 12), new THREE.MeshBasicMaterial({ color: '#fff1d6', toneMapped: false }), { x: 12.1, y: 1.95, z: -3.9, shadow: false }));
+  const l = new THREE.PointLight('#ffd6a8', 5, 7, 1.6);
+  l.position.set(13.5, 2.6, -1.8);
+  scene.add(l);
+  return logo;
+}
+
 function buildDesk(scene, id, agent) {
   const [x0, y0] = DESKS[id];
   const { x, z } = to3(x0, y0);
@@ -406,17 +491,17 @@ export default function Scene3D({ brain }) {
 
     // Caméra « maquette » : trois quarts, focale longue (peu de déformation).
     const camera = new THREE.PerspectiveCamera(26, 16 / 9, 0.5, 120);
-    camera.position.set(9.3, 14, 19.2);
+    camera.position.set(8.5, 19.5, 28.5);
     const controls = new OrbitControls(camera, labels.domElement);
-    controls.target.set(-0.2, 0.6, 0.4);
+    controls.target.set(2.9, 0, 0.4);
     controls.enableDamping = true;
     controls.enablePan = false;
     controls.minDistance = 12;
-    controls.maxDistance = 40;
+    controls.maxDistance = 46;
     controls.minPolarAngle = 0.45;
     controls.maxPolarAngle = 1.15;
-    controls.minAzimuthAngle = -0.75;
-    controls.maxAzimuthAngle = 0.95;
+    controls.minAzimuthAngle = -0.8;
+    controls.maxAzimuthAngle = 1.0;
     controls.update();
 
     // Lumière du jour, ciel doux, suspensions chaudes, néon
@@ -440,7 +525,7 @@ export default function Scene3D({ brain }) {
     scene.add(neonLight);
 
     buildRoom(scene);
-    const logos = Object.fromEntries(TEAM.filter((a) => DESKS[a.id]).map((a) => [a.id, buildDesk(scene, a.id, a)]));
+    const logos = Object.fromEntries(TEAM.filter((a) => DESKS[a.id]).map((a) => [a.id, a.id === 'superviseur' ? buildBossOffice(scene, a) : buildDesk(scene, a.id, a)]));
     const people = Object.fromEntries(TEAM.map((a, i) => {
       const c = makeChibi(a.look);
       c.root.scale.setScalar(1.15);

@@ -11,11 +11,13 @@ import Autopilot from './pages/Autopilot.jsx';
 import Closing from './pages/Closing.jsx';
 import Gestion from './pages/Gestion.jsx';
 import Marche from './pages/Marche.jsx';
+import Ines from './pages/Ines.jsx';
 import Settings from './pages/Settings.jsx';
 
 const TABS = [
   ['home', 'Accueil'],
   ['office', 'Bureau', (s) => (s?.hunt.running ? '●' : null)],
+  ['ines', 'Inès', (s) => s?.ines?.questions || null],
   ['hunt', 'Chasse', (s) => (s?.hunt.running ? '…' : null)],
   ['review', 'À valider', (s) => s?.stats.aValider],
   ['linkedin', 'LinkedIn', (s) => s?.stats.linkedinAInviter],
@@ -88,6 +90,7 @@ export default function App({ user, onLogout }) {
         <main className="page">
           {tab === 'home' && <Home {...ctx} />}
           {tab === 'office' && <Office {...ctx} />}
+          {tab === 'ines' && <Ines {...ctx} />}
           {tab === 'hunt' && <Hunt {...ctx} />}
           {tab === 'review' && <Review {...ctx} />}
           {tab === 'linkedin' && <LinkedIn {...ctx} />}

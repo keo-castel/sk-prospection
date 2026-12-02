@@ -56,6 +56,12 @@ function Decor() {
       <rect x="40" y="300" width="70" height="36" rx="6" fill="#d7dbe3" /><rect x="50" y="292" width="50" height="12" rx="3" fill="#aab1c0" /><rect x="52" y="330" width="46" height="8" fill="#fff" />
       {/* Boîte aux lettres */}
       <rect x="950" y="455" width="40" height="52" rx="8" fill="#c0392b" /><rect x="957" y="472" width="26" height="5" rx="2" fill="#5b1a14" /><rect x="966" y="507" width="8" height="30" fill="#4a4f5c" />
+      {/* Bureau vitré d'Inès (direction) */}
+      <rect x="1080" y="132" width="180" height="243" fill="#2a3550" opacity=".35" />
+      <ellipse cx="1170" cy="250" rx="70" ry="38" fill="#2f3e63" />
+      <path d="M1080,132 V300 M1080,360 V375 H1260" stroke="#bfe3ff" strokeWidth="4" opacity=".8" fill="none" />
+      <rect x="1120" y="380" width="100" height="22" rx="4" fill="#24304a" />
+      <text x="1170" y="395" textAnchor="middle" fontSize="11" fill="#f0a3c0" fontFamily="Montserrat, sans-serif" fontWeight="700">DIRECTION</text>
       {/* Plantes */}
       <rect x="30" y="160" width="34" height="34" rx="6" fill="#8b5a3c" /><circle cx="47" cy="146" r="22" fill="#3f8a5a" /><circle cx="34" cy="154" r="14" fill="#4fa06a" />
     </svg>
@@ -95,7 +101,7 @@ export default function Scene2D({ brain }) {
         const s = rt[a.id];
         const working = now < s.busyUntil;
         const speaking = speakers.has(a.id);
-        const edge = s.x < 140 ? 'left' : s.x > 860 ? 'right' : '';
+        const edge = s.x < 140 ? 'left' : s.x > W - 140 ? 'right' : '';
         return (
           <div key={a.id} className={`chibi-wrap ${s.jump ? 'jump' : ''}`}
             style={{ left: `${(s.x / W) * 100}%`, top: `${(s.y / H) * 100}%`, zIndex: Math.round(s.y), transitionDuration: `${s.dur}s`, '--agent': a.color }}>

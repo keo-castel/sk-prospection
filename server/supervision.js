@@ -5,6 +5,7 @@ import { smtpConfigured } from './mailer.js';
 import { searchQuota } from './websearch.js';
 import { relanceDue } from './rules.js';
 import * as gestion from './gestion.js';
+import { travail } from './ines.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const plural = (n, un, plusieurs) => `${n} ${n > 1 ? plusieurs : un}`;
@@ -48,6 +49,8 @@ export async function bilan() {
 
 // Une ronde : alertes (sans répéter la même dans les 6 heures) et bilan du soir.
 export async function ronde({ local, settings }) {
+  // Le travail de relais d'abord : relire et valider ce qui est sans risque, poser les questions.
+  await travail().catch((err) => db.activity('superviseur', `Ronde interrompue : ${err.message.slice(0, 120)}`, 'error'));
   const st = await db.getState('supervision');
   const now = Date.now();
   const deja = st.dejaDit || {};
