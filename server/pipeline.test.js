@@ -198,7 +198,7 @@ test('bureau : les agents racontent leur travail, le fil ne renvoie que les nouv
   const agents = new Set(first.events.map((e) => e.agent));
   for (const a of ['chasseur', 'enqueteur', 'auditeur', 'redacteur', 'validateur', 'facteur']) assert.ok(agents.has(a), `${a} a parlé`);
   const maxId = Math.max(...first.events.map((e) => e.id));
-  assert.equal((await call('GET', `/activity?after=${maxId}`)).events.length, 0);
+  assert.equal((await api.handle({ method: 'GET', path: '/activity', query: { after: String(maxId) } })).json.events.length, 0);
   await db.activity('standardiste', 'Test');
   const next = await api.handle({ method: 'GET', path: '/activity', query: { after: String(maxId) } });
   assert.deepEqual(next.json.events.map((e) => e.msg), ['Test']);
