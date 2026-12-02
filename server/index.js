@@ -58,7 +58,7 @@ async function loop() {
 
 const port = +(process.env.PORT || 3002);
 app.listen(port, () => {
-  console.log(`SK Prospection : http://localhost:${port} (données : ${storeKind() === 'supabase' ? 'Supabase' : 'fichier local'})`);
+  console.log(`SK Automation : Le QG · http://localhost:${port} (données : ${storeKind() === 'supabase' ? 'Supabase' : 'fichier local'})`);
   setTimeout(loop, 3000);
   setInterval(loop, 30_000);
 });

@@ -1,6 +1,6 @@
-# SK Automation · Prospection
+# SK Automation : Le QG
 
-Assistant de prospection B2B de SK Automation, inspiré de sm-agency-assistant. Il trouve des entreprises du **BTP**, de l'**immobilier** et des **PME de services**, analyse leur site, repère ce qui leur manque (site web, CRM, automatisations), écrit un message personnalisé et **l'envoie tout seul**, avec les relances.
+Le QG : l'assistant de prospection B2B de SK Automation, inspiré de sm-agency-assistant. Il trouve des entreprises du **BTP**, de l'**immobilier** et des **PME de services**, analyse leur site, repère ce qui leur manque (site web, CRM, automatisations), écrit un message personnalisé et **l'envoie tout seul**, avec les relances.
 
 ## Le parcours
 

@@ -57,7 +57,7 @@ export default function App({ user, onLogout }) {
       <header className="topbar">
         <a className="logo" href="#home" onClick={(e) => { e.preventDefault(); go('home'); }}>
           <img src="/sk-mark.png" alt="SK Automation" />
-          <span>Prospection</span>
+          <span>Le QG</span>
         </a>
         {status && (
           <div className="health">

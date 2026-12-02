@@ -38,7 +38,7 @@ export default function Login() {
     <div className="shell" style={{ maxWidth: 440, paddingTop: '12vh' }}>
       <div className="logo" style={{ marginBottom: 28 }}>
         <img src="/sk-mark.png" alt="SK Automation" />
-        <span>Prospection</span>
+        <span>Le QG</span>
       </div>
       <form className="card stack" onSubmit={submit}>
         <h1 className="title" style={{ margin: 0 }}>{mode === 'in' ? 'Connexion' : mode === 'up' ? 'Créer le compte' : 'Mot de passe oublié'}</h1>

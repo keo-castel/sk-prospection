@@ -15,7 +15,7 @@ export default function Home({ status, go }) {
   return (
     <div className="stack" style={{ gap: 28 }}>
       <div>
-        <p className="eyebrow">SK Automation · Prospection</p>
+        <p className="eyebrow">SK Automation : Le QG</p>
         <h1 className="display">Trouver les entreprises <em>qui ont besoin de nous</em>.</h1>
         <p className="lede">
           L'outil cherche des entreprises du BTP, de l'immobilier et des PME dans l'annuaire officiel, analyse leur site,

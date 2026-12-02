@@ -249,7 +249,7 @@ route('POST', '/check', async () => {
 
 route('POST', '/autopilot/test-email', async () => {
   await verifySmtp();
-  await sendEmail({ to: fromAddress(), subject: 'Test SK Prospection', text: "Si tu lis ceci, la boîte d'envoi est bien configurée." });
+  await sendEmail({ to: fromAddress(), subject: 'Test · SK Automation : Le QG', text: "Si tu lis ceci, la boîte d'envoi est bien configurée." });
   return { ok: true, to: fromAddress() };
 });
 
