@@ -2,11 +2,12 @@
 // Google Workspace, OVH, Zoho, Outlook… : n'importe quel fournisseur, réglé dans .env.
 import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
+import { env } from './env.js';
 
-export const smtpConfigured = () => !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
-export const imapConfigured = () => !!(process.env.IMAP_HOST && (process.env.IMAP_USER || process.env.SMTP_USER) && (process.env.IMAP_PASS || process.env.SMTP_PASS));
+export const smtpConfigured = () => !!(env('SMTP_HOST') && env('SMTP_USER') && env('SMTP_PASS'));
+export const imapConfigured = () => !!(env('IMAP_HOST') && (env('IMAP_USER') || env('SMTP_USER')) && (env('IMAP_PASS') || env('SMTP_PASS')));
 
-export const fromAddress = () => process.env.SMTP_FROM || process.env.SMTP_USER || '';
+export const fromAddress = () => env('SMTP_FROM') || env('SMTP_USER');
 
 let transport = null;
 export const sentForTests = [];

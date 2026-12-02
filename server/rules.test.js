@@ -187,3 +187,19 @@ test('coordonnées : deux paragraphes collés ne fabriquent pas une fausse adres
   const c = extractContacts(html, analyzeHtml(html, { url: 'https://martin-elec.fr/' }).text);
   assert.deepEqual(c.emails, ['contact@martin-elec.fr']);
 });
+
+test('schéma strict pour Claude : additionalProperties ajouté à chaque objet', async () => {
+  const { strictSchema } = await import('./ai/providers.js');
+  const s = strictSchema({ type: 'object', properties: { a: { type: 'object', properties: { b: { type: 'string', enum: ['x'] } } }, l: { type: 'array', items: { type: 'object', properties: {} } } } });
+  assert.equal(s.additionalProperties, false);
+  assert.equal(s.properties.a.additionalProperties, false);
+  assert.equal(s.properties.l.items.additionalProperties, false);
+  assert.deepEqual(s.properties.a.properties.b.enum, ['x']);
+});
+
+test('variables laissées à « … » comptent comme vides', async () => {
+  const { env } = await import('./env.js');
+  process.env.SKP_T1 = '…'; process.env.SKP_T2 = 'vraie-valeur';
+  assert.equal(env('SKP_T1'), '');
+  assert.equal(env('SKP_T2'), 'vraie-valeur');
+});

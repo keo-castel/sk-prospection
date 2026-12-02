@@ -1,7 +1,8 @@
+import { env } from './env.js';
 // Recherche du site officiel d'une entreprise via Tavily (clé TAVILY_API_KEY, 1 000 recherches gratuites par mois).
 // Sans clé, la chasse demande le site à l'IA (Claude ou Gemini avec recherche web) ou laisse la case vide.
 
-export const searchConfigured = () => !!process.env.TAVILY_API_KEY;
+export const searchConfigured = () => !!env('TAVILY_API_KEY');
 
 const quota = { used: null, limit: null, empty: false, at: null };
 export const searchQuota = () => ({ ...quota });

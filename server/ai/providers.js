@@ -158,11 +158,20 @@ function claudeBase(system) {
   };
 }
 
+// Claude exige des schémas stricts : chaque objet doit déclarer additionalProperties: false.
+export function strictSchema(schema) {
+  if (Array.isArray(schema)) return schema.map(strictSchema);
+  if (!schema || typeof schema !== 'object') return schema;
+  const out = Object.fromEntries(Object.entries(schema).map(([k, v]) => [k, k === 'enum' ? v : strictSchema(v)]));
+  if (out.type === 'object' && out.additionalProperties === undefined) out.additionalProperties = false;
+  return out;
+}
+
 async function claudeJSON({ system, prompt, images, schema }) {
   const base = claudeBase(system);
   const msg = await claude().beta.messages.create({
     ...base,
-    output_config: { ...base.output_config, format: { type: 'json_schema', schema } },
+    output_config: { ...base.output_config, format: { type: 'json_schema', schema: strictSchema(schema) } },
     messages: [{ role: 'user', content: [...claudeImages(images), { type: 'text', text: prompt }] }],
   });
   return JSON.parse(claudeText(msg));

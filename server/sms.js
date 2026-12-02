@@ -1,6 +1,7 @@
+import { env } from './env.js';
 // Envoi de SMS via Brevo (ex-Sendinblue), pour les entreprises sans e-mail mais avec un portable (artisans du BTP surtout).
 // Type « marketing » : Brevo ajoute le numéro STOP officiel et n'envoie pas la nuit ni le dimanche.
-export const smsConfigured = () => !!process.env.BREVO_API_KEY;
+export const smsConfigured = () => !!env('BREVO_API_KEY');
 
 // 06 12 34 56 78 → +33612345678
 export const toE164 = (tel) => `+33${(tel || '').replace(/\D/g, '').replace(/^0/, '')}`;
