@@ -1,0 +1,116 @@
+import React, { useEffect, useState } from 'react';
+import { api } from '../api.js';
+import { Field } from '../ui.jsx';
+
+export default function Settings({ status, notify, refresh }) {
+  const [s, setS] = useState(null);
+  const [opp, setOpp] = useState([]);
+  const [newOpp, setNewOpp] = useState('');
+
+  useEffect(() => {
+    api.get('/settings').then(setS);
+    api.get('/opposition').then(setOpp);
+  }, []);
+
+  const save = async (patch) => {
+    try {
+      setS(await api.patch('/settings', patch));
+      notify('Enregistré');
+      refresh();
+    } catch (err) {
+      notify(err.message, true);
+    }
+  };
+  const num = (k) => ({ type: 'number', defaultValue: s[k], onBlur: (e) => +e.target.value !== s[k] && save({ [k]: +e.target.value }) });
+  const check = (k, label, extra) => (
+    <label className="check"><input type="checkbox" checked={!!s[k]} onChange={(e) => save({ [k]: e.target.checked })} /> {label}{extra}</label>
+  );
+
+  if (!s) return null;
+  const sd = s.sender;
+  return (
+    <div className="stack" style={{ gap: 22 }}>
+      <div>
+        <h1 className="title">Réglages</h1>
+        <p className="subtitle">Les clés (IA, boîte mail, Tavily, Brevo) se règlent dans le fichier <span className="mono">.env</span> ; le reste ici.</p>
+      </div>
+
+      <div className="card stack">
+        <p className="eyebrow" style={{ margin: 0 }}>Signature</p>
+        <div className="grid g3">
+          {[['nom', 'Prénom et nom'], ['fonction', 'Fonction'], ['societe', 'Société'], ['telephone', 'Téléphone'], ['site', 'Site'], ['email', 'E-mail (affiché)']].map(([k, l]) => (
+            <Field key={k} label={l}><input defaultValue={sd[k]} onBlur={(e) => e.target.value !== sd[k] && save({ sender: { [k]: e.target.value } })} /></Field>
+          ))}
+        </div>
+        {!sd.nom && <div className="notice">Renseigne ton nom : le validateur bloque les messages sans signature.</div>}
+      </div>
+
+      <div className="grid g2">
+        <div className="card stack">
+          <p className="eyebrow" style={{ margin: 0 }}>Envoi automatique</p>
+          {check('autoApprove', 'Approuver seuls les messages qui passent le validateur sans aucun doute')}
+          {check('autoRelance', 'Relances automatiques (J+4, J+10)')}
+          {check('dryRun', 'Mode test (les e-mails arrivent dans ma boîte, pas chez le prospect)')}
+          {check('warmup', 'Montée en charge progressive (conseillé pour une boîte neuve)')}
+          {check('joursOuvres', 'Jours ouvrés seulement')}
+          <div className="grid g2">
+            <Field label="E-mails par jour (max)"><input {...num('dailyCap')} /></Field>
+            <Field label="Score minimum"><input {...num('minScore')} /></Field>
+            <Field label="Début (heure)"><input {...num('activeFrom')} /></Field>
+            <Field label="Fin (heure)"><input {...num('activeTo')} /></Field>
+            <Field label="Délai min (minutes)"><input {...num('minDelayMin')} /></Field>
+            <Field label="Délai max (minutes)"><input {...num('maxDelayMin')} /></Field>
+          </div>
+        </div>
+
+        <div className="stack">
+          <div className="card stack">
+            <p className="eyebrow" style={{ margin: 0 }}>Chasse automatique</p>
+            <label className="check"><input type="checkbox" checked={s.dailyHunt.enabled} onChange={(e) => save({ dailyHunt: { enabled: e.target.checked } })} /> Chaque jour ouvré, chercher de nouvelles entreprises</label>
+            <Field label="Heure"><input type="number" defaultValue={s.dailyHunt.hour} onBlur={(e) => save({ dailyHunt: { hour: +e.target.value } })} /></Field>
+            <p className="small">Secteurs, zones et nombre : ceux du dernier lancement dans l'onglet Chasse.</p>
+          </div>
+          <div className="card stack">
+            <p className="eyebrow" style={{ margin: 0 }}>SMS et LinkedIn</p>
+            {check('sms', 'SMS pour les entreprises sans e-mail (portables uniquement)', !status?.sms.configured ? <span className="small"> · ajoute BREVO_API_KEY</span> : null)}
+            <div className="grid g2">
+              <Field label="SMS par jour"><input {...num('smsDailyCap')} /></Field>
+              <Field label="Invitations LinkedIn / jour"><input {...num('linkedinDaily')} /></Field>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid g2">
+        <div className="card stack">
+          <p className="eyebrow" style={{ margin: 0 }}>Prix (affichés dans Closing)</p>
+          {[['site', 'Site web'], ['crm', 'CRM'], ['automation', 'Automatisations']].map(([k, l]) => (
+            <Field key={k} label={l}><input defaultValue={s.prix[k]} placeholder="ex. à partir de …" onBlur={(e) => e.target.value !== s.prix[k] && save({ prix: { [k]: e.target.value } })} /></Field>
+          ))}
+        </div>
+        <div className="card stack">
+          <p className="eyebrow" style={{ margin: 0 }}>Liste d'opposition ({opp.length})</p>
+          <p className="small">Adresses, domaines ou numéros à ne jamais contacter. Une réponse « stop » les ajoute toute seule.</p>
+          <div className="row" style={{ flexWrap: 'nowrap' }}>
+            <input value={newOpp} onChange={(e) => setNewOpp(e.target.value)} placeholder="contact@exemple.fr, exemple.fr, 0612345678" />
+            <button className="btn" onClick={async () => { setOpp(await api.post('/opposition', { value: newOpp })); setNewOpp(''); }}>Ajouter</button>
+          </div>
+          <div className="chips">
+            {opp.map((o) => <button key={o} className="chip" title="Retirer" onClick={async () => setOpp(await api.del(`/opposition/${encodeURIComponent(o)}`))}>{o} ✕</button>)}
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <p className="eyebrow">Connexions</p>
+        <div className="signals">
+          <div>IA : <b>{status?.ai.label} {status?.ai.configured ? `(${status.ai.model})` : '— clé manquante'}</b></div>
+          <div>Recherche de sites : <b>{status?.search.configured ? 'Tavily' : status?.ai.configured && status.ai.provider !== 'ollama' ? 'IA (recherche web)' : 'aucune'}</b></div>
+          <div>Envoi : <b>{status?.autopilot.smtp ? status.autopilot.from : 'non configuré'}</b></div>
+          <div>Réponses : <b>{status?.autopilot.imap ? 'IMAP branché' : 'non configuré'}</b></div>
+          <div>SMS : <b>{status?.sms.configured ? 'Brevo' : 'non configuré'}</b></div>
+        </div>
+      </div>
+    </div>
+  );
+}

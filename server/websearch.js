@@ -1,0 +1,92 @@
+// Recherche du site officiel d'une entreprise via Tavily (clé TAVILY_API_KEY, 1 000 recherches gratuites par mois).
+// Sans clé, la chasse demande le site à l'IA (Claude ou Gemini avec recherche web) ou laisse la case vide.
+
+export const searchConfigured = () => !!process.env.TAVILY_API_KEY;
+
+const quota = { used: null, limit: null, empty: false, at: null };
+export const searchQuota = () => ({ ...quota });
+
+export async function refreshQuota() {
+  if (!searchConfigured()) return searchQuota();
+  try {
+    const res = await fetch('https://api.tavily.com/usage', { headers: { Authorization: `Bearer ${process.env.TAVILY_API_KEY}` }, signal: AbortSignal.timeout(10000) });
+    if (res.ok) {
+      const { account = {}, key = {} } = await res.json();
+      const limit = key.limit ?? account.plan_limit ?? null;
+      const used = key.limit != null ? key.usage : account.plan_usage;
+      const paygoLeft = account.paygo_limit != null && account.paygo_usage < account.paygo_limit;
+      Object.assign(quota, { used: used ?? null, limit, empty: limit != null && used >= limit && !paygoLeft, at: new Date().toISOString() });
+    }
+  } catch { /* hors ligne : on garde le dernier état connu */ }
+  return searchQuota();
+}
+
+// Annuaires, réseaux sociaux et registres : jamais le site de l'entreprise.
+export const NOT_OFFICIAL = [
+  'pagesjaunes.fr', 'societe.com', 'pappers.fr', 'verif.com', 'infogreffe.fr', 'annuaire-entreprises.data.gouv.fr', 'manageo.fr',
+  'kompass.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'twitter.com', 'x.com', 'youtube.com', 'tiktok.com',
+  'google.com', 'maps.google.com', 'yelp.fr', 'tripadvisor.fr', 'houzz.fr', 'habitatpresto.com', 'travaux.com', 'starofservice.com',
+  'meilleursagents.com', 'seloger.com', 'leboncoin.fr', 'bienici.com', 'logic-immo.com', 'figaro.fr', 'lefigaro.fr', 'ouest-france.fr',
+  'actu.fr', 'mappy.com', 'cylex-france.fr', 'hoodspot.fr', 'infobel.com', 'europages.fr', 'b-reputation.com', 'entreprises.lefigaro.fr',
+  'corporama.com', 'score3.fr', 'dirigeant.societe.com', 'bodacc.fr', 'qualibat.com', 'rge.ademe.fr', 'france-renov.gouv.fr', 'doctrine.fr',
+  'net-entreprises.fr', 'wikipedia.org', 'indeed.com', 'hellowork.com', 'welcometothejungle.com', 'trustpilot.com', 'avis-verifies.com',
+  'ootravaux.fr', 'artisans-du-batiment.com', 'lesbonsartisans.fr', 'annuaire-mairie.fr', 'justacote.com', '118712.fr', 'local.fr',
+];
+
+export const isOfficialCandidate = (url) => {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '');
+    return !NOT_OFFICIAL.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+};
+
+async function tavily(body) {
+  const res = await fetch('https://api.tavily.com/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.TAVILY_API_KEY}` },
+    body: JSON.stringify({ search_depth: 'basic', ...body }),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (res.status === 401) throw new Error('Clé Tavily invalide : vérifie TAVILY_API_KEY dans .env');
+  if ([429, 432, 433].includes(res.status)) {
+    Object.assign(quota, { empty: true, at: new Date().toISOString() });
+    throw new Error('Crédits Tavily épuisés pour ce mois');
+  }
+  if (!res.ok) throw new Error(`Recherche Tavily indisponible (${res.status})`);
+  if (quota.used != null) quota.used += 1;
+  return res.json();
+}
+
+// Sites candidats pour une entreprise (1 crédit Tavily) : on garde les domaines qui ne sont pas des annuaires.
+export async function findWebsiteCandidates(company) {
+  const query = `${company.nom} ${company.ville || ''} ${company.code_postal || ''}`.trim();
+  const data = await tavily({ query, max_results: 8 });
+  const seen = new Set();
+  const out = [];
+  for (const r of data.results || []) {
+    if (!r.url || !isOfficialCandidate(r.url)) continue;
+    const origin = new URL(r.url).origin;
+    if (seen.has(origin)) continue;
+    seen.add(origin);
+    out.push({ url: origin, title: r.title || '', snippet: (r.content || '').slice(0, 300) });
+  }
+  return out.slice(0, 3);
+}
+
+// Profil LinkedIn du dirigeant (1 crédit Tavily). On ne garde qu'un profil personnel (/in/) dont le titre contient son nom.
+export async function findLinkedIn(p) {
+  if (!searchConfigured() || quota.empty || !p.dirigeant?.nom) return null;
+  const norm = (s) => (s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+  const data = await tavily({ query: `${p.dirigeant.prenom} ${p.dirigeant.nom} ${p.nom} ${p.ville || ''} LinkedIn`, max_results: 5, include_domains: ['linkedin.com'] });
+  for (const r of data.results || []) {
+    const m = (r.url || '').match(/^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[^/?#]+/i);
+    if (!m) continue;
+    const title = norm(r.title);
+    if (title.includes(norm(p.dirigeant.nom)) && (!p.dirigeant.prenom || title.includes(norm(p.dirigeant.prenom)))) {
+      return m[0].replace(/^https?:\/\/[a-z]{2,3}\./i, 'https://www.');
+    }
+  }
+  return null;
+}

@@ -1,0 +1,98 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { api } from './api.js';
+import Home from './pages/Home.jsx';
+import Hunt from './pages/Hunt.jsx';
+import Review from './pages/Review.jsx';
+import LinkedIn from './pages/LinkedIn.jsx';
+import Calls from './pages/Calls.jsx';
+import Tracker from './pages/Tracker.jsx';
+import Autopilot from './pages/Autopilot.jsx';
+import Closing from './pages/Closing.jsx';
+import Settings from './pages/Settings.jsx';
+
+const TABS = [
+  ['home', 'Accueil'],
+  ['hunt', 'Chasse', (s) => (s?.hunt.running ? '…' : null)],
+  ['review', 'À valider', (s) => s?.stats.aValider],
+  ['linkedin', 'LinkedIn', (s) => s?.stats.linkedinAInviter],
+  ['calls', 'À appeler', (s) => s?.stats.aAppeler],
+  ['tracker', 'Suivi', (s) => s?.stats.repondus || null],
+  ['autopilot', 'Autopilote', (s) => (s?.autopilot.running ? 'ON' : null)],
+  ['closing', 'Closing'],
+  ['settings', 'Réglages'],
+];
+
+export default function App() {
+  const [tab, setTab] = useState(() => location.hash.slice(1) || 'home');
+  const [status, setStatus] = useState(null);
+  const [rules, setRules] = useState(null);
+  const [toast, setToast] = useState(null);
+
+  const notify = useCallback((msg, err = false) => {
+    setToast({ msg, err });
+    setTimeout(() => setToast(null), err ? 6000 : 2800);
+  }, []);
+
+  const refresh = useCallback(() => api.get('/status').then(setStatus).catch(() => {}), []);
+
+  useEffect(() => {
+    api.get('/rules').then(setRules);
+    refresh();
+    const t = setInterval(refresh, 8000);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  const go = (id) => {
+    setTab(id);
+    history.replaceState(null, '', `#${id}`);
+  };
+  const ctx = { status, rules, refresh, notify, go };
+  const ap = status?.autopilot;
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <a className="logo" href="#home" onClick={(e) => { e.preventDefault(); go('home'); }}>
+          <img src="/sk-mark.png" alt="SK Automation" />
+          <span>Prospection</span>
+        </a>
+        {status && (
+          <div className="health">
+            <span className="pill"><span className={`dot ${ap?.running ? 'on' : ''}`} /> Autopilote {ap?.running ? (ap.dryRun ? 'en test' : 'actif') : 'arrêté'}</span>
+            <span className="pill"><span className={`dot ${status.ai.configured ? 'on' : 'off'}`} /> IA {status.ai.label}</span>
+            <span className="pill"><span className={`dot ${ap?.smtp ? 'on' : 'off'}`} /> E-mail</span>
+          </div>
+        )}
+      </header>
+      <nav className="nav">
+        {TABS.map(([id, label, badge]) => {
+          const b = badge?.(status);
+          return (
+            <button key={id} className={tab === id ? 'on' : ''} onClick={() => go(id)}>
+              {label}
+              {b ? <span className="count">{b}</span> : null}
+            </button>
+          );
+        })}
+      </nav>
+      {rules && (
+        <main className="page">
+          {tab === 'home' && <Home {...ctx} />}
+          {tab === 'hunt' && <Hunt {...ctx} />}
+          {tab === 'review' && <Review {...ctx} />}
+          {tab === 'linkedin' && <LinkedIn {...ctx} />}
+          {tab === 'calls' && <Calls {...ctx} />}
+          {tab === 'tracker' && <Tracker {...ctx} />}
+          {tab === 'autopilot' && <Autopilot {...ctx} />}
+          {tab === 'closing' && <Closing {...ctx} />}
+          {tab === 'settings' && <Settings {...ctx} />}
+        </main>
+      )}
+      <div className="footer-line">
+        <span>BTP · Immobilier · PME</span>
+        <span>Sites web · CRM · Automatisations</span>
+      </div>
+      {toast && <div className={`toast ${toast.err ? 'err' : ''}`}>{toast.msg}</div>}
+    </div>
+  );
+}

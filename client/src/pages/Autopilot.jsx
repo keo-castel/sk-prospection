@@ -1,0 +1,87 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { api, fmtTime } from '../api.js';
+import { Stat, Spinner } from '../ui.jsx';
+
+export default function Autopilot({ notify, refresh, go }) {
+  const [st, setSt] = useState(null);
+  const [busy, setBusy] = useState(null);
+
+  const load = useCallback(() => api.get('/autopilot').then(setSt), []);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 8000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const act = async (key, url, ok) => {
+    setBusy(key);
+    try {
+      const r = await api.post(url);
+      notify(typeof ok === 'function' ? ok(r) : ok);
+      load();
+      refresh();
+    } catch (err) {
+      notify(err.message, true);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!st) return null;
+  const next = st.nextAt && st.running ? Math.max(0, Math.round((st.nextAt - Date.now()) / 60000)) : null;
+
+  return (
+    <div className="stack" style={{ gap: 22 }}>
+      <div>
+        <h1 className="title">Autopilote</h1>
+        <p className="subtitle">
+          Il envoie seul les messages approuvés (les meilleurs scores d'abord) et les relances à J+4 et J+10, depuis ta boîte mail,
+          aux heures de bureau, avec quelques minutes d'écart entre deux envois. Il lit les réponses et arrête les relances dès qu'un prospect répond.
+        </p>
+      </div>
+
+      {!st.smtp && (
+        <div className="notice">
+          Boîte d'envoi non configurée. Dans <span className="mono">.env</span> : <span className="mono">SMTP_HOST</span>, <span className="mono">SMTP_USER</span>, <span className="mono">SMTP_PASS</span> (mot de passe d'application),
+          et pour lire les réponses <span className="mono">IMAP_HOST</span>. Voir le README.
+        </div>
+      )}
+      {st.pausedReason && <div className="notice">En pause : {st.pausedReason}</div>}
+      {st.dryRun && <div className="notice info">Mode test : chaque e-mail arrive dans ta boîte ({st.from}) avec le destinataire prévu dans l'objet. Aucun prospect ne reçoit rien. À désactiver dans Réglages.</div>}
+
+      <div className="card">
+        <div className="row between">
+          <div className="row">
+            <span className={`dot ${st.running ? 'on' : ''}`} />
+            <b>{st.running ? 'En marche' : 'Arrêté'}</b>
+            <span className="small">
+              {st.running && (st.inWindow ? (next != null ? `prochain envoi dans ~${next} min` : '') : 'hors heures de bureau : reprise demain matin')}
+            </span>
+          </div>
+          <div className="row">
+            <button className="btn" disabled={!!busy || !st.smtp} onClick={() => act('test', '/autopilot/test-email', (r) => `E-mail de test envoyé à ${r.to}`)}>{busy === 'test' ? <Spinner /> : null}Tester la boîte</button>
+            {st.imap && <button className="btn" disabled={!!busy} onClick={() => act('inbox', '/autopilot/inbox', (r) => `${r.replies} réponse(s), ${r.bounces} erreur(s)`)}>{busy === 'inbox' ? <Spinner /> : null}Lire les réponses</button>}
+            {st.running
+              ? <button className="btn danger" onClick={() => act('stop', '/autopilot/stop', 'Autopilote arrêté')}>Arrêter</button>
+              : <button className="btn primary" disabled={!st.smtp} onClick={() => act('start', '/autopilot/start', 'Autopilote démarré')}>Démarrer</button>}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid g4">
+        <Stat label={`E-mails aujourd'hui (plafond ${st.emailCap})`} value={st.sentToday} tone="copper" />
+        <Stat label={`SMS aujourd'hui (plafond ${st.smsCap})`} value={st.sms ? st.smsToday : '—'} />
+        <Stat label="Réponses lues" value={st.imap ? (st.lastInbox ? fmtTime(st.lastInbox) : '…') : 'IMAP non branché'} />
+        <Stat label="Dernier envoi" value={st.lastAction ? st.lastAction.nom : '—'} />
+      </div>
+      <p className="small">Plafond progressif (montée en charge) : 10 e-mails le premier jour, +5 chaque jour d'envoi, jusqu'au plafond réglé. Une boîte neuve qui envoie d'un coup 50 e-mails finit en spam. <a href="#settings" onClick={(e) => { e.preventDefault(); go('settings'); }}>Réglages</a></p>
+
+      <div className="card">
+        <p className="eyebrow">Journal</p>
+        <div className="log">
+          {st.journal.map((j, i) => <div key={i} className={j.level}><time>{fmtTime(j.date)}</time>{j.msg}</div>)}
+        </div>
+      </div>
+    </div>
+  );
+}

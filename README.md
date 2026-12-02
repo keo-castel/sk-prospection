@@ -1,0 +1,111 @@
+# SK Automation · Prospection
+
+Assistant de prospection B2B de SK Automation, inspiré de sm-agency-assistant. Il trouve des entreprises du **BTP**, de l'**immobilier** et des **PME de services**, analyse leur site, repère ce qui leur manque (site web, CRM, automatisations), écrit un message personnalisé et **l'envoie tout seul**, avec les relances.
+
+## Le parcours
+
+1. **Chasse** : tu choisis des secteurs (maçons, électriciens, plombiers, agences immobilières, syndics, experts-comptables, garages…), des zones (département, code postal ou ville) et une taille d'entreprise. L'outil interroge l'**annuaire officiel des entreprises** (gratuit, sans clé), qui donne les entreprises actives, leur SIREN, leur adresse, leur effectif et leur dirigeant. Une chasse automatique peut tourner chaque matin.
+2. **Analyse** : pour chaque entreprise, l'outil cherche son site officiel (Tavily, ou l'IA, en écartant les annuaires) et l'audite. Il regarde le mobile, le HTTPS, l'âge du site, la présence d'un formulaire, d'une demande de devis, d'une prise de rendez-vous, d'une estimation en ligne (immobilier), des outils déjà en place (HubSpot, Brevo, Hektor…) et des avis. Il récupère aussi les e-mails et les téléphones publiés, plus le SIREN des mentions légales pour confirmer qu'il s'agit du bon site.
+3. **Besoins et score** : les règles (`server/rules.js`) déduisent les besoins (pas de site, site non mobile, pas de devis en ligne, pas d'outil de suivi client…), l'offre à proposer et un score de 0 à 100.
+4. **Message** : l'IA écrit un e-mail court (80 à 130 mots, vouvoiement), qui cite un détail vrai lu sur le site, formule le constat avec prudence (« je n'ai pas trouvé » et jamais « vous n'avez pas ») et propose 15 minutes d'échange. La salutation, la signature et la phrase de désinscription sont ajoutées par le code, donc jamais oubliées. Sans IA, des modèles fixes prennent le relais.
+5. **Validateur** : vouvoiement, longueur, champ oublié (`[Prénom]`), mots qui font tomber en spam, un lien au plus, signature, désinscription, affirmation invérifiable, chiffre douteux, détail retrouvé sur le site, liste d'opposition. Un message parfait est **approuvé automatiquement**. Au moindre doute, il passe dans « À valider ».
+6. **Autopilote** : il envoie les messages approuvés depuis ta boîte mail (meilleurs scores d'abord) aux heures de bureau, avec 3 à 8 minutes entre deux envois. Il relance à J+4 et J+10 dans le même fil (« Re: »), puis s'arrête. Il lit la boîte de réception : une réponse arrête les relances, un « stop » ajoute l'adresse à la liste d'opposition, une adresse invalide est marquée.
+7. **Suivi et closing** : statuts (répondu, RDV, devis, signé), suggestion de réponse par l'IA, export CSV, script de découverte et réponses aux objections.
+
+## Le bon canal pour chaque entreprise
+
+| Canal | Pour qui | Automatique ? |
+|---|---|---|
+| **E-mail** | Toute entreprise dont une adresse est publiée (la grande majorité des PME, agences, artisans avec site) | Oui, de bout en bout |
+| **SMS** (Brevo, optionnel) | Artisans sans e-mail mais avec un portable affiché | Oui, si activé dans Réglages |
+| **LinkedIn** | Dirigeants de PME et d'agences immobilières, en plus de l'e-mail | Semi-automatique : l'outil trouve le profil et rédige la note, tu cliques |
+| **Appel** | Entreprises avec seulement un fixe | Script d'appel prêt, compte rendu en un clic |
+
+**Pourquoi pas de robot LinkedIn :** les conditions de LinkedIn interdisent l'automatisation, et un compte détecté est restreint, parfois définitivement. Ton profil est un outil de vente trop précieux pour ça. L'onglet LinkedIn prépare tout : profil du dirigeant, note d'invitation de 300 caractères, puis message de suivi une fois connecté. « Inviter » copie la note et ouvre le profil. Compte environ 1 minute pour 15 invitations par jour.
+
+## Installation (une fois)
+
+Il faut [Node.js](https://nodejs.org) 20 ou plus.
+
+```bash
+git clone <url-du-dépôt> sk-prospection
+cd sk-prospection
+npm install
+cp .env.example .env
+```
+
+Sous Windows : `Copy-Item .env.example .env`, et `npm.cmd` à la place de `npm` si PowerShell refuse `npm`.
+
+Remplis ensuite `.env` (le fichier est commenté) :
+
+1. **L'IA** : `AI_PROVIDER=claude` et `ANTHROPIC_API_KEY` (clé créée sur https://platform.claude.com, dans l'organisation qui porte les crédits). Variante gratuite : `AI_PROVIDER=gemini` et `GEMINI_API_KEY`.
+2. **La boîte d'envoi** : `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` et, conseillé, `IMAP_HOST` pour lire les réponses. Avec Google Workspace, crée un **mot de passe d'application** (https://myaccount.google.com/apppasswords) : le mot de passe normal est refusé.
+3. **La recherche** (conseillée, gratuite) : `TAVILY_API_KEY` sur https://tavily.com. Elle retrouve les sites et les profils LinkedIn des dirigeants.
+4. **Les SMS** (optionnel, payant) : `BREVO_API_KEY`.
+
+Vérifie tout (aucune clé n'est affichée) :
+
+```bash
+npm run check
+```
+
+## Lancer
+
+```bash
+npm start
+```
+
+Puis ouvre http://localhost:3002. Sous Windows, double-clic sur `Lancer.bat`. En développement, `npm run dev` ouvre http://localhost:5174.
+
+```bash
+npm test
+```
+
+lance les tests : règles, lecture de site, et un parcours complet avec un annuaire, un site et une boîte mail simulés.
+
+Premier lancement conseillé :
+1. **Réglages** : ton nom dans la signature (obligatoire), tes prix.
+2. **Autopilote** : « Tester la boîte ».
+3. **Chasse** : une première chasse de 10 à 20 entreprises, pour relire ce que l'outil produit.
+4. **Réglages** : coche « Mode test » si tu veux d'abord recevoir les e-mails dans ta propre boîte.
+5. **Autopilote** : « Démarrer ».
+
+## Délivrabilité : à lire avant d'envoyer
+
+- **Boîte dédiée conseillée** : un domaine proche du tien (par ex. `sk-automation.co` si ton site est sur `.fr`) avec SPF, DKIM et DMARC configurés. Si ce domaine est un jour mal noté, ta boîte principale reste intacte.
+- **Montée en charge** : 10 e-mails le premier jour, puis +5 par jour d'envoi, jusqu'au plafond réglé (40 par défaut). Ne dépasse pas 50 à 80 par jour et par boîte.
+- **Texte brut**, un lien au plus, pas de pièce jointe : comme un e-mail écrit à la main.
+- **Pause automatique** si plus de 15 % des derniers e-mails reviennent en erreur (adresses invalides).
+- Un seul contact par entreprise (même domaine), jamais deux fois la même adresse.
+
+## RGPD et prospection B2B
+
+En France, la prospection par e-mail d'un professionnel est permise sans consentement préalable si le message concerne son activité professionnelle, que l'expéditeur est identifié et que le destinataire peut s'opposer simplement (règles de la CNIL). L'outil applique :
+- message en lien direct avec le métier de l'entreprise ;
+- expéditeur identifié (nom, société) ;
+- phrase « répondez simplement stop » et en-tête `List-Unsubscribe` dans chaque e-mail ;
+- liste d'opposition, alimentée seule par les réponses « stop » et respectée avant chaque envoi ;
+- données issues de sources publiques (annuaire officiel, site de l'entreprise), conservées en local dans `data/` (exclu du dépôt git).
+
+Pour les SMS, Brevo ajoute la mention STOP officielle et n'envoie ni la nuit ni le dimanche.
+
+## Coût de l'IA (crédits Claude)
+
+Avec Claude Opus 5.5, un message coûte environ **3 à 5 centimes** (entrée : fiche + extrait du site ; sortie : e-mail + SMS). Une chasse quotidienne de 25 entreprises revient à environ 1 € par jour, et 100 $ de crédits couvrent environ **2 000 à 3 000 entreprises analysées**. Les entreprises sans aucun contact ne consomment pas d'IA. Sans Tavily, chaque recherche de site par Claude ajoute une recherche web facturée : Tavily (gratuit) est plus économique. Pour réduire encore, mets `CLAUDE_EFFORT=low` dans `.env`.
+
+## Fichiers
+
+```
+server/sectors.js     secteurs (codes NAF), tranches d'effectif, offres
+server/sirene.js      annuaire officiel des entreprises
+server/site.js        lecture et audit d'un site, coordonnées
+server/websearch.js   recherche du site officiel et du profil LinkedIn (Tavily)
+server/rules.js       besoins, score, messages types, validateur, relances, SMS, LinkedIn, script d'appel
+server/ai/            IA (Claude, Gemini, Ollama) et prompts
+server/pipeline.js    chaîne complète d'une entreprise + chasse
+server/autopilot.js   envois, relances, lecture des réponses, chasse quotidienne
+server/mailer.js      SMTP et IMAP
+server/sms.js         SMS Brevo
+client/               interface (React)
+data/db.json          la base (créée au premier lancement, à sauvegarder, jamais dans git)
+```

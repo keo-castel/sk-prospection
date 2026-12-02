@@ -1,0 +1,130 @@
+// Tâches confiées à l'IA : rédiger le premier message, retrouver un site, proposer une réponse.
+// L'IA ne rédige que le cœur du message ; salutation, signature et désinscription sont ajoutées par le code (jamais oubliées).
+import { generateJSON, searchJSON, aiInfo } from './providers.js';
+import { BESOINS, OFFRES, besoinPrincipal, salutation, signature, OPT_OUT, SMS_MAX, buildMessage, buildSms } from '../rules.js';
+import { secteurById, GROUPES } from '../sectors.js';
+import * as db from '../db.js';
+
+export const aiReady = () => aiInfo().configured;
+
+const SYSTEM = `Tu rédiges des e-mails de prospection B2B en français pour SK Automation, une petite agence qui crée des sites web, des CRM et des automatisations pour les TPE et PME (BTP, artisans, agences immobilières, services).
+
+Règles absolues :
+- Vouvoiement. Ton direct, humain, d'artisan à artisan : pas de jargon (« digitalisation », « solution innovante », « booster », « ROI » sont interdits).
+- Court : le message complet fait 80 à 130 mots. Phrases simples.
+- Tu ne cites que des faits fournis. Aucun chiffre, aucun résultat client, aucune promesse inventés. Pas de prix.
+- Le constat est prudent : « je n'ai pas trouvé », « il semble », jamais « vous n'avez pas ».
+- Une seule offre mise en avant, liée au constat principal.
+- L'appel à l'action propose un échange de 15 minutes, sans pression.
+- Pas de « cliquez ici », pas de point d'exclamation, pas de mots comme gratuit, promo, urgent, garanti.
+- Objet : 3 à 7 mots, naturel, sans majuscules partout ni emoji (ex. « Le site de Dupont Rénovation »).`;
+
+const SCHEMA = {
+  type: 'object',
+  properties: {
+    objet: { type: 'string' },
+    accroche: { type: 'string', description: "1 phrase : un détail concret et vrai lu sur le site (spécialité, ancienneté, zone, label…), ou le contexte si pas de site" },
+    accroche_detail: { type: 'string', description: "Le détail exact repris du site, mot pour mot (vide s'il n'y a pas de site)" },
+    constat: { type: 'string', description: '1 à 2 phrases sur le besoin principal, formulé prudemment' },
+    solution: { type: 'string', description: '1 à 2 phrases : ce que SK Automation ferait concrètement pour eux' },
+    appel_action: { type: 'string', description: '1 phrase : proposition de 15 minutes' },
+    sms: { type: 'string', description: `Version SMS de ${SMS_MAX} caractères max, commence par Bonjour, cite SK Automation, finit par « STOP pour ne plus recevoir. »` },
+    besoin_principal: { type: 'string', enum: Object.keys(BESOINS) },
+  },
+  required: ['objet', 'accroche', 'accroche_detail', 'constat', 'solution', 'appel_action', 'sms', 'besoin_principal'],
+};
+
+function facts(p) {
+  const s = secteurById(p.secteur);
+  const a = p.audit;
+  const lines = [
+    `Entreprise : ${p.nom}${p.raison_sociale && p.raison_sociale !== p.nom ? ` (${p.raison_sociale})` : ''}`,
+    `Secteur : ${s?.label || p.naf || 'inconnu'} (${GROUPES[s?.groupe] || ''})`,
+    `Ville : ${p.ville || '?'} ${p.code_postal || ''}`,
+    `Effectif : ${p.effectif_label || 'inconnu'}`,
+    p.date_creation ? `Créée le : ${p.date_creation}` : null,
+    p.dirigeant ? `Dirigeant : ${p.dirigeant.prenom} ${p.dirigeant.nom} (${p.dirigeant.qualite || 'dirigeant'})` : null,
+    `Site : ${p.site || 'aucun site trouvé'}`,
+  ];
+  if (a && !a.error) {
+    lines.push(
+      `Audit du site : mobile=${a.mobile ? 'oui' : 'non'}, https=${a.https ? 'oui' : 'non'}, dernière année de copyright=${a.copyrightYear || 'inconnue'}, formulaire=${a.contactForm ? 'oui' : 'non'}, devis en ligne=${a.devisCta ? 'oui' : 'non'}, prise de RDV en ligne=${a.booking ? 'oui' : 'non'}, outils détectés=${(a.crm || []).join(', ') || 'aucun'}, CMS=${a.cms || 'inconnu'}`,
+      `Titre du site : ${a.title || ''}`,
+    );
+  }
+  lines.push(`Besoins détectés (du plus important au moins important) : ${(p.besoins || []).map((b) => `${b} = ${BESOINS[b].label}`).join(' ; ') || 'aucun'}`);
+  return lines.filter(Boolean).join('\n');
+}
+
+// Premier message (e-mail + version SMS). Sans IA : modèles fixes de rules.js.
+export async function writeMessage(p, { useAI = true } = {}) {
+  const settings = db.settings();
+  const sender = settings.sender;
+  if (!useAI || !aiReady()) return { ...templateMessage(p, sender), ia: false };
+  const groupe = secteurById(p.secteur)?.groupe;
+  const corrections = db.corrections(groupe, 3);
+  const examples = db.winningExamples(groupe, secteurById, 2);
+  const principal = besoinPrincipal(p.besoins);
+  const prompt = [
+    facts(p),
+    principal ? `Besoin à mettre en avant : ${principal} (${BESOINS[principal].label}) → offre « ${OFFRES[BESOINS[principal].offre].label} » : ${OFFRES[BESOINS[principal].offre].pitch}.` : 'Aucun besoin net : présente le CRM et les automatisations comme un gain de temps, sans affirmer de manque.',
+    p.audit?.excerpt ? `Extrait du site (pour trouver un détail vrai à citer) :\n"""${p.audit.excerpt.slice(0, 3000)}"""` : '',
+    examples.length ? `Messages qui ont obtenu une réponse (inspire-toi du ton, pas du contenu) :\n${examples.map((e) => `Objet : ${e.objet}\n${e.corps}`).join('\n---\n')}` : '',
+    corrections.length ? `Corrections faites par l'équipe sur des messages précédents (applique ces préférences) :\n${corrections.map((c) => `Raisons : ${(c.raisons || []).join(', ') || '—'}\nAvant : ${c.avant}\nAprès : ${c.apres}`).join('\n---\n')}` : '',
+    `Ne mets ni salutation, ni signature, ni formule de politesse finale : elles sont ajoutées automatiquement.`,
+  ].filter(Boolean).join('\n\n');
+  try {
+    const r = await generateJSON({ system: SYSTEM, prompt, schema: SCHEMA });
+    const corps = [salutation(p), [r.accroche, r.constat].filter(Boolean).join(' '), r.solution, r.appel_action, `Bonne journée,\n${signature(sender)}`, OPT_OUT].join('\n\n');
+    let sms = (r.sms || '').trim();
+    if (!sms || sms.length > SMS_MAX || !/STOP/.test(sms)) sms = buildSms(p, sender);
+    return {
+      objet: r.objet.trim(),
+      corps,
+      sms,
+      accroche_detail: (r.accroche_detail || '').trim() || null,
+      besoin_principal: BESOINS[r.besoin_principal] ? r.besoin_principal : principal,
+      ia: true,
+    };
+  } catch (err) {
+    // L'IA ne répond pas (quota, panne) : on ne bloque pas la chasse, on prend le modèle fixe.
+    return { ...templateMessage(p, sender), ia: false, ia_erreur: err.message };
+  }
+}
+
+function templateMessage(p, sender) {
+  const m = buildMessage(p, sender);
+  return { objet: m.objet, corps: m.corps, sms: buildSms(p, sender), accroche_detail: null, besoin_principal: m.besoin_principal };
+}
+
+// Site officiel via la recherche web de l'IA (Claude ou Gemini), quand Tavily n'est pas configuré.
+export async function findWebsiteAI(company) {
+  if (!aiReady() || aiInfo().provider === 'ollama') return null;
+  const { data } = await searchJSON({
+    system: "Tu retrouves le site internet officiel d'une entreprise française. Jamais un annuaire (PagesJaunes, Societe.com, Pappers…), ni un réseau social. Si tu n'es pas sûr, réponds null.",
+    prompt: `Entreprise : ${company.nom} (${company.raison_sociale || ''}), SIREN ${company.siren}, ${company.adresse || ''} ${company.code_postal || ''} ${company.ville || ''}.\nRéponds uniquement en JSON : {"url": "https://…" ou null}`,
+    maxSearches: 3,
+  });
+  return typeof data?.url === 'string' && /^https?:\/\//.test(data.url) ? data.url : null;
+}
+
+// Réponse proposée quand un prospect a répondu.
+export async function suggestReply(p, reponseProspect) {
+  const settings = db.settings();
+  if (!aiReady()) throw new Error("Aucune IA configurée : ajoute une clé dans .env pour les suggestions de réponse.");
+  const prix = Object.entries(settings.prix).filter(([, v]) => v).map(([k, v]) => `${OFFRES[k].label} : ${v}`).join(' ; ');
+  const r = await generateJSON({
+    system: `${SYSTEM}\n\nCette fois, le prospect a répondu. Tu proposes une réponse courte (40 à 100 mots), qui répond à sa question ou à son objection et propose un créneau d'appel précis (deux choix). Si le prospect dit non ou stop : remercie poliment, une phrase, sans insister.`,
+    prompt: `${facts(p)}\n\nNotre premier message :\n${p.message}\n\nSa réponse :\n"""${reponseProspect}"""\n\n${prix ? `Nos prix indicatifs (ne les donne que s'il les demande) : ${prix}` : "Nos prix ne sont pas fixés : s'il les demande, explique qu'ils dépendent du besoin et que l'appel sert à chiffrer."}\nSignature à utiliser : ${signature(settings.sender)}`,
+    schema: {
+      type: 'object',
+      properties: {
+        intention: { type: 'string', enum: ['interesse', 'question', 'objection', 'pas_interesse', 'stop', 'autre'] },
+        reponse: { type: 'string' },
+        prochaine_etape: { type: 'string' },
+      },
+      required: ['intention', 'reponse', 'prochaine_etape'],
+    },
+  });
+  return r;
+}

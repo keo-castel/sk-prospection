@@ -1,0 +1,120 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { api } from '../api.js';
+import { Empty, ScorePill, copy, linkedinSearchUrl } from '../ui.jsx';
+
+// LinkedIn en semi-automatique : l'outil prépare, tu cliques. Aucun robot ne touche à ton compte.
+export default function LinkedIn({ rules, notify, refresh }) {
+  const [data, setData] = useState(null);
+  const [urls, setUrls] = useState({});
+
+  const load = useCallback(() => api.get('/linkedin').then(setData), []);
+  useEffect(() => { load(); }, [load]);
+
+  const mark = async (p, statut, extra = {}) => {
+    try {
+      await api.post(`/prospects/${p.id}/linkedin`, { statut, ...extra });
+      load();
+      refresh();
+    } catch (err) {
+      notify(err.message, true);
+    }
+  };
+
+  const invite = (p) => {
+    copy(p.linkedin_note, notify, 'Note copiée : colle-la dans « Ajouter une note »');
+    window.open(p.linkedin_url, '_blank', 'noopener');
+  };
+
+  if (!data) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const doneToday = data.invites.filter((p) => (p.linkedin_invite_at || '').startsWith(today)).length;
+  const left = Math.max(0, data.objectif - doneToday);
+
+  return (
+    <div className="stack" style={{ gap: 22 }}>
+      <div>
+        <h1 className="title">LinkedIn <em>du jour</em></h1>
+        <p className="subtitle">
+          LinkedIn interdit les robots et restreint les comptes qui en utilisent : ici, l'outil trouve le profil du dirigeant et rédige tout,
+          et c'est toi qui envoies. « Inviter » copie la note et ouvre le profil : <b>Se connecter → Ajouter une note → coller → Envoyer</b>, puis « Invitation envoyée ».
+          Objectif : {data.objectif} par jour (rester sous 100 par semaine).
+        </p>
+      </div>
+
+      <div className="notice info">{doneToday} invitation(s) envoyée(s) aujourd'hui · {left > 0 ? `encore ${left} pour l'objectif` : 'objectif atteint, à demain'}.</div>
+
+      <div className="card">
+        <p className="eyebrow">À inviter ({data.aInviter.length})</p>
+        {!data.aInviter.length ? <Empty>Aucun profil en attente. Les profils sont cherchés pendant la chasse (avec TAVILY_API_KEY) ; tu peux aussi en coller plus bas.</Empty> : (
+          <table className="t">
+            <thead><tr><th>Dirigeant</th><th>Entreprise</th><th>Note d'invitation</th><th /></tr></thead>
+            <tbody>
+              {data.aInviter.slice(0, Math.max(left, 5)).map((p) => (
+                <tr key={p.id}>
+                  <td><b>{p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '—'}</b><div className="small">{p.dirigeant?.qualite}</div></td>
+                  <td>{p.nom}<div className="small">{p.ville} · <ScorePill score={p.score} temperature={p.temperature} /></div></td>
+                  <td className="small" style={{ maxWidth: 420 }}>{p.linkedin_note}</td>
+                  <td>
+                    <div className="stack" style={{ gap: 6 }}>
+                      <button className="btn sm primary" onClick={() => invite(p)}>Inviter</button>
+                      <button className="btn sm green" onClick={() => mark(p, 'invite')}>Invitation envoyée</button>
+                      <button className="btn sm ghost" onClick={() => mark(p, 'introuvable')}>Mauvais profil</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="card">
+        <p className="eyebrow">Invitations en attente ({data.invites.length})</p>
+        <p className="small">Quand l'invitation est acceptée, passe-la en « Connecté » : le message de suivi apparaît ci-dessous.</p>
+        <div className="chips" style={{ marginTop: 8 }}>
+          {data.invites.map((p) => (
+            <button key={p.id} className="chip" onClick={() => mark(p, 'connecte')} title="Marquer comme connecté">✓ {p.dirigeant?.prenom} {p.dirigeant?.nom} · {p.nom}</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="card">
+        <p className="eyebrow">Connectés : message à envoyer ({data.connectes.length})</p>
+        {!data.connectes.length ? <p className="small">Personne pour l'instant.</p> : data.connectes.map((p) => (
+          <div key={p.id} className="mail" style={{ marginBottom: 10 }}>
+            <div className="row between"><b>{p.dirigeant?.prenom} {p.dirigeant?.nom} · {p.nom}</b>
+              <div className="row">
+                <button className="btn sm primary" onClick={() => { copy(p.linkedin_message, notify, 'Message copié'); window.open(p.linkedin_url, '_blank', 'noopener'); }}>Copier et ouvrir</button>
+                <button className="btn sm green" onClick={() => mark(p, 'message')}>Envoyé</button>
+                <button className="btn sm" onClick={() => mark(p, 'repondu')}>A répondu</button>
+              </div>
+            </div>
+            <div className="pre small" style={{ marginTop: 8 }}>{p.linkedin_message}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="card">
+        <p className="eyebrow">Dirigeants sans profil trouvé ({data.sansProfil.length})</p>
+        <p className="small">Recherche à la main, colle l'adresse du profil : il passe dans la file « À inviter ».</p>
+        <table className="t" style={{ marginTop: 8 }}>
+          <tbody>
+            {data.sansProfil.slice(0, 20).map((p) => (
+              <tr key={p.id}>
+                <td><b>{p.dirigeant.prenom} {p.dirigeant.nom}</b> · {p.nom}<div className="small">{p.ville}</div></td>
+                <td><a className="btn sm" href={linkedinSearchUrl(p)} target="_blank" rel="noreferrer">Chercher</a></td>
+                <td style={{ width: '45%' }}>
+                  <div className="row" style={{ flexWrap: 'nowrap' }}>
+                    <input placeholder="https://www.linkedin.com/in/…" value={urls[p.id] || ''} onChange={(e) => setUrls({ ...urls, [p.id]: e.target.value })} />
+                    <button className="btn sm" disabled={!/linkedin\.com\/in\//.test(urls[p.id] || '')} onClick={() => mark(p, null, { url: urls[p.id] })}>OK</button>
+                    <button className="btn sm ghost" onClick={() => mark(p, 'introuvable')}>✕</button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

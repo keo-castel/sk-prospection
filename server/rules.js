@@ -1,0 +1,326 @@
+// Règles de prospection de SK Automation : besoins détectés, score, messages types, validateur, relances, script d'appel.
+// Tout est déterministe (pas d'IA ici) : l'outil marche même sans clé IA.
+import { secteurById, OFFRES } from './sectors.js';
+
+// ---------- Besoins ----------
+// poids : importance dans le score. mention : le besoin peut servir d'accroche dans le premier message.
+export const BESOINS = {
+  pas_de_site: { label: 'Aucun site trouvé', offre: 'site', poids: 30, mention: true },
+  site_injoignable: { label: 'Site en panne ou injoignable', offre: 'site', poids: 30, mention: true },
+  site_non_mobile: { label: "Site non adapté au téléphone", offre: 'site', poids: 25, mention: true },
+  site_ancien: { label: 'Site pas mis à jour depuis 3 ans ou plus', offre: 'site', poids: 20, mention: true },
+  pas_https: { label: 'Site non sécurisé (pas de HTTPS)', offre: 'site', poids: 15, mention: true },
+  site_lent: { label: 'Site lent à charger (plus de 4 s)', offre: 'site', poids: 10, mention: true },
+  pas_realisations: { label: 'Pas de page réalisations / photos de chantiers', offre: 'site', poids: 10, mention: true },
+  pas_formulaire: { label: 'Aucun formulaire de contact', offre: 'automation', poids: 15, mention: true },
+  pas_devis_en_ligne: { label: 'Pas de demande de devis en ligne', offre: 'automation', poids: 15, mention: true },
+  pas_estimation: { label: "Pas d'estimation en ligne pour capter des vendeurs", offre: 'automation', poids: 18, mention: true },
+  pas_rdv_en_ligne: { label: 'Pas de prise de rendez-vous en ligne', offre: 'automation', poids: 10, mention: true },
+  pas_avis: { label: "Avis clients absents du site", offre: 'automation', poids: 6, mention: false },
+  pas_crm: { label: 'Aucun outil de suivi client visible', offre: 'crm', poids: 12, mention: false },
+  site_gratuit: { label: 'Site fait avec un outil grand public (Wix, Jimdo…)', offre: 'site', poids: 5, mention: false },
+};
+
+// Secteurs où la prise de rendez-vous en ligne compte vraiment.
+const RDV_SECTEURS = new Set(['garage', 'coiffure', 'auto_ecole', 'comptable', 'conseil', 'assurance', 'agence_immo', 'demenagement', 'restaurant']);
+const DEVIS_GROUPES = new Set(['btp']);
+const DEVIS_SECTEURS = new Set(['nettoyage', 'demenagement', 'location_materiel']);
+const BUILDERS_GRATUITS = new Set(['Wix', 'Jimdo', 'e-monsite', 'Site123', 'Google Sites']);
+const ANS_ANCIEN = 3;
+
+// Déduit les besoins d'une fiche à partir de l'audit du site. Retourne les codes triés du plus important au moins important.
+export function detectBesoins(p, now = new Date()) {
+  const s = secteurById(p.secteur);
+  const groupe = s?.groupe;
+  const a = p.audit;
+  const out = [];
+  if (!p.site) out.push('pas_de_site');
+  else if (!a || a.error) out.push('site_injoignable');
+  else {
+    if (!a.mobile) out.push('site_non_mobile');
+    if (a.copyrightYear && now.getFullYear() - a.copyrightYear >= ANS_ANCIEN) out.push('site_ancien');
+    else if (a.oldTech) out.push('site_ancien');
+    if (!a.https) out.push('pas_https');
+    if (a.loadMs && a.loadMs > 4000) out.push('site_lent');
+    if (groupe === 'btp' && !a.realisations) out.push('pas_realisations');
+    if (!a.contactForm) out.push('pas_formulaire');
+    if ((DEVIS_GROUPES.has(groupe) || DEVIS_SECTEURS.has(p.secteur)) && !a.devisCta) out.push('pas_devis_en_ligne');
+    if (p.secteur === 'agence_immo' && !a.estimation) out.push('pas_estimation');
+    if (RDV_SECTEURS.has(p.secteur) && !a.booking) out.push('pas_rdv_en_ligne');
+    if (!a.reviews) out.push('pas_avis');
+    if (BUILDERS_GRATUITS.has(a.cms)) out.push('site_gratuit');
+  }
+  // CRM : seulement pour les structures qui ont une équipe (3 salariés et plus) ou l'immobilier, et si rien n'est détecté.
+  const equipe = ['02', '03', '11', '12', '21', '22'].includes(p.effectif) || groupe === 'immo';
+  if (equipe && !(a?.crm || []).length) out.push('pas_crm');
+  return out.sort((x, y) => BESOINS[y].poids - BESOINS[x].poids);
+}
+
+export const besoinPrincipal = (besoins = []) => besoins.find((b) => BESOINS[b]?.mention) || besoins[0] || null;
+
+// Offres à proposer, dans l'ordre d'importance des besoins.
+export const offresPour = (besoins = []) => [...new Set(besoins.map((b) => BESOINS[b]?.offre).filter(Boolean))];
+
+// ---------- Score ----------
+const EFFECTIF_BONUS = { NN: 0, '00': 0, '01': 6, '02': 12, '03': 15, 11: 15, 12: 12, 21: 8, 22: 5 };
+
+export function scoreProspect(p) {
+  const besoins = p.besoins || [];
+  let s = Math.min(55, besoins.reduce((t, b) => t + (BESOINS[b]?.poids || 0), 0));
+  s += EFFECTIF_BONUS[p.effectif] ?? 5;
+  if (p.email) s += p.email_source === 'site' ? 15 : 10;
+  else if (p.telephone) s += 5;
+  else s -= 25;
+  if (p.site && !(p.audit?.error)) s += 5; // un site existe : le dirigeant est déjà sensible au digital
+  return Math.max(0, Math.min(100, s));
+}
+
+export const temperature = (score) => (score >= 60 ? 'chaud' : score >= 35 ? 'tiede' : 'froid');
+
+// ---------- Messages ----------
+
+export const DEFAULT_SENDER = {
+  nom: '',
+  societe: 'SK Automation',
+  fonction: 'Fondateur',
+  telephone: '',
+  site: '',
+  email: '',
+};
+
+export function salutation(p) {
+  const d = p.dirigeant;
+  return d?.prenom && d?.nom ? `Bonjour ${d.prenom} ${d.nom},` : 'Bonjour,';
+}
+
+export function signature(sender = DEFAULT_SENDER) {
+  return [sender.nom, [sender.fonction, sender.societe].filter(Boolean).join(' · '), sender.telephone, sender.site].filter(Boolean).join('\n');
+}
+
+export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
+
+// Phrases d'accroche par besoin : constats prudents (« je n'ai pas trouvé » plutôt que « vous n'avez pas »).
+const CONSTATS = {
+  pas_de_site: (p, v) => `En cherchant une entreprise de ${v.metier} à ${p.ville || 'votre secteur'}, je suis tombé sur ${p.nom}, mais je n'ai pas trouvé de site internet à votre nom.`,
+  site_injoignable: (p) => `J'ai voulu consulter le site de ${p.nom}, mais il ne s'affiche pas en ce moment.`,
+  site_non_mobile: (p) => `J'ai consulté le site de ${p.nom} depuis mon téléphone : il s'affiche comme sur ordinateur, ce qui oblige à zoomer pour lire.`,
+  site_ancien: (p) => `J'ai consulté le site de ${p.nom} : il semble ne pas avoir été mis à jour depuis plusieurs années.`,
+  pas_https: (p) => `En ouvrant le site de ${p.nom}, mon navigateur l'a signalé comme « non sécurisé », ce qui peut faire fuir certains visiteurs.`,
+  site_lent: (p) => `J'ai consulté le site de ${p.nom} : il met un peu de temps à s'afficher, surtout sur téléphone.`,
+  pas_realisations: (p, v) => `J'ai consulté le site de ${p.nom} et je n'y ai pas vu de photos de vos ${v.projets}, alors que c'est souvent ce que les clients regardent en premier.`,
+  pas_formulaire: (p) => `J'ai consulté le site de ${p.nom} : il n'y a pas de formulaire pour vous laisser une demande, seulement vos coordonnées.`,
+  pas_devis_en_ligne: (p) => `J'ai consulté le site de ${p.nom} : un visiteur qui veut un devis doit vous appeler ou vous écrire, il ne peut pas faire sa demande en ligne.`,
+  pas_estimation: (p) => `J'ai consulté le site de ${p.nom} : je n'y ai pas trouvé de demande d'estimation en ligne, qui est souvent la première porte d'entrée des vendeurs.`,
+  pas_rdv_en_ligne: (p) => `J'ai consulté le site de ${p.nom} : pour prendre rendez-vous, il faut vous appeler.`,
+  pas_crm: (p, v) => `Je m'intéresse aux entreprises de ${v.metier} comme ${p.nom}, où le suivi de ${v.clients} repose souvent sur des tableurs et des carnets.`,
+};
+
+const SOLUTIONS = {
+  site: (v) => `Chez SK Automation, nous créons des sites clairs et rapides sur téléphone, qui mettent en avant vos ${v.projets} et transforment les visites en demandes de contact.`,
+  automation: () => `Chez SK Automation, nous mettons en place des automatisations simples : chaque demande arrive au bon endroit, reçoit une réponse immédiate, et les relances partent toutes seules.`,
+  crm: (v) => `Chez SK Automation, nous installons des CRM simples où retrouver ${v.clients}, vos devis et vos relances au même endroit.`,
+};
+
+const OBJETS = {
+  site: (p) => `Le site de ${p.nom}`,
+  automation: (p) => `Les demandes de contact de ${p.nom}`,
+  crm: (p) => `Le suivi client chez ${p.nom}`,
+};
+
+// Message de secours (sans IA) : 3 courts paragraphes + appel à l'action + signature + désinscription.
+export function buildMessage(p, sender = DEFAULT_SENDER) {
+  const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
+  const b = besoinPrincipal(p.besoins) || 'pas_crm';
+  const offre = BESOINS[b]?.offre || 'automation';
+  const corps = [
+    salutation(p),
+    CONSTATS[b] ? CONSTATS[b](p, v) : CONSTATS.pas_crm(p, v),
+    SOLUTIONS[offre](v),
+    'Seriez-vous disponible pour un court échange de 15 minutes cette semaine ou la suivante ? Je vous montrerai concrètement ce que cela donnerait pour vous.',
+    `Bonne journée,\n${signature(sender)}`,
+    OPT_OUT,
+  ].join('\n\n');
+  return { objet: OBJETS[offre](p), corps, besoin_principal: b, offre };
+}
+
+// ---------- Relances ----------
+export const RELANCE_JOURS = [4, 10]; // J+4 puis J+10 après le premier envoi
+export const STOP_APRES_JOURS = 17;
+
+export function relanceText(p, n, sender = DEFAULT_SENDER) {
+  const textes = [
+    `Je me permets de revenir vers vous au sujet de mon message de la semaine dernière. Avez-vous eu le temps d'y jeter un œil ?\n\nUn appel de 15 minutes suffit pour voir si cela peut vous être utile.`,
+    `Dernier petit message de ma part : si le moment n'est pas le bon, aucun souci, je ne vous relancerai plus.\n\nEt si le sujet vous intéresse plus tard, il vous suffit de répondre à cet e-mail.`,
+  ];
+  return [salutation(p), textes[Math.min(n, textes.length) - 1], `Bonne journée,\n${signature(sender)}`].join('\n\n');
+}
+
+// Numéro de la prochaine relance due (1 ou 2), ou 0.
+export function relanceDue(p, now = new Date()) {
+  if (!['envoye', 'relance'].includes(p.statut) || !p.date_envoi || p.a_repondu) return 0;
+  const n = (p.relances || []).length;
+  if (n >= RELANCE_JOURS.length) return 0;
+  const jours = (now - new Date(p.date_envoi)) / 86400000;
+  return jours >= RELANCE_JOURS[n] ? n + 1 : 0;
+}
+
+// Plus de réponse après la dernière relance : on arrête.
+export function doitStopper(p, now = new Date()) {
+  return ['envoye', 'relance'].includes(p.statut) && !p.a_repondu && (p.relances || []).length >= RELANCE_JOURS.length
+    && (now - new Date(p.date_envoi)) / 86400000 >= STOP_APRES_JOURS;
+}
+
+// ---------- Script d'appel (prospects sans e-mail) ----------
+export function callScript(p, sender = DEFAULT_SENDER) {
+  const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
+  const b = besoinPrincipal(p.besoins);
+  const qui = p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : 'le ou la responsable';
+  return [
+    `1. Présentation (10 s)\n« Bonjour, ${sender.nom || '[ton prénom]'} de ${sender.societe}. Je souhaiterais parler à ${qui}, s'il vous plaît. »`,
+    `2. Raison de l'appel\n« ${CONSTATS[b] ? CONSTATS[b](p, v).replace(/^J'ai consulté/, "J'ai regardé") : `J'accompagne des entreprises de ${v.metier} sur leur site et leur suivi client.`} Je vous appelle parce que c'est exactement ce que nous améliorons chez SK Automation. »`,
+    `3. Questions de découverte\n• Aujourd'hui, comment vos nouveaux clients vous trouvent-ils ?\n• Comment suivez-vous vos devis et vos relances ?\n• Qu'est-ce qui vous prend le plus de temps chaque semaine, hors ${v.metier} ?`,
+    `4. Proposition\n« Je vous propose 15 minutes en visio ou à votre bureau pour vous montrer ce que ça donnerait chez vous, sans engagement. Plutôt mardi ou jeudi ? »`,
+    `5. Si « pas le temps » / « pas intéressé »\n« Je comprends. Puis-je vous envoyer un e-mail de 5 lignes pour que vous le lisiez quand vous aurez un moment ? » → noter l'adresse e-mail.`,
+  ].join('\n\n');
+}
+
+// ---------- Validateur ----------
+const SPAM_ERR = /cliquez ici|offre exceptionnelle|derni[èe]re chance|!!|100\s?%\s?garanti|argent facile|sans engagement et gratuit/i;
+const SPAM_WARN = /\bgratuit|\bpromo|urgent|garanti|incroyable|r[ée]volutionnaire|n[°o]\s?1\b|leader/i;
+const TUTOIEMENT = /\b(tu|toi|ton|ta|tes|t'as|t'es)\b/i;
+const PLACEHOLDER = /\{\{|\}\}|\[(?:pr[ée]nom|nom|entreprise|soci[ée]t[ée]|ville|secteur|lien)[^\]]*\]|XXX|lorem ipsum/i;
+const AFFIRMATION_ABSENCE = /vous n'avez (?:pas|aucun)(?: de)? site/i;
+
+const words = (t) => (t || '').split(/\s+/).filter(Boolean).length;
+const norm = (s) => (s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[’']/g, "'").replace(/\s+/g, ' ');
+
+// Le détail cité vient-il vraiment du site ? (au moins 60 % de ses mots significatifs s'y retrouvent)
+export function groundedIn(detail, text) {
+  if (!detail) return false;
+  const hay = norm(text);
+  const toks = norm(detail).split(/[^a-z0-9]+/).filter((t) => t.length > 3);
+  if (!toks.length) return false;
+  return toks.filter((t) => hay.includes(t)).length / toks.length >= 0.6;
+}
+
+export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, opposition = [] } = {}) {
+  const checks = [];
+  const add = (id, ok, label, severity = 'error') => checks.push({ id, ok: !!ok, label, severity });
+  const body = corps || '';
+  const sansSignature = body.split(/\n\s*\n/).filter((para) => !(sender.nom && para.includes(sender.nom)) && !para.includes(OPT_OUT.slice(0, 30))).join('\n');
+  const n = words(body);
+
+  add('destinataire', !!p.email, p.email ? `Destinataire : ${p.email}` : 'Aucune adresse e-mail (passer en « À appeler » ou en saisir une)');
+  const domaine = (p.email || '').split('@')[1];
+  add('opposition', !opposition.some((o) => o === p.email || o === domaine), "Adresse absente de la liste d'opposition");
+  add('objet', objet && objet.length <= 70 && objet !== objet.toUpperCase(), 'Objet présent, court (70 caractères max), pas en majuscules');
+  add('longueur', n >= 50 && n <= 170, `Longueur : ${n} mots (50 à 170)`);
+  add('vouvoiement', !TUTOIEMENT.test(body), 'Vouvoiement');
+  add('placeholder', !PLACEHOLDER.test(`${objet} ${body}`), 'Aucun champ à compléter oublié ([Prénom], {{…}})');
+  add('nom', norm(body).includes(norm(p.nom).split(' ')[0]) || (p.dirigeant && norm(body).includes(norm(p.dirigeant.nom))), "Le nom de l'entreprise ou du dirigeant est cité");
+  add('signature', !!sender.nom && body.includes(sender.nom), sender.nom ? `Signature (${sender.nom})` : 'Signature : renseigne ton nom dans Réglages');
+  add('optout', /stop|ne (?:plus )?(?:vous )?(?:recevoir|écrire|écrirai)|désinscri/i.test(body), 'Possibilité de ne plus être contacté (RGPD)');
+  add('spam', !SPAM_ERR.test(`${objet} ${body}`), 'Aucune formule de spam (« cliquez ici », « !! »…)');
+  add('spam_doux', !SPAM_WARN.test(`${objet} ${body}`), 'Pas de mots qui déclenchent les filtres (gratuit, promo, urgent…)', 'warning');
+  add('liens', (body.match(/https?:\/\//g) || []).length <= 1, 'Un lien au plus');
+  add('prudence', !(AFFIRMATION_ABSENCE.test(body)), "Pas d'affirmation invérifiable (« vous n'avez pas de site » → « je n'ai pas trouvé »)");
+  const chiffres = sansSignature.match(/\d+\s?%|\d{2,}\s?(?:€|euros|clients|visiteurs|demandes)/gi);
+  add('chiffres', !chiffres, chiffres ? `Chiffre à vérifier : ${chiffres.slice(0, 2).join(', ')}` : 'Aucun chiffre non vérifié', 'warning');
+  if (p.accroche_detail) {
+    add('ancrage', groundedIn(p.accroche_detail, p.audit?.excerpt), `Détail cité retrouvé sur le site : « ${p.accroche_detail.slice(0, 80)} »`, 'warning');
+  }
+  const errors = checks.filter((c) => !c.ok && c.severity === 'error');
+  return { ok: errors.length === 0, checks, errors: errors.map((c) => c.label), warnings: checks.filter((c) => !c.ok && c.severity === 'warning').map((c) => c.label) };
+}
+
+// ---------- Retours de relecture ----------
+export const RAISONS_ECART = [
+  'Pas la bonne cible (trop petit, trop gros, hors secteur)',
+  'Déjà bien équipé (site récent, outils en place)',
+  'Mauvais site associé',
+  'Entreprise fermée ou en sommeil',
+  'Déjà client ou déjà en contact',
+  'Autre',
+];
+
+export const RAISONS_MODIF = [
+  'Trop long',
+  'Trop commercial',
+  'Mauvais besoin mis en avant',
+  'Détail inexact',
+  'Ton pas naturel',
+  'Autre',
+];
+
+export { OFFRES };
+
+// ---------- Canal ----------
+// Le plus adapté pour chaque entreprise : e-mail (B2B, le plus accepté), sinon SMS sur un portable, sinon appel.
+export const isMobile = (tel) => /^0[67]/.test((tel || '').replace(/\s/g, ''));
+
+export function chooseCanal(p, { smsEnabled = false } = {}) {
+  if (p.email) return 'email';
+  if (smsEnabled && (p.phones || []).some(isMobile)) return 'sms';
+  return 'appel';
+}
+
+export const mobileOf = (p) => (p.phones || []).find(isMobile) || null;
+
+// SMS : court (2 SMS au plus), identité de l'expéditeur, « STOP » obligatoire.
+export const SMS_MAX = 300;
+
+export function buildSms(p, sender = DEFAULT_SENDER) {
+  const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', projets: 'réalisations' };
+  const b = besoinPrincipal(p.besoins);
+  const offre = BESOINS[b]?.offre || 'site';
+  const qui = p.dirigeant?.prenom ? `Bonjour ${p.dirigeant.prenom} ${p.dirigeant.nom}` : 'Bonjour';
+  const constat = {
+    site: b === 'pas_de_site' ? `je n'ai pas trouvé de site pour ${p.nom}` : `j'ai vu le site de ${p.nom}`,
+    automation: `j'ai vu le site de ${p.nom}`,
+    crm: `j'accompagne des entreprises de ${v.metier} comme ${p.nom}`,
+  }[offre];
+  const propo = { site: 'nous créons des sites qui ramènent des demandes de devis', automation: 'nous automatisons les demandes et relances clients', crm: 'nous installons des outils simples de suivi client' }[offre];
+  return `${qui}, ${sender.nom || 'SK Automation'} de ${sender.societe} : ${constat}, ${propo}. 15 min pour en parler ? Répondez OUI et je vous appelle. STOP pour ne plus recevoir.`;
+}
+
+export function validateSms(text, p, { opposition = [] } = {}) {
+  const checks = [];
+  const add = (id, ok, label, severity = 'error') => checks.push({ id, ok: !!ok, label, severity });
+  const mob = mobileOf(p);
+  add('destinataire', !!mob, mob ? `Portable : ${mob}` : 'Aucun numéro de portable');
+  add('opposition', !opposition.includes((mob || '').replace(/\s/g, '')), "Numéro absent de la liste d'opposition");
+  add('longueur', text && text.length <= SMS_MAX, `Longueur : ${(text || '').length} caractères (${SMS_MAX} max)`);
+  add('stop', /\bSTOP\b/.test(text || ''), 'Mention « STOP » (obligatoire)');
+  add('identite', /SK Automation/i.test(text || ''), "L'expéditeur est identifié (SK Automation)");
+  add('vouvoiement', !TUTOIEMENT.test(text || ''), 'Vouvoiement');
+  add('placeholder', !PLACEHOLDER.test(text || ''), 'Aucun champ à compléter oublié');
+  const errors = checks.filter((c) => !c.ok && c.severity === 'error');
+  return { ok: errors.length === 0, checks, errors: errors.map((c) => c.label), warnings: [] };
+}
+
+// ---------- LinkedIn (semi-automatique : l'outil prépare, la personne clique) ----------
+// Note d'invitation : 300 caractères au plus, sans pitch (on vend après l'acceptation).
+export const LINKEDIN_NOTE_MAX = 300;
+
+export function buildLinkedInNote(p, sender = DEFAULT_SENDER) {
+  const v = secteurById(p.secteur)?.vocab || { metier: 'votre secteur' };
+  const prenom = p.dirigeant?.prenom ? ` ${p.dirigeant.prenom}` : '';
+  return `Bonjour${prenom}, j'accompagne des entreprises de ${v.metier} ${p.ville ? `autour de ${p.ville} ` : ''}sur leur site et leur suivi client. Je serais ravi d'échanger avec vous et de suivre l'actualité de ${p.nom}. ${sender.nom || ''}`.replace(/\s+/g, ' ').trim().slice(0, LINKEDIN_NOTE_MAX);
+}
+
+// Message envoyé une fois l'invitation acceptée : le constat et la proposition, en court.
+export function buildLinkedInMessage(p, sender = DEFAULT_SENDER) {
+  const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
+  const b = besoinPrincipal(p.besoins);
+  const offre = BESOINS[b]?.offre || 'automation';
+  const prenom = p.dirigeant?.prenom ? ` ${p.dirigeant.prenom}` : '';
+  return [
+    `Merci pour la connexion${prenom}.`,
+    CONSTATS[b] ? CONSTATS[b](p, v) : CONSTATS.pas_crm(p, v),
+    SOLUTIONS[offre](v),
+    "Est-ce qu'un échange de 15 minutes vous dirait, cette semaine ou la suivante ?",
+    sender.nom || '',
+  ].filter(Boolean).join('\n\n');
+}
+
+export const LINKEDIN_STATUTS = { a_inviter: 'À inviter', invite: 'Invitation envoyée', connecte: 'Connecté', message: 'Message envoyé', repondu: 'A répondu', introuvable: 'Profil introuvable' };
