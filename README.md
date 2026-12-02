@@ -30,6 +30,41 @@ Le QG : l'assistant de prospection B2B de SK Automation, inspiré de sm-agency-a
   Ses questions arrivent dans l'onglet **Inès**, et par e-mail quand c'est urgent. Ce qu'elle a le droit de faire seule se règle dans ce même onglet.
 - Le **Bureau** montre toute l'équipe en 3D (ou 2D) : chaque action réelle de l'outil fait bouger quelqu'un.
 
+## Projets (Karim) : le développement avec Claude Code
+
+Chaque devis signé devient un projet (onglet **Projets**). Karim écrit le cahier des charges à partir du devis, de l'audit du site et des appels retranscrits par Mei : ce que le client a demandé et accepté à l'appel fait foi. Ensuite, Le QG déclenche une session Claude Code qui construit la solution. Cette session tourne sur ton abonnement Claude, pas sur des crédits API.
+
+Pour brancher Karim, une seule fois :
+
+1. Sur GitHub, crée un dépôt privé `sk-clients`. Karim y range un dossier par client et ouvre une pull request par projet.
+2. Sur claude.ai/code, crée une **tâche planifiée** avec ce dépôt. Colle la consigne donnée par Le QG (onglet Projets → « Copier la consigne de la tâche »).
+3. Dans la tâche, ajoute un **déclencheur API** et génère le jeton. Il ne s'affiche qu'une fois.
+4. Dans Le QG, onglet Projets → Branchement, colle l'adresse du déclencheur (`https://api.anthropic.com/v1/claude_code/routines/trig_…/fire`) et le jeton. Tu peux aussi les mettre dans Netlify (`KARIM_FIRE_URL`, `KARIM_FIRE_TOKEN`). Le jeton n'est jamais réaffiché.
+
+Ensuite, « Lancer Karim » (ou Inès, si tu l'y autorises dans ses réglages et que l'acompte est payé). En fin de session, Karim prévient Le QG. Inès te propose alors de livrer (facture de solde en brouillon + abonnement démarré) ou de renvoyer des corrections.
+
+## Appels, comptes, chiffres et communication
+
+- **Hugo, brief avant appel** (onglet **Appels**). Pour chaque prospect en rendez-vous, il prépare une fiche à lire en 2 minutes : objectif, ce qu'on a vu, chiffres, offre adaptée, accroche, questions, objections, conclusion.
+- **Mei, retranscription d'appel** (onglet **Appels**). Fais tes rendez-vous sur Google Meet avec la transcription activée et annonce-le au client. Il faut un compte Google Workspace qui propose la transcription.
+  - Après l'appel, colle le document « Transcription » de ton Drive (ou dépose le fichier texte, ou un enregistrement audio court, 4 Mo max, transcrit par Gemini).
+  - Mei en tire les besoins, les décisions, l'accord exact du client avec sa phrase, les consignes pour le développement et ce qu'il faut faire confirmer.
+  - Tout cela part dans le cahier des charges de Karim.
+- **Samir, chiffre d'affaires** (onglet **Comptes**). Il lit le dernier CA publié dans l'annuaire officiel des entreprises (gratuit, sans clé). Il en déduit le palier d'offre :
+  - Essentiel ;
+  - Croissance, +15 % ;
+  - Performance, +35 % ;
+  - Sur mesure, +60 %.
+
+  Les prix ne descendent jamais sous ceux du catalogue. Il donne aussi un budget repère, autour de 1,5 % du CA.
+- **Awa, analyse de compte** (onglet **Comptes**). Choisis un client ou un prospect, ou tape le nom d'une entreprise hors base (par exemple un restaurant repéré sur Instagram) avec ses liens. Awa rassemble tout ce qu'on sait, fait une recherche web si l'IA le permet, puis donne :
+  - les pistes classées, avec leur prix ;
+  - le premier pas ;
+  - un message d'approche.
+
+  Elle peut préparer le devis en brouillon.
+- **Zoé, communication** (onglet **Com**). Chaque semaine, elle propose des posts LinkedIn, Instagram et Facebook tirés du vrai travail de l'équipe : constats des audits, projets livrés (anonymes), prix du marché. Tu relis, tu copies et tu publies toi-même : Zoé ne publie rien seule.
+
 ## Le bon canal pour chaque entreprise
 
 | Canal | Pour qui | Automatique ? |

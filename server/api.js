@@ -8,6 +8,11 @@ import { suggestReply } from './ai/tasks.js';
 import * as gestion from './gestion.js';
 import * as marche from './marche.js';
 import * as ines from './ines.js';
+import * as projets from './projets.js';
+import * as finances from './finances.js';
+import * as appels from './appels.js';
+import * as comptes from './comptes.js';
+import * as communication from './communication.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
@@ -58,7 +63,7 @@ route('GET', '/rules', () => ({ SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRA
 
 route('GET', '/status', async () => {
   const [stats, ap, hunt] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState()]);
-  return { ai: aiInfo(), search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length } };
+  return { ai: aiInfo(), search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length }, projets: await projets.resume(), appels: await appels.resume(), communication: await communication.resume() };
 });
 
 // ---------- LinkedIn ----------
@@ -217,7 +222,7 @@ route('GET', '/autopilot', async () => ({ ...(await autopilot.autopilotState()),
 // Bureau : fil d'activité des agents (after = dernier identifiant reçu, pour ne recevoir que les nouveautés).
 route('GET', '/activity', async ({ query }) => {
   const [events, ap, hunt] = await Promise.all([db.activities(+query.after || 0, query.after ? 50 : 60), autopilot.autopilotState(), pipeline.huntState()]);
-  return { events, autopilot: { running: ap.running, inWindow: ap.inWindow, sentToday: ap.sentToday, emailCap: ap.emailCap, nextAt: ap.nextAt, dryRun: ap.dryRun }, hunt: { running: hunt.running, pending: hunt.pending, examined: hunt.examined, target: hunt.target } };
+  return { events, autopilot: { running: ap.running, inWindow: ap.inWindow, sentToday: ap.sentToday, emailCap: ap.emailCap, nextAt: ap.nextAt, dryRun: ap.dryRun }, hunt: { running: hunt.running, pending: hunt.pending, examined: hunt.examined, target: hunt.target }, projets: await projets.resume() };
 });
 route('POST', '/autopilot/start', async () => { await autopilot.start(); await kick(); return autopilot.autopilotState(); });
 route('POST', '/autopilot/stop', async () => { await autopilot.stop(); return autopilot.autopilotState(); });
@@ -306,7 +311,15 @@ route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPa
 
 // ---------- Pages publiques du client (lien privé, sans connexion) ----------
 route('GET', '/public/doc/:token', ({ params }) => gestion.publicDocument(params.token));
-route('POST', '/public/doc/:token/sign', ({ params, body, meta }) => gestion.signDevis(params.token, { ...body, ip: meta.ip, userAgent: meta.userAgent }));
+route('POST', '/public/doc/:token/sign', async ({ params, body, meta }) => {
+  const out = await gestion.signDevis(params.token, { ...body, ip: meta.ip, userAgent: meta.userAgent });
+  // Karim prépare tout de suite le cahier des charges du projet (dans le worker).
+  const d = await db.store().docByToken(params.token);
+  if (d) { await projets.depuisDevis(d.id).catch((err) => db.log(`Projet non créé pour ${d.numero} : ${err.message}`, 'error')); await kick(); }
+  return out;
+});
+// Fin de session Claude Code (adresse de retour du cahier des charges).
+route('POST', '/public/projets/:token/termine', ({ params, body }) => projets.terminer(params.token, body));
 
 // ---------- Marché (Malik) ----------
 route('GET', '/marche', () => marche.etude());
@@ -324,6 +337,46 @@ route('POST', '/marche/appliquer', async ({ body }) => {
 });
 
 // ---------- Inès : questions, réglages, ronde à la demande ----------
+// ---------- Projets (Karim) ----------
+route('GET', '/projets', async () => {
+  const [list, cfg, sans] = await Promise.all([projets.listProjets(), projets.config(), projets.devisSansProjet()]);
+  return { projets: list, config: cfg, consigne: projets.CONSIGNE_TACHE, statuts: projets.STATUTS, devisSansProjet: sans.map((d) => ({ id: d.id, numero: d.numero, objet: d.objet })), ia: aiInfo().configured };
+});
+route('POST', '/projets', async ({ body }) => { const p = await projets.depuisDevis(body.devis_id); await kick(); return p; });
+route('PATCH', '/projets/:id', ({ params, body }) => projets.majTexte(params.id, body));
+route('POST', '/projets/:id/brief', async ({ params }) => { const r = await projets.demanderBrief(params.id); await kick(); return r; });
+route('POST', '/projets/:id/lancer', ({ params, body }) => projets.lancer(params.id, { baseUrl: body.baseUrl, corrections: body.corrections, par: 'vous' }));
+route('POST', '/projets/:id/statut', ({ params, body }) => projets.setStatut(params.id, body.statut, body));
+route('POST', '/projets/:id/livrer', ({ params }) => projets.livrer(params.id));
+route('PUT', '/projets/config', ({ body }) => projets.setConfig(body));
+route('DELETE', '/projets/config', () => projets.clearConfig());
+
+// ---------- Samir : chiffres d'affaires et offre adaptée ----------
+route('POST', '/prospects/:id/finances', async ({ params }) => { const p = await finances.runFinances(params.id); return { finances: p.finances, offre: await finances.offreAdaptee(p) }; });
+route('GET', '/prospects/:id/offre', async ({ params }) => { const p = await db.getProspect(params.id); if (!p) throw Object.assign(new Error('Prospect introuvable'), { status: 404 }); return finances.offreAdaptee(p); });
+route('POST', '/finances/lot', async () => { const r = await finances.demanderFinances(await finances.aEplucher()); await kick(); return r; });
+
+// ---------- Hugo et Mei : appels (brief avant, retranscription après) ----------
+route('GET', '/appels', () => appels.vue());
+route('POST', '/prospects/:id/brief-appel', async ({ params }) => { const r = await appels.demanderBriefAppel(params.id); await kick(); return r; });
+route('POST', '/appels', async ({ body }) => { const a = await appels.ajouterAppel(body); await kick(); return a; });
+route('GET', '/appels/:id', ({ params }) => appels.getAppel(params.id));
+route('POST', '/appels/:id/projet', async ({ params }) => ({ projet: await appels.versProjet(await appels.getAppel(params.id)) }));
+route('POST', '/appels/:id/analyser', async ({ params }) => { const a = await appels.getAppel(params.id); if (!a.texte) throw Object.assign(new Error("Pas de transcription à relire : ajoute l'appel à nouveau avec le texte"), { status: 409 }); await db.addJobs([{ type: 'analyse-appel', payload: { id: params.id }, priority: 2 }]); await kick(); return { ok: true }; });
+route('DELETE', '/appels/:id', ({ params }) => appels.supprimerAppel(params.id));
+
+// ---------- Awa : analyse de compte ----------
+route('GET', '/comptes', () => comptes.vue());
+route('POST', '/comptes', async ({ body }) => { const a = await comptes.demanderAnalyse(body); await kick(); return a; });
+route('POST', '/comptes/:id/devis', ({ params, body }) => comptes.creerDevis(params.id, body));
+route('DELETE', '/comptes/:id', ({ params }) => comptes.supprimer(params.id));
+
+// ---------- Zoé : communication ----------
+route('GET', '/communication', () => communication.etat());
+route('POST', '/communication/posts', async ({ body }) => { const r = await communication.demanderPosts(body); await kick(); return r; });
+route('PATCH', '/communication/posts/:id', ({ params, body }) => communication.majPost(params.id, body));
+route('DELETE', '/communication/posts/:id', ({ params }) => communication.supprimerPost(params.id));
+
 route('GET', '/ines', () => ines.vue());
 route('POST', '/ines/questions/:id', ({ params, body }) => ines.repondre(params.id, body));
 route('PATCH', '/ines/reglages', ({ body }) => ines.setReglages(body));

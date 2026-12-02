@@ -30,6 +30,7 @@ export const api = {
   get: (url) => call('GET', url),
   post: (url, body = {}) => call('POST', url, body),
   patch: (url, body) => call('PATCH', url, body),
+  put: (url, body) => call('PUT', url, body),
   del: (url) => call('DELETE', url),
 };
 

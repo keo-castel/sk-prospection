@@ -297,6 +297,12 @@ export async function processJobs({ deadline, concurrency = 3 } = {}) {
       try {
         if (job.type === 'enrich') await runEnrichJob(job);
         else if (job.type === 'etude-marche') await runEtude();
+        else if (job.type === 'brief-projet') await (await import('./projets.js')).runBrief(job.payload.id);
+        else if (job.type === 'finances') await (await import('./finances.js')).runFinances(job.payload.id);
+        else if (job.type === 'brief-appel') await (await import('./appels.js')).runBriefAppel(job.payload.id);
+        else if (job.type === 'analyse-appel') await (await import('./appels.js')).runAnalyseAppel(job.payload.id, job.payload);
+        else if (job.type === 'analyse-compte') await (await import('./comptes.js')).runAnalyse(job.payload.id);
+        else if (job.type === 'posts-semaine') await (await import('./communication.js')).runPosts(job.payload);
         await db.jobDone(job.id);
       } catch (err) {
         await db.jobDone(job.id, err.message);

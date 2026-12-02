@@ -257,6 +257,12 @@ export async function needsWorker(now = new Date()) {
   const st = await db.getState('autopilot');
   if (await db.jobsPending('enrich')) return 'chasse en cours';
   if (await db.jobsPending('etude-marche')) return 'étude de marché';
+  if (await db.jobsPending('brief-projet')) return 'cahier des charges';
+  if (await db.jobsPending('analyse-appel')) return "analyse d'appel";
+  if (await db.jobsPending('brief-appel')) return "brief d'appel";
+  if (await db.jobsPending('analyse-compte')) return 'analyse de compte';
+  if (await db.jobsPending('posts-semaine')) return 'posts de la semaine';
+  if (await db.jobsPending('finances')) return 'chiffres des entreprises';
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday))) return 'chasse du jour';
   const enCours = await db.countProspects({ statut: ['envoye', 'relance'], a_repondu: false });

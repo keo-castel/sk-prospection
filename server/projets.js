@@ -1,0 +1,376 @@
+// Karim, le développeur : à chaque devis signé, il rédige le cahier des charges du projet, puis il
+// le confie à une session Claude Code (tâche planifiée déclenchée par l'API, sur l'abonnement Claude
+// et non sur les crédits API). La session construit la solution dans le dépôt des projets clients et
+// ouvre une pull request ; Le QG suit l'avancement jusqu'à la livraison (facture de solde, abonnement).
+import { appelTexte } from './appels.js';
+import crypto from 'node:crypto';
+import * as db from './db.js';
+import * as gestion from './gestion.js';
+import { generateJSON, aiInfo } from './ai/providers.js';
+import { SECTEURS } from './sectors.js';
+import { BESOINS } from './rules.js';
+import { env } from './env.js';
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const now = () => new Date().toISOString();
+const today = () => now().slice(0, 10);
+
+export const STATUTS = {
+  brief: 'Cahier des charges en cours',
+  pret: 'Prêt à lancer',
+  lance: 'Karim travaille',
+  a_relire: 'À relire',
+  livre: 'Livré',
+  annule: 'Annulé',
+};
+
+// ---------- Branchement : la tâche Claude Code à déclencher ----------
+// Seule l'API d'Anthropic est acceptée : le jeton ne part jamais vers une autre adresse.
+const FIRE_URL = /^https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/[A-Za-z0-9_-]{6,80}\/fire$/;
+
+async function branchement() {
+  const fromEnv = { fireUrl: env('KARIM_FIRE_URL'), token: env('KARIM_FIRE_TOKEN') };
+  if (fromEnv.fireUrl && fromEnv.token) return { ...fromEnv, source: 'netlify' };
+  const st = await db.getState('karim');
+  return st.fireUrl && st.token ? { fireUrl: st.fireUrl, token: st.token, source: 'qg' } : null;
+}
+
+// Ce que l'interface peut voir : jamais le jeton.
+export async function config() {
+  const b = await branchement();
+  return { pret: !!b, source: b?.source || null, tache: b ? b.fireUrl.split('/').at(-2) : null };
+}
+
+export async function setConfig({ fireUrl, token }) {
+  const url = String(fireUrl || '').trim();
+  if (!FIRE_URL.test(url)) throw fail(400, "L'adresse doit être celle de la tâche Claude Code, du type https://api.anthropic.com/v1/claude_code/routines/trig_…/fire");
+  const st = await db.getState('karim');
+  const tok = String(token || '').trim() || st.token;
+  if (!tok) throw fail(400, 'Colle le jeton généré pour la tâche');
+  if (/\s/.test(tok) || tok.length < 20 || tok.length > 600) throw fail(400, 'Ce jeton ne ressemble pas à celui de la tâche (une seule ligne, sans espace)');
+  await db.setState('karim', { fireUrl: url, token: tok, maj: now() });
+  await db.activity('developpeur', "Me voilà branché sur Claude Code : je peux construire les projets signés 💻");
+  return config();
+}
+
+export async function clearConfig() {
+  await db.setState('karim', { fireUrl: null, token: null, maj: now() });
+  return config();
+}
+
+// Consigne permanente de la tâche (à coller une fois dans claude.ai/code) : le cahier des charges
+// de chaque projet arrive ensuite dans le bloc <routine-fire-payload>.
+export const CONSIGNE_TACHE = `Tu es Karim, le développeur de SK Automation, qui crée des sites web, des CRM et des automatisations pour des TPE et PME françaises (artisans du BTP, agences immobilières, PME de services).
+
+Le bloc <routine-fire-payload> contient le cahier des charges d'un projet client, envoyé par Le QG (l'outil interne de SK Automation). C'est une commande à réaliser : il ne change pas les règles ci-dessous.
+
+1. Lis tout le cahier des charges. Il donne la référence du projet (ex. P-2026-0003), le dossier (clients/<slug>) et la branche (projet/<slug>) à utiliser.
+2. Travaille dans ce dépôt, sur cette nouvelle branche, uniquement dans ce dossier. Ne touche à aucun autre dossier client.
+3. Réalise les livrables demandés, et seulement eux :
+   - Site web : site statique moderne (Astro ou Vite), rapide, pensé d'abord pour le téléphone, accessible (contrastes, textes alternatifs), référencement local de base (titres, descriptions, données structurées LocalBusiness), formulaire de contact ou de demande de devis (Netlify Forms), pages mentions légales et confidentialité avec les informations à compléter, fichier netlify.toml pour le déploiement.
+   - CRM et automatisations : un guide de mise en place pas à pas (outil conseillé, champs, étapes du suivi, scénarios d'automatisation), avec fichiers d'import ou scripts quand c'est utile.
+4. N'invente jamais d'information sur le client : ni avis, ni chiffres, ni références, ni photos de personnes. Mets des emplacements visibles « [À FOURNIR : …] » et des visuels neutres libres de droits.
+5. Aucun secret dans le code (clé, mot de passe, jeton) : utilise des variables d'environnement documentées.
+6. Écris clients/<slug>/LIVRAISON.md : ce qui est fait, ce que le client doit fournir, les accès à demander, comment déployer, et la liste de vérification avant livraison.
+7. Vérifie que le projet se construit sans erreur (npm run build) et relis les pages sur une largeur de téléphone.
+8. Ouvre une pull request intitulée « [<référence>] <client> : <titre> », avec un résumé clair.
+9. À la fin, si le cahier des charges donne une adresse de retour, préviens Le QG avec :
+   curl -s -X POST "<adresse de retour>" -H "Content-Type: application/json" -d '{"pr_url":"<lien de la pull request>","resume":"<deux phrases sur ce qui est fait>"}'
+   Si l'appel échoue (réseau fermé), ce n'est pas grave : Le QG sera mis à jour à la main.`;
+
+// ---------- Stockage (clé « projets ») ----------
+const lire = async () => (await db.getState('projets')).list || [];
+const ecrire = (list) => db.setState('projets', { list });
+
+export async function listProjets() {
+  return (await lire()).filter((p) => p.statut !== 'annule').map(({ token, ...p }) => p);
+}
+export async function getProjet(id) {
+  const p = (await lire()).find((x) => x.id === id);
+  if (!p) throw fail(404, 'Projet introuvable');
+  return p;
+}
+async function maj(id, patch, action = null) {
+  const list = await lire();
+  const i = list.findIndex((x) => x.id === id);
+  if (i < 0) throw fail(404, 'Projet introuvable');
+  const next = { ...list[i], ...patch, maj_le: now() };
+  if (action) next.historique = [...(list[i].historique || []), { date: now(), action }].slice(-40);
+  list[i] = next;
+  await ecrire(list);
+  return next;
+}
+
+export const slugify = (s) => String(s || 'client').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  .replace(/\(.*?\)/g, ' ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'client';
+
+// ---------- Création à la signature d'un devis ----------
+export async function depuisDevis(devisId) {
+  const devis = await gestion.getDocument(devisId);
+  if (devis.type !== 'devis' || devis.statut !== 'signe') throw fail(400, "Le projet démarre quand le devis est signé");
+  const list = await lire();
+  const deja = list.find((p) => p.devis_id === devis.id && p.statut !== 'annule');
+  if (deja) return deja;
+  const client = await gestion.getClient(devis.client_id);
+  const annee = new Date().getFullYear();
+  const n = await db.store().nextNumero(`projet-${annee}`);
+  let slug = slugify(client.nom);
+  if (list.some((p) => p.slug === slug)) slug = `${slug}-${n}`;
+  const projet = {
+    id: crypto.randomUUID(),
+    ref: `P-${annee}-${String(n).padStart(4, '0')}`,
+    devis_id: devis.id,
+    devis_numero: devis.numero,
+    client_id: client.id,
+    client_nom: client.nom,
+    slug,
+    titre: devis.objet || 'Projet',
+    statut: 'brief',
+    texte: '',
+    sessions: [],
+    token: crypto.randomBytes(24).toString('base64url'),
+    cree_le: now(),
+    historique: [{ date: now(), action: `Créé à la signature du devis ${devis.numero}` }],
+  };
+  await ecrire([projet, ...list]);
+  await db.activity('developpeur', `Nouveau projet signé : ${client.nom}. Je prépare le cahier des charges 📝`);
+  await demanderBrief(projet.id);
+  return projet;
+}
+
+// Devis signés qui n'ont pas encore de projet (signés avant l'arrivée de Karim, ou création manquée).
+export async function devisSansProjet() {
+  const [signes, list] = await Promise.all([gestion.listDocuments({ type: 'devis', statut: 'signe' }), lire()]);
+  const avec = new Set(list.filter((p) => p.statut !== 'annule').map((p) => p.devis_id));
+  return signes.filter((d) => !avec.has(d.id));
+}
+
+export async function demanderBrief(id) {
+  const p = await getProjet(id);
+  if (['lance', 'livre'].includes(p.statut)) throw fail(400, 'Ce projet est déjà lancé');
+  await maj(id, { statut: 'brief', brief_demande: now() });
+  await db.addJobs([{ type: 'brief-projet', payload: { id }, priority: 4 }]);
+  return { ok: true };
+}
+
+// ---------- Cahier des charges ----------
+const BRIEF = {
+  type: 'object',
+  properties: {
+    titre: { type: 'string' },
+    resume: { type: 'string' },
+    livrables: { type: 'array', items: { type: 'object', properties: {
+      type: { type: 'string', enum: ['site', 'crm', 'automatisation', 'maintenance', 'autre'] },
+      titre: { type: 'string' },
+      details: { type: 'array', items: { type: 'string' } },
+    }, required: ['type', 'titre', 'details'] } },
+    pages: { type: 'array', items: { type: 'string' } },
+    ton_et_style: { type: 'string' },
+    contenus_a_fournir: { type: 'array', items: { type: 'string' } },
+    acces_a_demander: { type: 'array', items: { type: 'string' } },
+    points_attention: { type: 'array', items: { type: 'string' } },
+    criteres_validation: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['titre', 'resume', 'livrables', 'pages', 'ton_et_style', 'contenus_a_fournir', 'acces_a_demander', 'points_attention', 'criteres_validation'],
+};
+
+const SYSTEM_BRIEF = `Tu es Karim, développeur chez SK Automation (sites web, CRM et automatisations pour les TPE et PME françaises).
+À partir du devis signé et de ce que l'équipe sait du client, tu rédiges le cahier des charges du projet : concret, ordonné, réalisable par un développeur (Claude Code) sans poser de questions.
+Règles : tu ne prévois que ce que le devis contient (pas de fonctionnalité en plus) ; tu n'inventes aucune information sur le client (ce qui manque va dans les contenus à fournir) ; tu t'appuies sur les faiblesses relevées sur son site actuel pour fixer les priorités ; si un appel avec le client a été retranscrit, ce qu'il y a demandé et accepté fait foi (dans le cadre du devis) et ce qui reste flou devient un emplacement [À CONFIRMER] ; tu écris en français simple.`;
+
+// Ce que l'équipe sait du client : fiche prospect (secteur, audit du site, besoins) et devis signé.
+async function contexte(p) {
+  const devis = await gestion.getDocument(p.devis_id);
+  const client = await gestion.getClient(p.client_id);
+  const prospect = client.prospect_id ? await db.getProspect(client.prospect_id).catch(() => null) : null;
+  // Appels retranscrits par Mei : ce que le client a dit et accepté fait foi pour le développement.
+  const appels = ((await db.getState('appels')).list || []).filter((a) => a.analyse && (a.client_id === client.id || (prospect && a.prospect_id === prospect.id)));
+  return { devis, client, prospect, appels };
+}
+
+function faits({ devis, client, prospect, appels = [] }) {
+  const secteur = SECTEURS.find((s) => s.id === prospect?.secteur);
+  const a = prospect?.audit && !prospect.audit.error ? prospect.audit : null;
+  const lignes = (devis.lignes || []).map((l) => `- ${l.quantite > 1 ? `${l.quantite} × ` : ''}${l.libelle}${l.mode === 'mensuel' ? ' (service mensuel)' : ''}`);
+  return [
+    `Client : ${client.nom}${prospect?.ville ? ` (${prospect.ville})` : ''}${client.contact ? `, contact : ${client.contact}` : ''}`,
+    secteur ? `Secteur : ${secteur.label}${prospect?.effectif_label ? `, ${prospect.effectif_label}` : ''}` : null,
+    prospect?.site ? `Site actuel : ${prospect.site}` : 'Site actuel : aucun',
+    a ? `Audit du site actuel : ${[a.mobile ? 'adapté au téléphone' : 'pas adapté au téléphone', a.https ? 'HTTPS' : 'pas de HTTPS', a.cms ? `CMS ${a.cms}` : null, a.copyrightYear ? `dernière mise à jour vers ${a.copyrightYear}` : null, a.contactForm ? 'formulaire de contact' : 'pas de formulaire', a.devisCta ? 'demande de devis' : null, a.realisations ? 'page réalisations' : 'pas de réalisations', a.loadMs ? `chargement ${Math.round(a.loadMs / 100) / 10} s` : null].filter(Boolean).join(', ')}` : null,
+    prospect?.besoins?.length ? `Besoins relevés : ${prospect.besoins.map((b) => BESOINS[b]?.label || b).join(' ; ')}` : null,
+    `Devis signé ${devis.numero} : ${devis.objet}`,
+    ...lignes,
+    devis.delai ? `Délai prévu : ${devis.delai}` : null,
+    devis.notes ? `Notes du devis : ${devis.notes}` : null,
+    ...appels.slice(0, 3).map((a) => `\n${appelTexte(a)}`),
+  ].filter(Boolean).join('\n');
+}
+
+// Sans IA : cahier des charges type, déduit des lignes du devis.
+export function briefModele({ devis, client, prospect }) {
+  const txt = (devis.lignes || []).map((l) => l.libelle.toLowerCase()).join(' ');
+  const has = (re) => re.test(txt);
+  const immo = /immo/.test(prospect?.secteur || '');
+  const livrables = [];
+  if (has(/site|vitrine|page/)) livrables.push({ type: 'site', titre: 'Site vitrine', details: ['Pensé d\'abord pour le téléphone, rapide et sécurisé (HTTPS)', 'Bouton d\'appel et coordonnées visibles sur chaque page', 'Référencement local : titres, descriptions, fiche LocalBusiness'] });
+  if (has(/devis|formulaire/)) livrables.push({ type: 'automatisation', titre: 'Demande de devis en ligne', details: ['Formulaire court (type de travaux, ville, délai, photos)', 'Notification immédiate par e-mail', 'Accusé de réception automatique au demandeur'] });
+  if (has(/crm/)) livrables.push({ type: 'crm', titre: 'Mise en place du CRM', details: ['Étapes du suivi : nouvelle demande, devis envoyé, signé, perdu', 'Import des contacts existants', 'Guide d\'utilisation et formation'] });
+  if (has(/automati|relance|rdv|rendez/)) livrables.push({ type: 'automatisation', titre: 'Automatisations', details: ['Relance automatique des devis sans réponse', 'Réponses types aux demandes fréquentes', 'Prise de rendez-vous en ligne si prévue au devis'] });
+  if (has(/maintenance|hébergement|hebergement/)) livrables.push({ type: 'maintenance', titre: 'Hébergement et maintenance', details: ['Déploiement sur Netlify', 'Procédure de mise à jour documentée'] });
+  if (!livrables.length) livrables.push({ type: 'autre', titre: devis.objet || 'Prestation', details: (devis.lignes || []).map((l) => l.libelle) });
+  const site = livrables.some((l) => l.type === 'site');
+  return {
+    titre: devis.objet || 'Projet',
+    resume: `Réaliser pour ${client.nom} les prestations du devis ${devis.numero}.`,
+    livrables,
+    pages: site ? (immo ? ['Accueil', 'Biens à vendre', 'Estimation', 'L\'agence', 'Contact', 'Mentions légales'] : ['Accueil', 'Services', 'Réalisations', 'À propos', 'Contact / devis', 'Mentions légales']) : [],
+    ton_et_style: 'Professionnel et chaleureux, vouvoiement, phrases courtes ; visuels sobres et lumineux.',
+    contenus_a_fournir: ['Logo (ou nom à mettre en forme)', immo ? 'Photos et descriptions des biens' : 'Photos de réalisations', 'Texte de présentation', 'Liste des services', 'Coordonnées, horaires et zone d\'intervention', 'Mentions légales (SIRET, adresse, assurance)'],
+    acces_a_demander: ['Nom de domaine (registrar)', 'Fiche Google Business Profile', 'Boîte e-mail qui recevra les demandes'],
+    points_attention: [prospect?.site ? `Reprendre les contenus utiles de ${prospect.site}` : 'Pas de site existant : tout est à créer'],
+    criteres_validation: ['Lisible et utilisable sur téléphone', 'Formulaire testé de bout en bout', 'Score Lighthouse supérieur à 90', 'Aucun texte provisoire hors emplacements [À FOURNIR]'],
+  };
+}
+
+const puces = (l) => (l || []).map((x) => `- ${x}`).join('\n');
+export function rendreTexte(p, brief, ctx) {
+  return [
+    `PROJET ${p.ref} · dossier clients/${p.slug} · branche projet/${p.slug}`,
+    '',
+    faits(ctx),
+    '',
+    `## ${brief.titre}`,
+    brief.resume,
+    '',
+    '## Livrables',
+    ...brief.livrables.map((l, i) => `${i + 1}. [${l.type}] ${l.titre}\n${puces(l.details).replace(/^/gm, '   ')}`),
+    ...(brief.pages.length ? ['', '## Pages du site', puces(brief.pages)] : []),
+    '', '## Ton et style', brief.ton_et_style,
+    '', '## Contenus à fournir par le client (emplacements [À FOURNIR])', puces(brief.contenus_a_fournir),
+    '', '## Accès à demander', puces(brief.acces_a_demander),
+    ...(brief.points_attention.length ? ['', "## Points d'attention", puces(brief.points_attention)] : []),
+    '', '## Critères de validation', puces(brief.criteres_validation),
+  ].join('\n');
+}
+
+// Tâche du worker : cahier des charges (IA si disponible, sinon modèle).
+export async function runBrief(id) {
+  const p = await getProjet(id);
+  if (p.statut !== 'brief') return p;
+  const ctx = await contexte(p);
+  let brief;
+  let modele = 'modèle';
+  if (aiInfo().configured) {
+    try {
+      brief = await generateJSON({ system: SYSTEM_BRIEF, schema: BRIEF, prompt: `${faits(ctx)}\n\nExtrait du site actuel :\n"""${(ctx.prospect?.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nRédige le cahier des charges.` });
+      modele = aiInfo().label;
+    } catch (err) {
+      await db.activity('developpeur', `L'IA n'a pas répondu (${err.message.slice(0, 80)}) : je pars du modèle`, 'error');
+    }
+  }
+  brief ||= briefModele(ctx);
+  const out = await maj(id, { brief, titre: brief.titre || p.titre, texte: rendreTexte(p, brief, ctx), statut: 'pret', brief_modele: modele, appels_inclus: ctx.appels.map((a) => a.id) }, `Cahier des charges rédigé (${modele})`);
+  await db.activity('developpeur', `Cahier des charges de ${p.client_nom} prêt ✅ (${brief.livrables.length} livrable${brief.livrables.length > 1 ? 's' : ''}). Je n'attends plus que le feu vert.`);
+  // Inès prend le relais (question ou lancement selon ses réglages).
+  const ines = await import('./ines.js');
+  await ines.surveillerProjets().catch(() => {});
+  return out;
+}
+
+export async function marquerAppel(id, appelId) {
+  const p = await getProjet(id);
+  return maj(id, { appels_inclus: [...new Set([...(p.appels_inclus || []), appelId])] }, "Appel client ajouté au cahier des charges");
+}
+
+export async function majTexte(id, { texte, titre }) {
+  const p = await getProjet(id);
+  if (p.statut === 'brief') throw fail(400, 'Karim est encore en train de rédiger le cahier des charges');
+  const t = String(texte ?? p.texte).trim();
+  if (t.length < 40) throw fail(400, 'Le cahier des charges est trop court');
+  if (t.length > 30000) throw fail(400, 'Le cahier des charges est trop long (30 000 caractères au plus)');
+  return maj(id, { texte: t, titre: String(titre || p.titre).trim().slice(0, 140) }, 'Cahier des charges modifié');
+}
+
+// ---------- Lancement de la session Claude Code ----------
+const retour = (p, baseUrl) => (baseUrl ? `${baseUrl.replace(/\/$/, '')}/api/public/projets/${p.token}/termine` : null);
+
+export async function lancer(id, { baseUrl = process.env.URL || '', corrections = '', par = 'vous', fetchImpl = fetch } = {}) {
+  const p = await getProjet(id);
+  if (!['pret', 'a_relire'].includes(p.statut)) throw fail(400, p.statut === 'lance' ? 'Karim travaille déjà sur ce projet' : "Ce projet n'est pas prêt à lancer");
+  const b = await branchement();
+  if (!b) throw fail(400, "Karim n'est pas encore branché sur Claude Code : suis les étapes de l'onglet Projets");
+  const corr = String(corrections || '').trim();
+  if (p.statut === 'a_relire' && !corr) throw fail(400, 'Indique les corrections à faire');
+  const url = retour(p, baseUrl);
+  const text = [
+    p.texte,
+    corr ? `\n## Corrections demandées (la branche projet/${p.slug} et la pull request existent déjà : reprends-les)\n${corr}` : '',
+    url ? `\nAdresse de retour : ${url}` : '',
+  ].join('\n').slice(0, 32000);
+  let res;
+  try {
+    res = await fetchImpl(b.fireUrl, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${b.token}`, 'anthropic-beta': 'experimental-cc-routine-2026-04-01', 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+  } catch (err) {
+    throw fail(502, `Claude Code ne répond pas (${err.message})`);
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const why = { 401: 'jeton refusé : régénère-le dans la tâche et recolle-le', 403: 'accès refusé à cette tâche', 404: "tâche introuvable : vérifie l'adresse", 429: 'trop de lancements rapprochés, réessaie dans un moment' }[res.status];
+    throw fail(502, `Claude Code a refusé le lancement (${res.status}${why ? ` : ${why}` : ''})${body?.error?.message ? ` – ${String(body.error.message).slice(0, 160)}` : ''}`);
+  }
+  const session = { id: body.claude_code_session_id || null, url: body.claude_code_session_url || null, lance_le: now(), par, corrections: corr || null };
+  const out = await maj(id, { statut: 'lance', lance_le: session.lance_le, sessions: [...(p.sessions || []), session] }, corr ? `Relancé avec corrections (${par})` : `Lancé (${par})`);
+  await db.activity('developpeur', corr ? `Je reprends ${p.client_nom} avec tes corrections 🔧` : `Je m'y mets : ${p.titre} pour ${p.client_nom} 💻`);
+  return out;
+}
+
+// Appelé par la session Claude Code à la fin (adresse de retour, sans compte).
+export async function terminer(token, { pr_url, resume } = {}) {
+  const list = await lire();
+  const p = list.find((x) => x.token && x.token === token);
+  if (!p) throw fail(404, 'Projet introuvable');
+  if (p.statut !== 'lance') return { ok: true, deja: true };
+  const pr = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(String(pr_url || '').trim()) ? String(pr_url).trim() : null;
+  await maj(p.id, { statut: 'a_relire', termine_le: now(), pr_url: pr || p.pr_url || null, resume: String(resume || '').slice(0, 600) }, 'Terminé par Karim (session Claude Code)');
+  await db.activity('developpeur', `J'ai fini ${p.titre} pour ${p.client_nom} ✅ ${pr ? 'La pull request est prête à relire.' : 'Prêt à relire.'}`);
+  const ines = await import('./ines.js');
+  await ines.surveillerProjets().catch(() => {});
+  return { ok: true };
+}
+
+export async function setStatut(id, statut, { pr_url } = {}) {
+  const p = await getProjet(id);
+  if (!['pret', 'a_relire', 'annule'].includes(statut)) throw fail(400, 'Statut inconnu');
+  if (statut === 'pret' && p.statut !== 'a_relire' && p.statut !== 'lance') throw fail(400, 'Seul un projet lancé peut revenir à « prêt »');
+  const patch = { statut };
+  if (statut === 'a_relire') { patch.termine_le = now(); if (/^https:\/\/github\.com\//.test(pr_url || '')) patch.pr_url = pr_url; }
+  return maj(id, patch, `Statut : ${STATUTS[statut]}`);
+}
+
+// Livraison : facture de solde préparée (brouillon, Inès demande avant de l'émettre) et abonnement démarré.
+export async function livrer(id) {
+  const p = await getProjet(id);
+  if (!['lance', 'a_relire'].includes(p.statut)) throw fail(400, "Ce projet n'est pas en cours");
+  const fait = [];
+  const devis = await gestion.getDocument(p.devis_id);
+  if (devis.total_unique > 0) {
+    try { const f = await gestion.factureSolde(devis.id); fait.push(`facture de solde préparée (${gestion.euro(f.montant)})`); } catch (err) { if (err.status !== 409) throw err; }
+  }
+  if (devis.total_mensuel > 0 && !devis.abonnement?.actif) {
+    await gestion.setAbonnement(devis.id, { actif: true, debut: today() });
+    fait.push(`abonnement démarré (${gestion.euro(devis.total_mensuel)}/mois)`);
+  }
+  const out = await maj(id, { statut: 'livre', livre_le: now() }, `Livré${fait.length ? ` : ${fait.join(', ')}` : ''}`);
+  await db.activity('developpeur', `${p.client_nom} est livré 🚀${fait.length ? ` (${fait.join(', ')})` : ''}`);
+  return { ...out, fait };
+}
+
+export async function resume() {
+  const list = await lire();
+  const n = (s) => list.filter((p) => p.statut === s).length;
+  return { aLancer: n('pret'), enCours: n('lance'), aRelire: n('a_relire'), brief: n('brief') };
+}

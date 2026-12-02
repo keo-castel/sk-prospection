@@ -11,6 +11,10 @@ import Autopilot from './pages/Autopilot.jsx';
 import Closing from './pages/Closing.jsx';
 import Gestion from './pages/Gestion.jsx';
 import Marche from './pages/Marche.jsx';
+import Appels from './pages/Appels.jsx';
+import Comptes from './pages/Comptes.jsx';
+import Projets from './pages/Projets.jsx';
+import Com from './pages/Com.jsx';
 import Ines from './pages/Ines.jsx';
 import Settings from './pages/Settings.jsx';
 
@@ -24,7 +28,11 @@ const TABS = [
   ['calls', 'À appeler', (s) => s?.stats.aAppeler],
   ['tracker', 'Suivi', (s) => s?.stats.repondus || null],
   ['autopilot', 'Autopilote', (s) => (s?.autopilot.running ? 'ON' : null)],
+  ['appels', 'Appels', (s) => (s?.appels ? (s.appels.sansBrief + s.appels.aAnalyser) || null : null)],
   ['closing', 'Closing'],
+  ['comptes', 'Comptes'],
+  ['projets', 'Projets', (s) => (s?.projets ? (s.projets.aLancer + s.projets.aRelire) || null : null)],
+  ['com', 'Com', (s) => s?.communication?.aRelire || null],
   ['marche', 'Marché'],
   ['gestion', 'Gestion'],
   ['settings', 'Réglages'],
@@ -98,6 +106,10 @@ export default function App({ user, onLogout }) {
           {tab === 'tracker' && <Tracker {...ctx} />}
           {tab === 'autopilot' && <Autopilot {...ctx} />}
           {tab === 'closing' && <Closing {...ctx} />}
+          {tab === 'appels' && <Appels {...ctx} />}
+          {tab === 'comptes' && <Comptes {...ctx} />}
+          {tab === 'projets' && <Projets {...ctx} />}
+          {tab === 'com' && <Com {...ctx} />}
           {tab === 'gestion' && <Gestion {...ctx} />}
           {tab === 'marche' && <Marche {...ctx} />}
           {tab === 'settings' && <Settings {...ctx} />}

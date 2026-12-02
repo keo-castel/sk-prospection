@@ -9,6 +9,7 @@ import { suggestReply } from './ai/tasks.js';
 import { sendEmail, smtpConfigured, fromAddress } from './mailer.js';
 import { validate } from './pipeline.js';
 import * as gestion from './gestion.js';
+import * as projets from './projets.js';
 import { env } from './env.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -20,6 +21,7 @@ export const DEFAULT_REGLAGES = {
   corrigerMessages: true, // corrige une affirmation douteuse puis approuve
   classerRefus: true, // « stop » → liste d'opposition ; « pas intéressé » → classé, sans réponse
   notifierEmail: true, // e-mail quand un prospect est intéressé ou qu'une question est urgente
+  lancerProjets: false, // lance Karim seule quand le cahier des charges est prêt et l'acompte payé
   maxRevuesParRonde: 8,
 };
 
@@ -48,7 +50,7 @@ async function journal(action, detail = '') {
 // Une question pour vous, sans doublon (même sujet ouvert, ou posé il y a moins de 3 jours).
 async function demander(q) {
   const st = await state();
-  const key = `${q.type}:${q.ref}`;
+  const key = q.cle || `${q.type}:${q.ref}`;
   if (st.questions.some((x) => x.key === key && x.statut === 'ouverte')) return null;
   if (st.dejaPose[key] && Date.now() - st.dejaPose[key] < 3 * DAY) return null;
   const question = { id: crypto.randomUUID(), key, statut: 'ouverte', urgence: 'normale', created_at: now(), ...q };
@@ -184,19 +186,84 @@ export async function surveillerGestion() {
   for (const d of docs.filter((x) => x.type === 'devis' && x.statut === 'envoye' && x.envoye_at && Date.now() - new Date(x.envoye_at) > 5 * DAY)) {
     await demander({ type: 'devis', ref: d.id, titre: `Relancer ${clients[d.client_id]?.nom || 'le client'} pour le devis ${d.numero} ?`, detail: `Envoyé le ${new Date(d.envoye_at).toLocaleDateString('fr-FR')}, pas encore signé (${gestion.euro(d.total_unique)}${d.total_mensuel ? ` + ${gestion.euro(d.total_mensuel)}/mois` : ''}).`, options: [{ id: 'relancer', label: 'Oui, relance-le', tone: 'primary' }, { id: 'refuse', label: 'Il a refusé', tone: 'danger' }, { id: 'attendre', label: 'Attendre' }] });
   }
-  for (const f of docs.filter((x) => x.type === 'facture' && x.kind === 'acompte' && x.statut === 'brouillon')) {
-    await demander({ type: 'acompte', ref: f.id, titre: `Émettre la facture d'acompte de ${clients[f.client_id]?.nom || 'ce client'} (${gestion.euro(f.montant)}) ?`, detail: 'Le devis est signé ; la facture d\'acompte attend d\'être émise et envoyée.', options: [{ id: 'emettre', label: 'Émettre et envoyer', tone: 'primary' }, { id: 'attendre', label: 'Plus tard' }] });
+  for (const f of docs.filter((x) => x.type === 'facture' && ['acompte', 'solde'].includes(x.kind) && x.statut === 'brouillon')) {
+    const solde = f.kind === 'solde';
+    await demander({ type: 'acompte', ref: f.id, titre: `Émettre la facture ${solde ? 'de solde' : "d'acompte"} de ${clients[f.client_id]?.nom || 'ce client'} (${gestion.euro(f.montant)}) ?`, detail: solde ? 'Le projet est livré ; la facture de solde attend d\'être émise et envoyée.' : 'Le devis est signé ; la facture d\'acompte attend d\'être émise et envoyée.', options: [{ id: 'emettre', label: 'Émettre et envoyer', tone: 'primary' }, { id: 'attendre', label: 'Plus tard' }] });
   }
   for (const f of docs.filter((x) => gestion.statutAffiche(x) === 'en_retard')) {
     await demander({ type: 'retard', ref: f.id, urgence: 'haute', titre: `Facture ${f.numero} en retard (${gestion.euro(f.montant)}) : je relance ${clients[f.client_id]?.nom || 'le client'} ?`, detail: `Échéance dépassée le ${new Date(f.echeance).toLocaleDateString('fr-FR')}.`, options: [{ id: 'relancer', label: 'Envoyer un rappel', tone: 'primary' }, { id: 'payee', label: 'Elle est payée', tone: 'green' }, { id: 'attendre', label: 'Attendre' }] });
   }
 }
 
+// ---------- 4. Projets de Karim : feu vert, suivi, livraison ----------
+async function acompteRegle(devisId) {
+  const f = (await gestion.listDocuments({ type: 'facture', devis_id: devisId })).filter((x) => x.kind === 'acompte' && x.statut !== 'annulee');
+  if (!f.length) return { ok: true, label: "pas d'acompte prévu" };
+  if (f.every((x) => x.statut === 'payee')) return { ok: true, label: 'acompte reçu ✅' };
+  return { ok: false, label: f.some((x) => x.statut === 'brouillon') ? "facture d'acompte pas encore émise" : "acompte pas encore payé" };
+}
+
+export async function surveillerProjets() {
+  const r = await reglages();
+  const cfg = await projets.config();
+  // Devis signés sans projet : Karim prépare le cahier des charges.
+  for (const d of await projets.devisSansProjet()) await projets.depuisDevis(d.id).catch(() => {});
+  const list = await projets.listProjets();
+  // Questions devenues sans objet (projet lancé ou livré depuis l'onglet Projets) : refermées.
+  const attendu = { projet: 'pret', projet_fin: 'lance', projet_relu: 'a_relire' };
+  const st = await state();
+  const perimees = st.questions.filter((q) => q.statut === 'ouverte' && attendu[q.type] && list.find((p) => p.id === q.ref)?.statut !== attendu[q.type]);
+  if (perimees.length) {
+    const ids = new Set(perimees.map((q) => q.id));
+    await save({ questions: st.questions.map((q) => (ids.has(q.id) ? { ...q, statut: 'traitee', reponse: { choix: 'auto', date: now(), resultat: 'Déjà réglé depuis l\'onglet Projets' } } : q)) });
+  }
+  for (const p of list) {
+    if (p.statut === 'pret') {
+      const acompte = await acompteRegle(p.devis_id);
+      if (r.lancerProjets && cfg.pret && acompte.ok) {
+        try {
+          await projets.lancer(p.id, { par: 'Inès' });
+          await journal(`J'ai lancé Karim sur ${p.titre} (${p.client_nom})`, acompte.label);
+        } catch (err) { await db.activity('superviseur', `Je n'ai pas pu lancer Karim : ${err.message.slice(0, 120)}`, 'error'); }
+        continue;
+      }
+      await demander({
+        type: 'projet', ref: p.id,
+        titre: `Je lance Karim sur « ${p.titre} » (${p.client_nom}) ?`,
+        detail: `Le cahier des charges est prêt (onglet Projets pour le relire). ${acompte.label.charAt(0).toUpperCase()}${acompte.label.slice(1)}.${cfg.pret ? '' : " Karim n'est pas encore branché sur Claude Code : fais l'étape de l'onglet Projets avant."}`,
+        options: [...(cfg.pret ? [{ id: 'lancer', label: 'Oui, lance-le', tone: 'primary' }] : []), { id: 'moi', label: "Je relis d'abord" }, { id: 'attendre', label: 'Attendre' }],
+      });
+    } else if (p.statut === 'lance' && p.lance_le && Date.now() - new Date(p.lance_le) > 2 * DAY) {
+      await demander({ type: 'projet_fin', ref: p.id, cle: `projet_fin:${p.id}:${(p.sessions || []).length}`, titre: `Karim a fini « ${p.titre} » (${p.client_nom}) ?`, detail: `Lancé le ${new Date(p.lance_le).toLocaleDateString('fr-FR')} et pas encore de nouvelles. Regarde la session ou la pull request dans le dépôt des projets.`, options: [{ id: 'a_relire', label: 'Oui, je relis', tone: 'primary' }, { id: 'attendre', label: 'Pas encore' }] });
+    } else if (p.statut === 'a_relire') {
+      await demander({
+        type: 'projet_relu', ref: p.id, cle: `projet_relu:${p.id}:${(p.sessions || []).length}`,
+        titre: `Karim a fini « ${p.titre} » (${p.client_nom}) : c'est bon pour toi ?`,
+        detail: `${p.resume ? `${p.resume} ` : ''}${p.pr_url ? `Pull request : ${p.pr_url}. ` : ''}Si c'est bon, je le marque livré, je prépare la facture de solde et je démarre l'abonnement. Sinon, écris les corrections ci-dessous et je le renvoie à Karim.`,
+        texte: '',
+        options: [{ id: 'livrer', label: "C'est livré", tone: 'green' }, { id: 'corriger', label: 'Renvoyer avec ces corrections', tone: 'primary' }, { id: 'attendre', label: 'Plus tard' }],
+      });
+    }
+  }
+}
+
 // Une ronde complète (appelée toutes les heures par la superviseure, et à la demande).
+// Avant chaque rendez-vous, Hugo prépare l'appel ; Zoé propose ses posts une fois par semaine.
+export async function surveillerCommercial() {
+  const appels = await import('./appels.js');
+  if (!(await db.jobsPending('brief-appel'))) {
+    const sansBrief = (await appels.aAppeler()).filter((p) => p.statut === 'rdv' && !p.brief_appel).slice(0, 3);
+    for (const p of sansBrief) await appels.demanderBriefAppel(p.id);
+  }
+  await (await import('./communication.js')).surveiller();
+}
+
 export async function travail({ limit } = {}) {
   await traiterReponses();
   const revus = await revoirMessages(limit);
   await surveillerGestion();
+  await surveillerProjets().catch((err) => db.activity('superviseur', `Suivi des projets interrompu : ${err.message.slice(0, 120)}`, 'error'));
+  await surveillerCommercial().catch((err) => db.activity('superviseur', `Suivi commercial interrompu : ${err.message.slice(0, 120)}`, 'error'));
   return { revus, questions: (await questionsOuvertes()).length };
 }
 
@@ -237,6 +304,13 @@ export async function repondre(id, { choix, texte, objet, baseUrl }) {
     if (choix === 'refuse') { await db.store().docUpdate(q.ref, { statut: 'refuse' }); resultat = 'Devis classé refusé'; }
   } else if (q.type === 'acompte') {
     if (choix === 'emettre') { const f = await gestion.emitFacture(q.ref, { baseUrl }); resultat = `Facture ${f.numero} émise${f.envoye ? ' et envoyée' : ''}`; }
+  } else if (q.type === 'projet') {
+    if (choix === 'lancer') { await projets.lancer(q.ref, { baseUrl, par: 'vous' }); resultat = 'Karim est lancé sur le projet'; }
+  } else if (q.type === 'projet_fin') {
+    if (choix === 'a_relire') { await projets.setStatut(q.ref, 'a_relire'); resultat = 'Projet à relire'; }
+  } else if (q.type === 'projet_relu') {
+    if (choix === 'livrer') { const p = await projets.livrer(q.ref); resultat = `Projet livré${p.fait.length ? ` : ${p.fait.join(', ')}` : ''}`; }
+    if (choix === 'corriger') { await projets.lancer(q.ref, { baseUrl, corrections: texte, par: 'vous' }); resultat = 'Corrections envoyées à Karim'; }
   } else if (q.type === 'retard') {
     if (choix === 'relancer') { await gestion.relancePaiement(q.ref, { baseUrl }); resultat = 'Rappel de paiement envoyé'; }
     if (choix === 'payee') { await gestion.markPaid(q.ref); resultat = 'Facture marquée payée'; }

@@ -1,0 +1,134 @@
+// Projets : le travail de Karim. Chaque devis signé devient un projet ; Karim écrit le cahier des charges,
+// puis Le QG déclenche sa session Claude Code (tâche planifiée avec déclencheur API, sur l'abonnement Claude).
+import React, { useCallback, useEffect, useState } from 'react';
+import { api } from '../api.js';
+import { Spinner, Empty, Pill, copy } from '../ui.jsx';
+import Chibi from '../office/Chibi.jsx';
+import { BY_ID } from '../office/team.js';
+
+const TONE = { brief: '', pret: 'copper', lance: 'ok', a_relire: 'copper', livre: 'ok', annule: '' };
+const dateFr = (iso) => (iso ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+
+function Brancher({ v, notify, load }) {
+  const [form, setForm] = useState({ fireUrl: '', token: '' });
+  const [open, setOpen] = useState(!v.config.pret);
+  const save = async () => {
+    try { await api.put('/projets/config', form); setForm({ fireUrl: '', token: '' }); notify('Karim est branché'); load(); } catch (e) { notify(e.message, true); }
+  };
+  const off = async () => { if (!confirm('Débrancher Karim ?')) return; try { await api.del('/projets/config'); load(); } catch (e) { notify(e.message, true); } };
+  return (
+    <div className="card">
+      <div className="row between">
+        <div>
+          <p className="eyebrow">Branchement</p>
+          <b>{v.config.pret ? `Karim est branché (tâche ${v.config.tache}${v.config.source === 'netlify' ? ', réglée dans Netlify' : ''})` : "Karim n'est pas encore branché"}</b>
+        </div>
+        <div className="row">
+          <button className="btn sm ghost" onClick={() => setOpen(!open)}>{open ? 'Masquer' : 'Comment faire'}</button>
+          {v.config.pret && v.config.source === 'qg' && <button className="btn sm ghost" onClick={off}>Débrancher</button>}
+        </div>
+      </div>
+      {open && (
+        <div className="stack" style={{ gap: 10, marginTop: 12 }}>
+          <ol className="small" style={{ lineHeight: 1.7, margin: 0, paddingLeft: 18 }}>
+            <li>Sur GitHub, crée un dépôt privé <code>sk-clients</code> (Karim y range un dossier par client).</li>
+            <li>Sur claude.ai/code, crée une tâche planifiée avec ce dépôt et colle la consigne ci-dessous.</li>
+            <li>Dans la tâche, ajoute un déclencheur « API », puis génère le jeton (il ne s'affiche qu'une fois).</li>
+            <li>Colle l'adresse du déclencheur et le jeton ici. Le jeton reste dans Le QG et n'est jamais réaffiché.</li>
+          </ol>
+          <div className="row"><button className="btn sm" onClick={() => copy(v.consigne, notify, 'Consigne copiée')}>Copier la consigne de la tâche</button></div>
+          <input placeholder="https://api.anthropic.com/v1/claude_code/routines/trig_…/fire" value={form.fireUrl} onChange={(e) => setForm({ ...form, fireUrl: e.target.value })} />
+          <input type="password" autoComplete="off" placeholder={v.config.pret ? 'Jeton (laisser vide pour garder le jeton actuel)' : 'Jeton du déclencheur'} value={form.token} onChange={(e) => setForm({ ...form, token: e.target.value })} />
+          <div className="row"><button className="btn primary" disabled={!form.fireUrl} onClick={save}>Enregistrer</button></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Projet({ p, v, notify, load }) {
+  const [texte, setTexte] = useState(p.texte || '');
+  const [edit, setEdit] = useState(false);
+  const [corr, setCorr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!edit) setTexte(p.texte || ''); }, [p.texte, edit]);
+  const act = async (fn, msg) => { setBusy(true); try { const r = await fn(); if (msg) notify(typeof msg === 'function' ? msg(r) : msg); load(); } catch (e) { notify(e.message, true); } finally { setBusy(false); } };
+  const session = (p.sessions || [])[0];
+  return (
+    <div className="card stack" style={{ gap: 10 }}>
+      <div className="row between">
+        <div>
+          <p className="eyebrow">{p.ref} · {p.devis_numero}</p>
+          <b>{p.client_nom}</b> · {p.titre}
+        </div>
+        <Pill tone={TONE[p.statut]}>{v.statuts[p.statut]}</Pill>
+      </div>
+      {p.statut === 'brief' && <div className="small"><Spinner /> Karim écrit le cahier des charges…</div>}
+      {p.texte && (
+        edit ? (
+          <>
+            <textarea rows={16} value={texte} onChange={(e) => setTexte(e.target.value)} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }} />
+            <div className="row"><button className="btn sm primary" disabled={busy} onClick={() => act(async () => { await api.patch(`/projets/${p.id}`, { texte }); setEdit(false); }, 'Cahier des charges enregistré')}>Enregistrer</button><button className="btn sm ghost" onClick={() => setEdit(false)}>Annuler</button></div>
+          </>
+        ) : (
+          <details>
+            <summary className="small" style={{ cursor: 'pointer' }}>Cahier des charges ({p.texte.length} caractères{p.appels_inclus?.length ? `, ${p.appels_inclus.length} appel${p.appels_inclus.length > 1 ? 's' : ''} client inclus` : ''})</summary>
+            <pre className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 360, overflow: 'auto' }}>{p.texte}</pre>
+            {['pret', 'a_relire'].includes(p.statut) && <button className="btn sm ghost" onClick={() => setEdit(true)}>Modifier</button>}
+          </details>
+        )
+      )}
+      {session && <div className="small">Dernière session : {dateFr(session.lance_le)} · <a href={session.url} target="_blank" rel="noreferrer">Regarder Karim travailler ↗</a></div>}
+      {p.pr_url && <div className="small">Travail rendu : <a href={p.pr_url} target="_blank" rel="noreferrer">{p.pr_url.replace('https://github.com/', '')} ↗</a>{p.resume ? ` · ${p.resume}` : ''}</div>}
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        {p.statut === 'pret' && <button className="btn primary" disabled={busy || !v.config.pret} title={v.config.pret ? '' : "Branche d'abord Karim"} onClick={() => act(() => api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin }), 'Karim est lancé 🚀')}>Lancer Karim</button>}
+        {p.statut === 'lance' && <button className="btn sm" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/statut`, { statut: 'a_relire' }), 'Projet à relire')}>Karim a fini : à relire</button>}
+        {p.statut === 'a_relire' && <button className="btn primary" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/livrer`), (r) => `Livré : ${(r.fait || []).join(', ')}`)}>Livré au client</button>}
+        {['brief', 'pret'].includes(p.statut) && <button className="btn sm ghost" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/brief`), 'Karim réécrit le cahier des charges')}>Réécrire le cahier des charges</button>}
+        {!['livre', 'annule'].includes(p.statut) && <button className="btn sm ghost" disabled={busy} onClick={() => confirm('Annuler ce projet ?') && act(() => api.post(`/projets/${p.id}/statut`, { statut: 'annule' }), 'Projet annulé')}>Annuler</button>}
+      </div>
+      {p.statut === 'a_relire' && (
+        <div className="stack" style={{ gap: 6 }}>
+          <textarea rows={3} placeholder="Corrections à demander à Karim (il repart dans une nouvelle session)" value={corr} onChange={(e) => setCorr(e.target.value)} />
+          <div className="row"><button className="btn sm" disabled={busy || !corr.trim() || !v.config.pret} onClick={() => act(async () => { await api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin, corrections: corr }); setCorr(''); }, 'Corrections envoyées à Karim')}>Relancer avec ces corrections</button></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Projets({ notify }) {
+  const [v, setV] = useState(null);
+  const load = useCallback(() => api.get('/projets').then(setV).catch((e) => notify(e.message, true)), [notify]);
+  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [load]);
+  if (!v) return <Spinner />;
+  const karim = BY_ID.developpeur;
+  const creer = async (id) => { try { await api.post('/projets', { devis_id: id }); notify('Projet créé : Karim écrit le cahier des charges'); load(); } catch (e) { notify(e.message, true); } };
+  const actifs = v.projets.filter((p) => !['livre', 'annule'].includes(p.statut));
+  const finis = v.projets.filter((p) => ['livre', 'annule'].includes(p.statut));
+  return (
+    <div className="stack" style={{ gap: 22 }}>
+      <div className="row" style={{ gap: 14 }}>
+        <div style={{ width: 64 }}><Chibi look={karim.look} /></div>
+        <div>
+          <h1 className="title">Les <em>projets</em></h1>
+          <p className="subtitle" style={{ margin: 0 }}>Karim transforme chaque devis signé en cahier des charges, puis construit la solution dans une session Claude Code (sur ton abonnement Claude).</p>
+        </div>
+      </div>
+      <Brancher v={v} notify={notify} load={load} />
+      {v.devisSansProjet.length > 0 && (
+        <div className="notice info">
+          Devis signés sans projet : {v.devisSansProjet.map((d) => <button key={d.id} className="btn sm" style={{ marginLeft: 8 }} onClick={() => creer(d.id)}>Créer le projet {d.numero}</button>)}
+        </div>
+      )}
+      {!actifs.length && !finis.length ? <Empty>Aucun projet pour l'instant : dès qu'un devis est signé, Karim s'en occupe.</Empty> : null}
+      {actifs.map((p) => <Projet key={p.id} p={p} v={v} notify={notify} load={load} />)}
+      {finis.length > 0 && (
+        <details>
+          <summary className="small" style={{ cursor: 'pointer' }}>Projets livrés ou annulés ({finis.length})</summary>
+          <div className="stack" style={{ gap: 12, marginTop: 12 }}>{finis.map((p) => <Projet key={p.id} p={p} v={v} notify={notify} load={load} />)}</div>
+        </details>
+      )}
+    </div>
+  );
+}

@@ -5,7 +5,7 @@ import { Spinner, Empty, Pill } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 
-const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard' };
+const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
 
 function Question({ q, notify, onDone }) {
   const [texte, setTexte] = useState(q.texte || '');
@@ -19,7 +19,7 @@ function Question({ q, notify, onDone }) {
       onDone();
     } catch (e) { notify(e.message, true); } finally { setBusy(null); }
   };
-  const editable = q.type === 'message' || q.type === 'reponse';
+  const editable = q.type === 'message' || q.type === 'reponse' || q.type === 'projet_relu';
   return (
     <div className={`card ines-q ${q.urgence === 'haute' ? 'urgent' : ''}`}>
       <div className="row between">
@@ -30,7 +30,7 @@ function Question({ q, notify, onDone }) {
       {editable && (
         <div className="stack" style={{ gap: 8 }}>
           {objet && <input value={objet} onChange={(e) => setObjet(e.target.value)} />}
-          <textarea rows={q.type === 'reponse' ? 6 : 10} value={texte} onChange={(e) => setTexte(e.target.value)} placeholder={q.type === 'reponse' ? 'Écris ta réponse (Inès n\'a pas pu en proposer une)' : ''} />
+          <textarea rows={q.type === 'reponse' ? 6 : q.type === 'projet_relu' ? 4 : 10} value={texte} onChange={(e) => setTexte(e.target.value)} placeholder={q.type === 'reponse' ? 'Écris ta réponse (Inès n\'a pas pu en proposer une)' : q.type === 'projet_relu' ? 'Corrections à demander à Karim (seulement si tu choisis « corriger »)' : ''} />
         </div>
       )}
       <div className="row" style={{ marginTop: 12 }}>
@@ -85,6 +85,7 @@ export default function Ines({ notify, refresh }) {
           <label className="check"><input type="checkbox" checked={r.approuverMessages} onChange={(e) => setR({ approuverMessages: e.target.checked })} /> Relire et approuver les messages sans risque</label>
           <label className="check"><input type="checkbox" checked={r.corrigerMessages} onChange={(e) => setR({ corrigerMessages: e.target.checked })} /> Corriger une phrase douteuse avant d'approuver</label>
           <label className="check"><input type="checkbox" checked={r.classerRefus} onChange={(e) => setR({ classerRefus: e.target.checked })} /> Classer les « stop » et les « pas intéressé » (sans leur répondre)</label>
+          <label className="check"><input type="checkbox" checked={!!r.lancerProjets} onChange={(e) => setR({ lancerProjets: e.target.checked })} /> Lancer Karim seule quand le cahier des charges est prêt et l'acompte payé</label>
           <label className="check"><input type="checkbox" checked={r.notifierEmail} onChange={(e) => setR({ notifierEmail: e.target.checked })} /> M'écrire quand c'est urgent (prospect intéressé, paiement en retard)</label>
           <p className="small">Elle te demande toujours avant de répondre à un prospect, de relancer un devis, d'émettre une facture ou de réclamer un paiement.</p>
           {v.traitees.length > 0 && (
