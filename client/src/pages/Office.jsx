@@ -18,6 +18,9 @@ const webgl = (() => {
   }
 })();
 
+// Points de vue de la villa en 3D
+const VUES = [['villa', 'Villa'], ['bureaux', 'Bureaux'], ['direction', 'Direction'], ['dortoir', 'Dortoir'], ['terrasse', 'Terrasse']];
+
 const ago = (iso, now) => {
   const s = Math.max(0, Math.round((now - new Date(iso)) / 1000));
   if (s < 60) return `il y a ${s} s`;
@@ -27,19 +30,22 @@ const ago = (iso, now) => {
 
 export default function Office({ go }) {
   const brain = useOfficeBrain();
-  const { events, state, now, busy } = brain;
+  const { events, state, now, busy, night, sleeping } = brain;
   const [view, setView] = useState(() => (webgl ? localStorage.getItem('bureau-vue') || '3d' : '2d'));
+  const [focus, setFocus] = useState('villa');
   const choose = (v) => { setView(v); localStorage.setItem('bureau-vue', v); };
 
   return (
     <div className="stack" style={{ gap: 22 }}>
       <div className="row between">
         <div>
-          <h1 className="title">Le <em>bureau</em></h1>
-          <p className="subtitle" style={{ margin: 0 }}>L'équipe en direct : chaque action réelle de l'outil fait bouger quelqu'un.{view === '3d' ? ' Fais glisser pour tourner, molette pour zoomer.' : ''}</p>
+          <h1 className="title">La <em>villa</em></h1>
+          <p className="subtitle" style={{ margin: 0 }}>L'équipe en direct dans la villa : chaque action réelle de l'outil fait bouger quelqu'un ; la nuit, ceux qui ne travaillent pas dorment.{view === '3d' ? ' Fais glisser pour tourner, molette pour zoomer.' : ''}</p>
         </div>
         <div className="row">
-          <span className="pill"><span className={`dot ${busy ? 'on' : ''}`} /> {busy ? `${busy} au travail` : 'Pause café générale'}</span>
+          {night && !busy
+            ? <span className="pill">🌙 L'équipe dort{sleeping ? ` (${sleeping})` : ''}</span>
+            : <span className="pill"><span className={`dot ${busy ? 'on' : ''}`} /> {busy ? `${busy} au travail` : 'Pause café générale'}</span>}
           {state.hunt?.running && <span className="pill copper">Chasse : {state.hunt.examined || 0}/{state.hunt.target || '?'}</span>}
           <span className="pill">{state.autopilot?.sentToday ?? 0}/{state.autopilot?.emailCap ?? '–'} e-mails aujourd'hui</span>
           {webgl && (
@@ -53,8 +59,13 @@ export default function Office({ go }) {
 
       <div className="office">
         <div className="stack" style={{ gap: 14 }}>
+          {view === '3d' && (
+            <div className="office-views">
+              {VUES.map(([id, label]) => <button key={id} className={`chip ${focus === id ? 'on' : ''}`} onClick={() => setFocus(id)}>{label}</button>)}
+            </div>
+          )}
           {view === '3d'
-            ? <Suspense fallback={<div className="scene3d loading">Chargement du bureau 3D…</div>}><Scene3D brain={brain} /></Suspense>
+            ? <Suspense fallback={<div className="scene3d loading">Chargement de la villa 3D…</div>}><Scene3D brain={brain} focus={focus} /></Suspense>
             : <Scene2D brain={brain} />}
           <div className="team">
             {TEAM.map((a) => (

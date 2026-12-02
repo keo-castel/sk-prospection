@@ -213,6 +213,26 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 .feed-face { width: 26px; flex: none; }
 .feed-meta { font-size: 11px; color: var(--faint); }
 .feed-meta b { color: var(--agent); font-weight: 600; }
+/* Villa (plan vu du dessus) */
+.scene.villa { aspect-ratio: 1440 / 940; background: #6ea45a; }
+.scene.villa .chibi-wrap { width: 4.6%; }
+.scene.villa .ripples { animation: ripple 3.2s ease-in-out infinite alternate; }
+.scene.villa.night .chibi-wrap, .scene.villa.night .desk-obj { filter: brightness(0.78) saturate(0.85); }
+.chibi-wrap.sit .chibi { transform: translateY(10%) scale(0.94); }
+.chibi-wrap.swim .chibi { clip-path: inset(0 0 46% 0); transform: translateY(42%); }
+.chibi-wrap.swim::after { content: ''; position: absolute; left: 8%; right: 8%; bottom: 40%; height: 14%; border: 2px solid rgba(255, 255, 255, 0.75); border-radius: 50%; animation: ring 1.6s ease-out infinite; }
+@keyframes ring { from { opacity: 0.9; transform: scale(0.7); } to { opacity: 0; transform: scale(1.5); } }
+.chibi-wrap.lie .chibi { transform: scaleY(0.92); }
+.sleeper { position: absolute; width: 2.4%; transform: translate(-50%, -50%); z-index: 700; pointer-events: none; }
+.sleeper svg { width: 100%; display: block; }
+.zzz { position: absolute; left: 70%; bottom: 70%; font-weight: 800; color: #e9e6ff; font-size: clamp(9px, 1.1cqw, 13px); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); white-space: nowrap; }
+.zzz b, .zzz i { font-style: normal; display: inline-block; animation: zzz 2.4s ease-in-out infinite; }
+.zzz b { font-size: 1.2em; animation-delay: 0.4s; }
+.zzz i { font-size: 1.45em; animation-delay: 0.8s; }
+@keyframes zzz { 0%, 100% { opacity: 0.2; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-30%); } }
+@keyframes ripple { from { opacity: 0.35; transform: translateX(0); } to { opacity: 0.9; transform: translateX(6px); } }
+.office-views { display: flex; gap: 6px; flex-wrap: wrap; }
+
 /* Bulles au bord de la scène : calées contre le bord au lieu d'être coupées. */
 .say.left { left: 0; transform: none; }
 .say.right { left: auto; right: 0; transform: none; }
@@ -227,8 +247,9 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 @keyframes slidein { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
 
 /* ---------- Bureau 3D ---------- */
-.scene3d { position: relative; width: 100%; aspect-ratio: 20 / 11; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: #0d0f16; box-shadow: 0 20px 60px -30px rgba(0, 0, 0, 0.8); cursor: grab; }
+.scene3d { position: relative; width: 100%; aspect-ratio: 5 / 3; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: radial-gradient(120% 90% at 50% 30%, #2a3550, #0d0f16); transition: background 1.5s; box-shadow: 0 20px 60px -30px rgba(0, 0, 0, 0.8); cursor: grab; }
 .scene3d:active { cursor: grabbing; }
+.scene3d.night { background: radial-gradient(120% 90% at 50% 30%, #121a38, #05060c); }
 .scene3d.loading { display: grid; place-items: center; color: var(--muted); cursor: default; }
 .scene3d canvas { display: block; }
 .labels3d { position: absolute; inset: 0; }

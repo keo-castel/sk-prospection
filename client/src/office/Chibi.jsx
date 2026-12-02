@@ -16,7 +16,7 @@ const HAIR_FRONT = {
 };
 
 export default function Chibi({ look, walking = false, typing = false }) {
-  const { skin, hair = 'short', hairColor = '#2b1d14', beard, glasses, hijab, shirt, pants = '#2c3142', headset, bigForehead } = look;
+  const { skin, hair = 'short', hairColor = '#2b1d14', beard, glasses, hijab, shirt, pants = '#2c3142', headset, bigForehead, cap } = look;
   const headCy = bigForehead ? 27 : 28;
   const headRy = bigForehead ? 22 : 20;
   const eyeY = bigForehead ? 34 : 32;
@@ -71,6 +71,14 @@ export default function Chibi({ look, walking = false, typing = false }) {
           <circle cx="25" cy={eyeY} r="5.6" />
           <circle cx="39" cy={eyeY} r="5.6" />
           <path d={`M30.6,${eyeY} L33.4,${eyeY} M19.4,${eyeY - 1} L13,${eyeY - 3} M44.6,${eyeY - 1} L51,${eyeY - 3}`} fill="none" />
+        </g>
+      )}
+      {cap && (
+        // Casquette à l'envers : calotte, ouverture de réglage sur le front, visière derrière.
+        <g>
+          <path d="M11.5,25 Q11,5 32,4.5 Q53,5 52.5,25 Q46,17.5 32,17 Q18,17.5 11.5,25Z" fill={cap} />
+          <path d="M26,18 Q32,13.5 38,18" fill="none" stroke="rgba(255,255,255,.5)" strokeWidth="1.6" strokeLinecap="round" />
+          <circle cx="32" cy="5" r="1.8" fill="rgba(255,255,255,.35)" />
         </g>
       )}
       {headset && (
