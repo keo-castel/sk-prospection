@@ -56,8 +56,12 @@ create table if not exists public.journal (
   id bigserial primary key,
   msg text not null,
   level text not null default 'info',
+  agent text,
   created_at timestamptz not null default now()
 );
+-- Ajouté pour l'onglet Bureau (bases créées avant).
+alter table public.journal add column if not exists agent text;
+create index if not exists journal_agent_idx on public.journal (id desc) where agent is not null;
 
 -- Compteurs d'envoi par jour et par canal (plafonds, montée en charge).
 create table if not exists public.envois (

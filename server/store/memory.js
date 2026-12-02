@@ -118,8 +118,17 @@ export function createMemoryStore(dataDir) {
     async corrAdd(c) { const st = load(); st.corrections.unshift({ date: new Date().toISOString(), ...c }); st.corrections = st.corrections.slice(0, 200); save(); },
     async corrList(groupe, limit) { return clone(load().corrections.filter((c) => !groupe || c.groupe === groupe).slice(0, limit)); },
 
-    async logAdd(msg, level) { const st = load(); st.journal.unshift({ date: new Date().toISOString(), msg, level }); st.journal = st.journal.slice(0, 300); save(); },
-    async logList(limit) { return clone(load().journal.slice(0, limit)); },
+    async logAdd(msg, level, agent = null) {
+      const st = load();
+      st.journalSeq = (st.journalSeq || st.journal.length) + 1;
+      st.journal.unshift({ id: st.journalSeq, date: new Date().toISOString(), msg, level, agent });
+      st.journal = st.journal.slice(0, 1000);
+      save();
+    },
+    // after : seulement les lignes plus récentes que cet identifiant (fil d'activité en direct).
+    async logList(limit, { after = 0, agents = false } = {}) {
+      return clone(load().journal.filter((j) => (j.id || 0) > after && (!agents || j.agent)).slice(0, limit));
+    },
 
     async sendGet(day, canal) { const v = load().envois[day]; return typeof v === 'number' ? (canal === 'email' ? v : 0) : v?.[canal] || 0; },
     async sendInc(day, canal) {

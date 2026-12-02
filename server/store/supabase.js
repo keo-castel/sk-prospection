@@ -112,9 +112,12 @@ export function createSupabaseStore({ url, key }) {
       return check(await q).map((r) => ({ date: r.created_at, groupe: r.groupe, avant: r.avant, apres: r.apres, raisons: r.raisons }));
     },
 
-    async logAdd(msg, level) { check(await sb.from('journal').insert({ msg, level })); },
-    async logList(limit) {
-      return check(await sb.from('journal').select('*').order('id', { ascending: false }).limit(limit)).map((r) => ({ date: r.created_at, msg: r.msg, level: r.level }));
+    async logAdd(msg, level, agent = null) { check(await sb.from('journal').insert({ msg, level, agent })); },
+    // after : seulement les lignes plus récentes que cet identifiant (fil d'activité en direct).
+    async logList(limit, { after = 0, agents = false } = {}) {
+      let q = sb.from('journal').select('*').gt('id', after).order('id', { ascending: false }).limit(limit);
+      if (agents) q = q.not('agent', 'is', null);
+      return check(await q).map((r) => ({ id: r.id, date: r.created_at, msg: r.msg, level: r.level, agent: r.agent }));
     },
 
     async sendGet(day, canal) { return check(await sb.from('envois').select('n').eq('jour', day).eq('canal', canal).maybeSingle())?.n || 0; },

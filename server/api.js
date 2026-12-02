@@ -210,6 +210,12 @@ route('POST', '/search-quota', () => refreshQuota());
 
 // ---------- Autopilote ----------
 route('GET', '/autopilot', async () => ({ ...(await autopilot.autopilotState()), journal: await db.journal(150) }));
+
+// Bureau : fil d'activité des agents (after = dernier identifiant reçu, pour ne recevoir que les nouveautés).
+route('GET', '/activity', async ({ query }) => {
+  const [events, ap, hunt] = await Promise.all([db.activities(+query.after || 0, query.after ? 50 : 60), autopilot.autopilotState(), pipeline.huntState()]);
+  return { events, autopilot: { running: ap.running, inWindow: ap.inWindow, sentToday: ap.sentToday, emailCap: ap.emailCap, nextAt: ap.nextAt, dryRun: ap.dryRun }, hunt: { running: hunt.running, pending: hunt.pending, examined: hunt.examined, target: hunt.target } };
+});
 route('POST', '/autopilot/start', async () => { await autopilot.start(); await kick(); return autopilot.autopilotState(); });
 route('POST', '/autopilot/stop', async () => { await autopilot.stop(); return autopilot.autopilotState(); });
 route('POST', '/autopilot/inbox', () => autopilot.syncInbox());

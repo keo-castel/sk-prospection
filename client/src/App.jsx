@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
 import Home from './pages/Home.jsx';
+import Office from './pages/Office.jsx';
 import Hunt from './pages/Hunt.jsx';
 import Review from './pages/Review.jsx';
 import LinkedIn from './pages/LinkedIn.jsx';
@@ -12,6 +13,7 @@ import Settings from './pages/Settings.jsx';
 
 const TABS = [
   ['home', 'Accueil'],
+  ['office', 'Bureau', (s) => (s?.hunt.running ? '●' : null)],
   ['hunt', 'Chasse', (s) => (s?.hunt.running ? '…' : null)],
   ['review', 'À valider', (s) => s?.stats.aValider],
   ['linkedin', 'LinkedIn', (s) => s?.stats.linkedinAInviter],
@@ -81,6 +83,7 @@ export default function App({ user, onLogout }) {
       {rules && (
         <main className="page">
           {tab === 'home' && <Home {...ctx} />}
+          {tab === 'office' && <Office {...ctx} />}
           {tab === 'hunt' && <Hunt {...ctx} />}
           {tab === 'review' && <Review {...ctx} />}
           {tab === 'linkedin' && <LinkedIn {...ctx} />}

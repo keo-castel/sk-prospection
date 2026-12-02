@@ -186,6 +186,12 @@ export async function log(msg, level = 'info') {
   try { await store().logAdd(msg, level); } catch (err) { console.error('journal :', err.message); }
 }
 export const journal = (limit = 150) => store().logList(limit);
+
+// Fil d'activité du « Bureau » : chaque agent raconte ce qu'il fait. Ne bloque jamais le travail en cas d'erreur.
+export async function activity(agent, msg, level = 'info') {
+  try { await store().logAdd(msg, level, agent); } catch (err) { console.error('activité :', err.message); }
+}
+export const activities = (after = 0, limit = 80) => store().logList(limit, { after, agents: true });
 export const sentToday = (canal = 'email') => store().sendGet(today(), canal);
 export const countSend = (canal = 'email') => store().sendInc(today(), canal);
 export const sendingDays = () => store().sendDays(today());

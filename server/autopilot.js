@@ -90,6 +90,7 @@ export async function sendFirst(p, { force = false } = {}) {
     await db.countSend('sms');
     await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `SMS envoyé à ${to}`);
     await db.log(`SMS envoyé à ${p.nom} (${to})`);
+    await db.activity('facteur', `SMS envoyé à ${p.nom} 📱`);
     return r;
   }
   if (await db.isOpposed(p.email)) {
@@ -104,12 +105,14 @@ export async function sendFirst(p, { force = false } = {}) {
     await sendEmail({ to: fromAddress(), subject: `[TEST → ${p.email}] ${p.objet}`, text: p.message, senderName: senderName(s) });
     await db.updateProspect(p.id, { test_at: new Date().toISOString() }, 'E-mail de test envoyé dans ta boîte');
     await db.log(`[TEST] E-mail pour ${p.nom} envoyé dans ta boîte (${p.email} n'a rien reçu)`);
+    await db.activity('facteur', `Mode test : e-mail pour ${p.nom} déposé dans ta boîte`);
     return { test: true };
   }
   const r = await sendEmail({ to: p.email, subject: p.objet, text: p.message, senderName: senderName(s) });
   await db.countSend('email');
   await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `E-mail envoyé à ${p.email}`);
   await db.log(`E-mail envoyé à ${p.nom} (${p.email})`);
+  await db.activity('facteur', `E-mail envoyé à ${p.nom} ✉️`);
   return r;
 }
 
@@ -130,6 +133,7 @@ export async function sendRelance(p) {
   await db.countSend('email');
   await db.updateProspect(p.id, { statut: 'relance', relances: [...(p.relances || []), { date: new Date().toISOString(), message_id: r.messageId, texte: text }] }, `Relance ${n} envoyée`);
   await db.log(`Relance ${n} envoyée à ${p.nom}`);
+  await db.activity('facteur', `Relance ${n} envoyée à ${p.nom}`);
   return r;
 }
 
@@ -162,7 +166,9 @@ export async function syncInbox() {
   if (!imapConfigured()) return { replies: 0, bounces: 0 };
   const watched = (await db.listProspects({ statut: ['envoye', 'relance'], envoye: true, light: true, order: 'date_envoi', limit: 300 }))
     .filter((p) => p.email && p.canal !== 'sms');
+  if (watched.length) await db.activity('standardiste', `Je relève le courrier (${watched.length} conversations en cours)…`);
   const { replies, bounces } = await checkInbox(watched);
+  if (watched.length && !replies.length && !bounces.length) await db.activity('standardiste', 'Rien de nouveau dans la boîte');
   for (const r of replies) {
     const p = watched.find((x) => x.id === r.id);
     if (r.stop) {
@@ -172,9 +178,11 @@ export async function syncInbox() {
       await db.updateProspect(r.id, { statut: 'repondu', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait }, 'A répondu');
     }
     await db.log(`Réponse de ${p.nom}${r.stop ? ' (stop)' : ''}`);
+    await db.activity('standardiste', r.stop ? `${p.nom} demande à ne plus être contacté, c'est noté` : `🔥 ${p.nom} a répondu !`);
   }
   for (const id of bounces) {
     await db.updateProspect(id, { statut: 'erreur', erreur: 'E-mail non distribué (adresse invalide)', bounce: true }, 'E-mail revenu en erreur');
+    await db.activity('standardiste', 'Un e-mail est revenu (adresse invalide), je retire la fiche', 'error');
   }
   await db.setState('autopilot', { lastInbox: new Date().toISOString() });
   // Trop d'adresses invalides abîme la réputation de la boîte : pause.

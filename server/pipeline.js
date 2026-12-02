@@ -7,13 +7,20 @@ import { auditSite, matchScore, rankEmails, normalizeUrl, domainOf } from './sit
 import { searchConfigured, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
 import { secteurById, secteurFromNaf } from './sectors.js';
-import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage } from './rules.js';
+import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, BESOINS } from './rules.js';
 import { smsConfigured } from './sms.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // ---------- Site officiel ----------
 async function findWebsite(company, log) {
+  await db.activity('enqueteur', `Je cherche le site de ${company.nom}${company.ville ? ` (${company.ville})` : ''}…`);
+  const found = await findWebsiteInner(company, log);
+  await db.activity('enqueteur', found.site ? `Trouvé : ${domainOf(found.site)} pour ${company.nom}` : `Aucun site pour ${company.nom}, je le note`);
+  return found;
+}
+
+async function findWebsiteInner(company, log) {
   const tried = new Set();
   const tryUrl = async (url, minScore, source) => {
     const origin = normalizeUrl(url);
@@ -110,16 +117,32 @@ export async function enrich(company, { siteUrl = null, log } = {}) {
     telephone: a?.phones?.[0] || null,
   };
   Object.assign(p, derive(p, s));
+  if (a) {
+    const constats = (p.besoins || []).filter((b) => BESOINS[b]?.mention).slice(0, 2).map((b) => BESOINS[b].label.toLowerCase());
+    await db.activity('auditeur', `J'analyse ${a.domain} : ${constats.length ? constats.join(', ') : 'site propre, rien de flagrant'}${emails.length ? ` · e-mail trouvé` : ''}`);
+  } else if (siteInfo.audit?.error) {
+    await db.activity('auditeur', `Le site de ${company.nom} ne répond pas (${siteInfo.audit.error.slice(0, 60)})`);
+  }
   p.linkedin_url = await linkedinFor(p, log);
   p.linkedin_statut = p.linkedin_url ? 'a_inviter' : null;
+  if (p.linkedin_url && p.dirigeant) await db.activity('linkedin', `Profil LinkedIn de ${p.dirigeant.prenom} ${p.dirigeant.nom} (${p.nom}) trouvé, invitation préparée`);
   Object.assign(p, linkedinTexts(p, s.sender));
   // Pas de contact du tout : le message ne partira pas, inutile de payer l'IA (modèle fixe, réécrit si un contact est ajouté).
-  const m = await writeMessage(p, { useAI: !!(p.email || p.phones.length) });
+  const useAI = !!(p.email || p.phones.length);
+  if (useAI) await db.activity('redacteur', `J'écris à ${p.nom}${p.besoin_principal ? ` : ${BESOINS[p.besoin_principal]?.label.toLowerCase()}` : ''}…`);
+  const m = await writeMessage(p, { useAI });
   Object.assign(p, { objet: m.objet, message: m.corps, message_ia: m.corps, sms: m.sms, accroche_detail: m.accroche_detail, ia: m.ia, ia_erreur: m.ia_erreur || null });
   if (m.besoin_principal) p.besoin_principal = m.besoin_principal;
   if (p.canal === 'appel') p.script_appel = callScript(p, s.sender);
   p.validation = await validate(p);
-  return { ...p, ...autoStatut(p, p.validation, s) };
+  const decision = autoStatut(p, p.validation, s);
+  await db.activity('validateur', {
+    approuve: `Message pour ${p.nom} validé ✓ il part dans la file d'envoi`,
+    a_valider: `Message pour ${p.nom} à relire : ${(p.validation.errors[0] || p.validation.warnings[0] || '').slice(0, 90)}`,
+    a_appeler: `${p.nom} n'a pas d'e-mail : je le mets dans la liste d'appels`,
+    ecarte: `${p.nom} écarté : ${(decision.raison_ecart || '').toLowerCase()}`,
+  }[decision.statut] || `${p.nom} : ${decision.statut}`);
+  return { ...p, ...decision };
 }
 
 // Après modification (site, e-mail, message) : recalcule et revalide, réécrit le message si demandé.
@@ -220,6 +243,7 @@ export async function startHunt(params = {}) {
   for (const { sec, zone } of pairs) {
     let got = 0;
     for (let page = 1; got < perPair && page <= 10; page++) {
+      if (page === 1) await db.activity('chasseur', `Je fouille l'annuaire : ${sec.label.toLowerCase()} · ${zone.label}…`);
       const r = await searchCompanies({ naf: sec.naf, zoneParams: zone.params, tranches, page });
       if (page === 1) log.push(logLine(`${sec.label} · ${zone.label} : ${r.total} entreprises actives dans l'annuaire`));
       const fresh = r.results.filter((c) => c.siren && !seen.has(c.siren));
@@ -235,6 +259,7 @@ export async function startHunt(params = {}) {
   }
   const work = queue.slice(0, max);
   log.push(logLine(`${work.length} nouvelles entreprises à analyser`));
+  await db.activity('chasseur', work.length ? `${work.length} nouvelles entreprises trouvées, je les passe à l'équipe` : 'Aucune nouvelle entreprise dans cette zone');
   await db.setState('hunt', { startedAt: new Date().toISOString(), finishedAt: null, target: work.length, added: 0, examined: 0, error: null, log });
   await db.addJobs(work.map((company) => ({ type: 'enrich', payload: { company } })));
   await db.log(`Chasse lancée : ${secteurs.map((x) => x.label).join(', ')} · ${zones.join(', ')} · ${work.length} entreprises`);
