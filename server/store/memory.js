@@ -12,7 +12,7 @@ export function createMemoryStore(dataDir) {
     if (s) return s;
     if (file && fs.existsSync(file)) s = JSON.parse(fs.readFileSync(file, 'utf8'));
     else s = {};
-    s.prospects ||= []; s.kv ||= {}; s.opposition ||= []; s.corrections ||= []; s.journal ||= []; s.envois ||= {}; s.jobs ||= []; s.locks ||= {};
+    s.prospects ||= []; s.clients ||= []; s.documents ||= []; s.compteurs ||= {}; s.kv ||= {}; s.opposition ||= []; s.corrections ||= []; s.journal ||= []; s.envois ||= {}; s.jobs ||= []; s.locks ||= {};
     // Ancien format (avant Supabase) : réglages à la racine.
     if (s.settings && !s.kv.settings) { s.kv.settings = s.settings; delete s.settings; }
     return s;
@@ -180,5 +180,21 @@ export function createMemoryStore(dataDir) {
       return true;
     },
     async unlock(name) { delete load().locks[name]; },
+
+    // ---------- Gestion : clients, documents (devis, contrats, factures), numérotation ----------
+    async cliList() { return clone([...load().clients].sort((a, b) => (a.nom || '').localeCompare(b.nom || ''))); },
+    async cliGet(id) { return clone(load().clients.find((c) => c.id === id) || null); },
+    async cliInsert(c) { const row = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...c }; load().clients.push(row); save(); return clone(row); },
+    async cliUpdate(id, patch) { const c = load().clients.find((x) => x.id === id); if (!c) return null; Object.assign(c, clone(patch)); save(); return clone(c); },
+    async docList(f = {}) {
+      return clone(load().documents.filter((d) => (!f.type || d.type === f.type) && (!f.client_id || d.client_id === f.client_id)
+        && (!f.devis_id || d.devis_id === f.devis_id) && (!f.statut || (Array.isArray(f.statut) ? f.statut : [f.statut]).includes(d.statut)))
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
+    },
+    async docGet(id) { return clone(load().documents.find((d) => d.id === id) || null); },
+    async docByToken(token) { return clone(load().documents.find((d) => d.token && d.token === token) || null); },
+    async docInsert(d) { const row = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...d }; load().documents.unshift(row); save(); return clone(row); },
+    async docUpdate(id, patch) { const d = load().documents.find((x) => x.id === id); if (!d) return null; Object.assign(d, clone(patch)); save(); return clone(d); },
+    async nextNumero(cle) { const st = load(); st.compteurs[cle] = (st.compteurs[cle] || 0) + 1; save(); return st.compteurs[cle]; },
   };
 }

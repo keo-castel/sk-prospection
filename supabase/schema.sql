@@ -153,10 +153,54 @@ language sql stable as $$
   ) from public.prospects;
 $$;
 
+-- ---------- Gestion : clients, devis, contrats, factures ----------
+create table if not exists public.clients (
+  id uuid primary key default gen_random_uuid(),
+  prospect_id uuid,
+  nom text not null,
+  data jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Un document = un devis, un contrat ou une facture. token : lien privé envoyé au client (signature, consultation).
+create table if not exists public.documents (
+  id uuid primary key default gen_random_uuid(),
+  type text not null check (type in ('devis', 'contrat', 'facture')),
+  numero text unique,
+  statut text not null,
+  client_id uuid references public.clients(id) on delete restrict,
+  devis_id uuid,
+  token text unique,
+  montant numeric(12, 2),
+  date_doc date,
+  echeance date,
+  data jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists documents_type_idx on public.documents (type, created_at desc);
+
+-- Numérotation continue, sans trou (obligatoire pour les factures) : un compteur par type et par année.
+create table if not exists public.compteurs (
+  cle text primary key,
+  valeur int not null default 0
+);
+create or replace function public.next_numero(p_cle text) returns int
+language sql as $$
+  insert into public.compteurs (cle, valeur) values (p_cle, 1)
+  on conflict (cle) do update set valeur = public.compteurs.valeur + 1
+  returning valeur;
+$$;
+
+alter table public.clients enable row level security;
+alter table public.documents enable row level security;
+alter table public.compteurs enable row level security;
+
 -- Droits : rien pour les visiteurs (anon, authenticated), tout pour la clé serveur (service_role).
 revoke all on all tables in schema public from anon, authenticated;
-revoke execute on function public.claim_job(), public.try_lock(text, int), public.inc_envoi(date, text), public.prospect_stats() from public, anon, authenticated;
+revoke execute on function public.claim_job(), public.try_lock(text, int), public.inc_envoi(date, text), public.prospect_stats(), public.next_numero(text) from public, anon, authenticated;
 grant usage on schema public to service_role;
 grant all on all tables in schema public to service_role;
 grant all on all sequences in schema public to service_role;
-grant execute on function public.claim_job(), public.try_lock(text, int), public.inc_envoi(date, text), public.prospect_stats() to service_role;
+grant execute on function public.claim_job(), public.try_lock(text, int), public.inc_envoi(date, text), public.prospect_stats(), public.next_numero(text) to service_role;

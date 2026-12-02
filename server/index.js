@@ -15,7 +15,7 @@ const app = express();
 app.use(express.json({ limit: '5mb' }));
 
 app.use('/api', async (req, res) => {
-  const out = await handle({ method: req.method, path: req.path, query: req.query, body: req.body });
+  const out = await handle({ method: req.method, path: req.path, query: req.query, body: req.body, meta: { ip: req.ip, userAgent: req.get('user-agent') || '' } });
   res.status(out.status);
   if (out.text != null) { res.set(out.headers).send(out.text); return; }
   res.json(out.json);

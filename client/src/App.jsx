@@ -9,6 +9,7 @@ import Calls from './pages/Calls.jsx';
 import Tracker from './pages/Tracker.jsx';
 import Autopilot from './pages/Autopilot.jsx';
 import Closing from './pages/Closing.jsx';
+import Gestion from './pages/Gestion.jsx';
 import Settings from './pages/Settings.jsx';
 
 const TABS = [
@@ -21,6 +22,7 @@ const TABS = [
   ['tracker', 'Suivi', (s) => s?.stats.repondus || null],
   ['autopilot', 'Autopilote', (s) => (s?.autopilot.running ? 'ON' : null)],
   ['closing', 'Closing'],
+  ['gestion', 'Gestion'],
   ['settings', 'Réglages'],
 ];
 
@@ -91,6 +93,7 @@ export default function App({ user, onLogout }) {
           {tab === 'tracker' && <Tracker {...ctx} />}
           {tab === 'autopilot' && <Autopilot {...ctx} />}
           {tab === 'closing' && <Closing {...ctx} />}
+          {tab === 'gestion' && <Gestion {...ctx} />}
           {tab === 'settings' && <Settings {...ctx} />}
         </main>
       )}

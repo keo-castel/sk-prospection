@@ -5,6 +5,7 @@ import * as autopilot from './autopilot.js';
 import * as pipeline from './pipeline.js';
 import { aiInfo, generateJSON } from './ai/providers.js';
 import { suggestReply } from './ai/tasks.js';
+import * as gestion from './gestion.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
@@ -25,14 +26,14 @@ function route(method, path, handler) {
   routes.push({ method, re, keys, handler });
 }
 
-export async function handle({ method, path, query = {}, body = {} }) {
+export async function handle({ method, path, query = {}, body = {}, meta = {} }) {
   for (const r of routes) {
     if (r.method !== method) continue;
     const m = path.match(r.re);
     if (!m) continue;
     const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
     try {
-      const out = await r.handler({ params, query, body: body || {} });
+      const out = await r.handler({ params, query, body: body || {}, meta });
       if (out?.csv != null) return { status: 200, text: out.csv, headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${out.filename}"` } };
       return { status: 200, json: out ?? { ok: true } };
     } catch (err) {
@@ -262,3 +263,45 @@ route('POST', '/opposition', async ({ body }) => {
   return db.opposition();
 });
 route('DELETE', '/opposition/:value', async ({ params }) => { await db.removeOpposition(params.value); return db.opposition(); });
+
+// ---------- Gestion : clients, devis, contrats, factures ----------
+const withClient = async (d) => ({ ...d, statut_affiche: gestion.statutAffiche(d), client: await gestion.getClient(d.client_id).catch(() => null) });
+
+route('GET', '/gestion/settings', async () => ({ ...(await gestion.gestionSettings()), manques: gestion.manquesFacture(await gestion.gestionSettings()) }));
+route('PATCH', '/gestion/settings', async ({ body }) => { const g = await gestion.updateGestion(body); return { ...g, manques: gestion.manquesFacture(g) }; });
+route('GET', '/gestion/dashboard', () => gestion.tableauDeBord());
+
+route('GET', '/gestion/clients', () => gestion.listClients());
+route('POST', '/gestion/clients', ({ body }) => gestion.saveClient(body));
+route('PATCH', '/gestion/clients/:id', ({ params, body }) => gestion.saveClient(body, params.id));
+route('POST', '/gestion/clients/from-prospect/:id', ({ params }) => gestion.clientFromProspect(params.id));
+
+route('GET', '/gestion/documents', async ({ query }) => {
+  const docs = await gestion.listDocuments({ type: query.type || undefined, client_id: query.client_id || undefined });
+  const clients = Object.fromEntries((await gestion.listClients()).map((c) => [c.id, c]));
+  return docs.filter((d) => d.statut !== 'annulee').map(({ signe_client, signe_prestataire, articles, ...d }) => ({ ...d, signe: !!signe_client, statut_affiche: gestion.statutAffiche(d), client: clients[d.client_id] || null }));
+});
+route('GET', '/gestion/documents/:id', async ({ params }) => {
+  const d = await withClient(await gestion.getDocument(params.id));
+  const g = await gestion.gestionSettings();
+  const extra = d.type === 'devis' ? { articles: gestion.articlesContrat(d, g) } : {};
+  const liees = d.type === 'devis' ? await gestion.listDocuments({ devis_id: d.id }) : [];
+  return { ...d, ...extra, ...gestion.emetteurPublic(d.emetteur ? { ...g, ...d.emetteur } : g), liees: liees.filter((x) => x.statut !== 'annulee').map(({ id, type, numero, statut, montant, kind, periode, echeance }) => ({ id, type, numero, statut, montant, kind, periode, echeance, statut_affiche: gestion.statutAffiche({ type, statut, echeance }) })) };
+});
+route('DELETE', '/gestion/documents/:id', ({ params }) => gestion.deleteBrouillon(params.id));
+
+route('POST', '/gestion/devis', ({ body }) => gestion.saveDevis(body));
+route('PATCH', '/gestion/devis/:id', ({ params, body }) => gestion.saveDevis(body, params.id));
+route('POST', '/gestion/devis/:id/send', ({ params, body }) => gestion.sendDevis(params.id, { baseUrl: body.baseUrl, email: body.email !== false }));
+route('POST', '/gestion/devis/:id/duplicate', ({ params }) => gestion.duplicateDevis(params.id));
+route('POST', '/gestion/devis/:id/refuse', async ({ params }) => db.store().docUpdate((await gestion.getDocument(params.id)).id, { statut: 'refuse' }));
+route('POST', '/gestion/devis/:id/solde', ({ params }) => gestion.factureSolde(params.id));
+route('POST', '/gestion/devis/:id/abonnement', ({ params, body }) => gestion.setAbonnement(params.id, body));
+
+route('POST', '/gestion/factures', ({ body }) => gestion.createFacture({ client_id: body.client_id, lignes: body.lignes, kind: 'libre' }));
+route('POST', '/gestion/factures/:id/emit', ({ params, body }) => gestion.emitFacture(params.id, { baseUrl: body.baseUrl, email: body.email !== false }));
+route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPaid(params.id, body.date));
+
+// ---------- Pages publiques du client (lien privé, sans connexion) ----------
+route('GET', '/public/doc/:token', ({ params }) => gestion.publicDocument(params.token));
+route('POST', '/public/doc/:token/sign', ({ params, body, meta }) => gestion.signDevis(params.token, { ...body, ip: meta.ip, userAgent: meta.userAgent }));

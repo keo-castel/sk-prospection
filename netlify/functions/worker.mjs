@@ -3,10 +3,10 @@
 import { tick } from '../../server/autopilot.js';
 import { workerSecret } from '../lib/auth.mjs';
 
-export default async (req) => {
+export default async (req, context) => {
   if (req.headers.get('x-worker-secret') !== workerSecret()) return new Response('Interdit', { status: 403 });
   try {
-    await tick({ deadline: Date.now() + 14 * 60_000, jobs: true });
+    await tick({ deadline: Date.now() + 14 * 60_000, jobs: true, baseUrl: context?.site?.url || process.env.URL });
   } catch (err) {
     console.error('worker :', err);
   }

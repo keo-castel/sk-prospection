@@ -1,0 +1,66 @@
+// Inès, la superviseure : fait le tour toutes les heures (heures de bureau) et ne parle que s'il y a
+// quelque chose à signaler ; bilan de la journée à l'heure de fin. Rien n'est bloqué ici : elle alerte.
+import * as db from './db.js';
+import { smtpConfigured } from './mailer.js';
+import { searchQuota } from './websearch.js';
+import { relanceDue } from './rules.js';
+import * as gestion from './gestion.js';
+
+const today = () => new Date().toISOString().slice(0, 10);
+const plural = (n, un, plusieurs) => `${n} ${n > 1 ? plusieurs : un}`;
+
+export async function checks(now = new Date()) {
+  const out = [];
+  const [stats, ap] = await Promise.all([db.stats(), db.getState('autopilot')]);
+  // Réponses de prospects sans suite depuis plus de 24 h
+  const repondus = (await db.listProspects({ statut: 'repondu', light: true, limit: 200 }))
+    .filter((p) => p.date_reponse && now - new Date(p.date_reponse) > 24 * 3600_000);
+  if (repondus.length) out.push({ level: 'error', msg: `${plural(repondus.length, 'prospect a répondu', 'prospects ont répondu')} il y a plus de 24 h sans suite : ${repondus.slice(0, 3).map((p) => p.nom).join(', ')}. Ils refroidissent !` });
+  if (stats.aValider >= 10) out.push({ level: 'warn', msg: `${stats.aValider} messages attendent ta relecture dans « À valider ».` });
+  if (stats.approuves > 0 && !ap.running && smtpConfigured()) out.push({ level: 'warn', msg: `${plural(stats.approuves, 'message approuvé attend', 'messages approuvés attendent')} : l'autopilote est arrêté.` });
+  if (ap.pausedReason) out.push({ level: 'error', msg: `Autopilote en pause : ${ap.pausedReason}` });
+  // L'IA a-t-elle échoué sur les dernières fiches ?
+  const recents = await db.listProspects({ light: true, limit: 15 });
+  const iaKo = recents.filter((p) => p.ia_erreur);
+  if (iaKo.length >= 3) out.push({ level: 'error', msg: `L'IA n'a pas répondu pour ${iaKo.length} des dernières fiches (${iaKo[0].ia_erreur.slice(0, 80)}) : messages écrits avec les modèles.` });
+  const q = searchQuota();
+  if (q.limit && q.used / q.limit >= 0.9) out.push({ level: 'warn', msg: `Recherche web : ${q.used}/${q.limit} crédits Tavily utilisés ce mois-ci.` });
+  // Gestion : factures en retard, devis sans réponse
+  const docs = await gestion.listDocuments({});
+  const retard = docs.filter((d) => gestion.statutAffiche(d) === 'en_retard');
+  if (retard.length) out.push({ level: 'error', msg: `${plural(retard.length, 'facture en retard', 'factures en retard')} (${gestion.euro(retard.reduce((t, f) => t + f.montant, 0))}) : ${retard.slice(0, 3).map((f) => f.numero).join(', ')}.` });
+  const devisFroids = docs.filter((d) => d.type === 'devis' && d.statut === 'envoye' && d.envoye_at && now - new Date(d.envoye_at) > 5 * 86400_000);
+  if (devisFroids.length) out.push({ level: 'warn', msg: `${plural(devisFroids.length, 'devis envoyé', 'devis envoyés')} il y a plus de 5 jours sans signature (${devisFroids.slice(0, 3).map((d) => d.numero).join(', ')}) : un petit appel ?` });
+  return out;
+}
+
+// Bilan de la journée (une fois par jour, à l'heure de fin des envois).
+export async function bilan() {
+  const t = today();
+  const all = await db.listProspects({ light: true, limit: 1000 });
+  const ajoutes = all.filter((p) => (p.date_ajout || '').startsWith(t)).length;
+  const reponses = all.filter((p) => (p.date_reponse || '').startsWith(t)).length;
+  const envoyes = await db.sentToday('email');
+  const signes = (await gestion.listDocuments({ type: 'devis', statut: 'signe' })).filter((d) => (d.signe_client?.signe_le || '').startsWith(t)).length;
+  const relances = all.filter((p) => relanceDue(p) > 0).length;
+  return `Bilan du jour : ${plural(ajoutes, 'entreprise analysée', 'entreprises analysées')}, ${plural(envoyes, 'e-mail envoyé', 'e-mails envoyés')}, ${plural(reponses, 'réponse', 'réponses')}${signes ? `, ${plural(signes, 'devis signé', 'devis signés')} 🎉` : ''}. Demain : ${plural(relances, 'relance prévue', 'relances prévues')}.`;
+}
+
+// Une ronde : alertes (sans répéter la même dans les 6 heures) et bilan du soir.
+export async function ronde({ local, settings }) {
+  const st = await db.getState('supervision');
+  const now = Date.now();
+  const deja = st.dejaDit || {};
+  const nouvelles = (await checks()).filter((c) => !deja[c.msg] || now - deja[c.msg] > 6 * 3600_000);
+  for (const c of nouvelles) {
+    await db.activity('superviseur', c.msg, c.level === 'error' ? 'error' : 'info');
+    deja[c.msg] = now;
+  }
+  if (!nouvelles.length && Math.random() < 0.35) await db.activity('superviseur', 'Ronde terminée : tout tourne, rien à signaler 👌');
+  const patch = { derniereRonde: now, dejaDit: Object.fromEntries(Object.entries(deja).filter(([, t]) => now - t < 24 * 3600_000)) };
+  if (local.hour >= settings.activeTo - 0.5 && st.bilanDate !== local.ymd) {
+    await db.activity('superviseur', await bilan());
+    patch.bilanDate = local.ymd;
+  }
+  await db.setState('supervision', patch);
+}

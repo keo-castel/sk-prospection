@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import Login from './Login.jsx';
+import PublicDoc from './gestion/PublicDoc.jsx';
 import { supabase, authEnabled, friendly } from './supabase.js';
 import { Field } from './ui.jsx';
 import './styles.css';
@@ -46,4 +47,6 @@ function Gate() {
   return <App user={session.user} onLogout={() => supabase.auth.signOut()} />;
 }
 
-createRoot(document.getElementById('root')).render(<Gate />);
+// Lien envoyé au client (signature d'un devis, consultation d'une facture) : page publique, sans connexion.
+const isPublic = /^\/(signer|doc)\/[A-Za-z0-9_-]+\/?$/.test(location.pathname);
+createRoot(document.getElementById('root')).render(isPublic ? <PublicDoc /> : <Gate />);

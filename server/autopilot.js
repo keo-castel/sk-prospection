@@ -7,6 +7,8 @@ import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress } fr
 import { sendSms, smsConfigured } from './sms.js';
 import { relanceDue, relanceText, doitStopper, mobileOf } from './rules.js';
 import { validate, startHunt, processJobs } from './pipeline.js';
+import { facturationMensuelle } from './gestion.js';
+import { ronde } from './supervision.js';
 
 const INBOX_EVERY_MS = 15 * 60_000;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -218,6 +220,24 @@ async function sendStep(s, now) {
   }
 }
 
+// Routines légères (dans la tâche planifiée elle-même, sans réveiller le worker) :
+// factures d'abonnement du mois (une fois par jour) et ronde de la superviseure (toutes les heures en journée).
+export async function routines({ baseUrl = process.env.URL || '', now = new Date() } = {}) {
+  const s = await db.settings();
+  const local = localParts(now, s.timezone);
+  const ap = await db.getState('autopilot');
+  if (ap.lastBilling !== local.ymd && local.hour >= 7 && (await db.lock('billing', 300))) {
+    await db.setState('autopilot', { lastBilling: local.ymd });
+    const f = await facturationMensuelle({ baseUrl, now }).catch((err) => { db.log(`Facturation des abonnements : ${err.message}`, 'error'); return []; });
+    if (f.length) await db.activity('facteur', `${f.length} facture${f.length > 1 ? 's' : ''} d'abonnement du mois préparée${f.length > 1 ? 's' : ''} 🧾`);
+  }
+  const sup = await db.getState('supervision');
+  const ouvert = (!s.joursOuvres || ![0, 6].includes(local.weekday)) && local.hour >= s.activeFrom - 1 && local.hour < s.activeTo + 1;
+  if (ouvert && (!sup.derniereRonde || Date.now() - sup.derniereRonde > 55 * 60_000) && (await db.lock('ronde', 120))) {
+    await ronde({ local, settings: s }).catch((err) => console.error('ronde :', err.message));
+  }
+}
+
 // Y a-t-il du travail ? Vérification légère faite par la tâche planifiée avant de lancer le worker
 // (le worker en arrière-plan consomme du temps de calcul Netlify, même pour ne rien faire).
 export async function needsWorker(now = new Date()) {
@@ -237,7 +257,8 @@ export async function needsWorker(now = new Date()) {
 }
 
 // jobs : vider aussi la file de la chasse (fonction en arrière-plan) jusqu'à deadline.
-export async function tick({ deadline = Date.now() + 25_000, jobs = false } = {}) {
+export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseUrl } = {}) {
+  await routines({ baseUrl }).catch((err) => console.error('routines :', err.message));
   const s = await db.settings();
   const now = new Date();
   const local = localParts(now, s.timezone);

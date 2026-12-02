@@ -144,5 +144,53 @@ export function createSupabaseStore({ url, key }) {
 
     async lock(name, ttlSec) { return !!check(await sb.rpc('try_lock', { p_name: name, p_ttl: ttlSec })); },
     async unlock(name) { check(await sb.from('locks').delete().eq('name', name)); },
+
+    // ---------- Gestion : clients, documents (devis, contrats, factures), numérotation ----------
+    async cliList() { return check(await sb.from('clients').select('*').order('nom')).map(cliFrom); },
+    async cliGet(id) { return UUID.test(id || '') ? cliFrom(check(await sb.from('clients').select('*').eq('id', id).maybeSingle())) : null; },
+    async cliInsert(c) { return cliFrom(check(await sb.from('clients').insert(cliTo(c)).select('*').single())); },
+    async cliUpdate(id, patch) {
+      const cur = await this.cliGet(id);
+      if (!cur) return null;
+      const row = cliTo({ ...cur, ...patch });
+      delete row.id;
+      return cliFrom(check(await sb.from('clients').update({ ...row, updated_at: new Date().toISOString() }).eq('id', id).select('*').single()));
+    },
+    async docList(f = {}) {
+      let q = sb.from('documents').select('*').order('created_at', { ascending: false }).limit(1000);
+      if (f.type) q = q.eq('type', f.type);
+      if (f.client_id) q = q.eq('client_id', f.client_id);
+      if (f.devis_id) q = q.eq('devis_id', f.devis_id);
+      if (f.statut) q = Array.isArray(f.statut) ? q.in('statut', f.statut) : q.eq('statut', f.statut);
+      return check(await q).map(docFrom);
+    },
+    async docGet(id) { return UUID.test(id || '') ? docFrom(check(await sb.from('documents').select('*').eq('id', id).maybeSingle())) : null; },
+    async docByToken(token) { return /^[A-Za-z0-9_-]{20,}$/.test(token || '') ? docFrom(check(await sb.from('documents').select('*').eq('token', token).maybeSingle())) : null; },
+    async docInsert(d) { return docFrom(check(await sb.from('documents').insert(docTo(d)).select('*').single())); },
+    async docUpdate(id, patch) {
+      const cur = await this.docGet(id);
+      if (!cur) return null;
+      const row = docTo({ ...cur, ...patch });
+      delete row.id;
+      return docFrom(check(await sb.from('documents').update({ ...row, updated_at: new Date().toISOString() }).eq('id', id).select('*').single()));
+    },
+    async nextNumero(cle) { return check(await sb.rpc('next_numero', { p_cle: cle })); },
   };
 }
+
+// Clients et documents : quelques colonnes réelles, le reste en JSON.
+const CLI_COLS = ['id', 'prospect_id', 'nom'];
+const DOC_COLS = ['id', 'type', 'numero', 'statut', 'client_id', 'devis_id', 'token', 'montant', 'date_doc', 'echeance'];
+function split(obj, cols) {
+  const row = { data: {} };
+  for (const [k, v] of Object.entries(obj)) {
+    if (cols.includes(k)) row[k] = v ?? null;
+    else if (k !== 'created_at' && k !== 'updated_at') row.data[k] = v;
+  }
+  return row;
+}
+const join = (r) => (r ? { ...(r.data || {}), ...Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'data')) } : null);
+const cliTo = (c) => split(c, CLI_COLS);
+const cliFrom = join;
+const docTo = (d) => split(d, DOC_COLS);
+const docFrom = (r) => { const d = join(r); if (d && d.montant != null) d.montant = Number(d.montant); return d; };

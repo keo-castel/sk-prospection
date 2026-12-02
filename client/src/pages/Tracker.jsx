@@ -5,7 +5,7 @@ import { CompanyCard, AuditCard, MessageEditor, History } from '../Prospect.jsx'
 
 const FILTRES = [['', 'Tout'], ['chauds', 'Conversations'], ['en_cours', 'Envoyés'], ['relance_due', 'Relance due'], ['approuve', 'En file'], ['erreur', 'Erreurs'], ['stop', 'Stop'], ['ecarte', 'Écartés']];
 
-export default function Tracker({ rules, notify, refresh }) {
+export default function Tracker({ rules, notify, refresh, go }) {
   const [filtre, setFiltre] = useState('chauds');
   const [q, setQ] = useState('');
   const [list, setList] = useState(null);
@@ -76,6 +76,16 @@ export default function Tracker({ rules, notify, refresh }) {
                   ))}
                 </div>
                 {sel.statut === 'stop' && <p className="small">Adresse ajoutée à la liste d'opposition : plus aucun envoi.</p>}
+                {['repondu', 'rdv', 'devis', 'signe'].includes(sel.statut) && (
+                  <button className="btn primary" style={{ marginTop: 10 }} onClick={async () => {
+                    try {
+                      const c = await api.post(`/gestion/clients/from-prospect/${sel.id}`);
+                      sessionStorage.setItem('gestion-devis-client', c.id);
+                      notify(`Client ${c.nom} prêt : à toi le devis`);
+                      go('gestion');
+                    } catch (e) { notify(e.message, true); }
+                  }}>Créer le client et un devis</button>
+                )}
                 <Field label="Notes"><textarea rows={3} defaultValue={sel.notes || ''} onBlur={(e) => e.target.value !== (sel.notes || '') && patch({ notes: e.target.value }, 'Notes enregistrées')} /></Field>
               </div>
               <div className="card">
