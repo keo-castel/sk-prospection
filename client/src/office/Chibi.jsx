@@ -9,6 +9,8 @@ const HAIR_FRONT = {
   puffs: 'M12,24 Q14,8 32,8 Q50,8 52,24 Q44,14 32,15 Q20,14 12,24Z',
   long: 'M12,30 Q10,6 32,7 Q54,6 52,30 Q50,16 40,14 Q30,22 16,20 Q13,24 12,30Z',
   bun: 'M12,25 Q13,8 32,8 Q51,8 52,25 Q46,13 32,13 Q18,13 12,25Z',
+  locs: 'M12,27 Q11,7 32,7 Q53,7 52,27 Q49,17 43,16 Q38,12 32,15 Q26,12 21,16 Q15,17 12,27Z',
+  curly: 'M13,26 Q12,9 32,9 Q52,9 51,26 Q47,16 40,17 Q36,13 32,16 Q28,13 24,17 Q17,16 13,26Z',
   // Front dégagé : cheveux seulement sur les côtés, une petite mèche au sommet.
   receding: 'M12,31 Q9,14 18,9 Q14.5,19 15.5,31Z M52,31 Q55,14 46,9 Q49.5,19 48.5,31Z M29,6.2 Q32,3.6 35,6.2 Q32,5.4 29,6.2Z',
 };
@@ -32,6 +34,8 @@ export default function Chibi({ look, walking = false, typing = false }) {
       <g className="arm arm-r"><rect x="45" y="47" width="8" height="15" rx="4" fill={shirt} /><circle cx="49" cy="63" r="3.6" fill={skin} /></g>
       {hair === 'puffs' && !hijab && <><circle cx="13" cy="12" r="8.5" fill={hairColor} /><circle cx="51" cy="12" r="8.5" fill={hairColor} /></>}
       {hair === 'bun' && !hijab && <circle cx="32" cy="7" r="8" fill={hairColor} />}
+      {hair === 'locs' && !hijab && [10, 15, 20, 44, 49, 54].map((x) => <rect key={x} x={x - 2.5} y={20} width={5} height={x < 32 ? 30 - (20 - x) : 30 - (x - 44)} rx={2.5} fill={hairColor} />)}
+      {hair === 'curly' && !hijab && [[14, 16, 9], [22, 8, 9], [32, 5, 9], [42, 8, 9], [50, 16, 9], [10, 28, 7.5], [54, 28, 7.5], [12, 40, 7], [52, 40, 7]].map(([cx, cy, r]) => <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r={r} fill={hairColor} />)}
       {hijab ? (
         <>
           <ellipse cx="32" cy="28" rx="22" ry="22" fill={hijab} />

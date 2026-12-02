@@ -12,6 +12,20 @@ Le QG : l'assistant de prospection B2B de SK Automation, inspiré de sm-agency-a
 6. **Autopilote** : il envoie les messages approuvés depuis ta boîte mail (meilleurs scores d'abord) aux heures de bureau, avec 3 à 8 minutes entre deux envois. Il relance à J+4 et J+10 dans le même fil (« Re: »), puis s'arrête. Il lit la boîte de réception : une réponse arrête les relances, un « stop » ajoute l'adresse à la liste d'opposition, une adresse invalide est marquée.
 7. **Suivi et closing** : statuts (répondu, RDV, devis, signé), suggestion de réponse par l'IA, export CSV, script de découverte et réponses aux objections.
 
+## Gestion : devis, contrats, factures
+
+- **Clients** créés en un clic depuis un prospect intéressé (SIREN, adresse, dirigeant déjà connus).
+- **Devis** avec ton catalogue (lignes « une fois » et « par mois », acompte), envoyés par un **lien privé** : le client lit le devis et le contrat de prestation, coche « bon pour accord » et signe au doigt ou à la souris, sans compte.
+- À la signature : **contrat** figé et signé, **facture d'acompte** préparée, prospect passé en « Signé ».
+- **Factures** à la norme d'une micro-entreprise (EI, SIRET, « TVA non applicable, art. 293 B du CGI », échéance, pénalités, indemnité de 40 €), numérotation continue, solde à la livraison, **abonnements facturés seuls le 1er du mois**, suivi des paiements et des retards. Sans SIRET, l'émission des factures est bloquée (devis et contrats indiquent « SIRET en cours d'attribution »).
+- Impression ou PDF depuis le navigateur. Modèles à faire relire une fois par un juriste ou ton expert-comptable.
+
+## Marché (Malik) et supervision (Inès)
+
+- **Malik** calcule les besoins réels de tes prospects par secteur (à partir des sites analysés) et, une fois par mois, étudie les prix pratiqués en France (recherche web + Claude) pour proposer une grille de prix à appliquer au catalogue.
+- **Inès** fait une ronde toutes les heures (réponses en attente, erreurs, factures en retard, devis sans réponse) et un bilan en fin de journée, visibles dans le Bureau.
+- Le **Bureau** montre toute l'équipe en 3D (ou 2D) : chaque action réelle de l'outil fait bouger quelqu'un.
+
 ## Le bon canal pour chaque entreprise
 
 | Canal | Pour qui | Automatique ? |

@@ -9,6 +9,8 @@ import { relanceDue, relanceText, doitStopper, mobileOf } from './rules.js';
 import { validate, startHunt, processJobs } from './pipeline.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
+import { demanderEtude } from './marche.js';
+import { aiInfo } from './ai/providers.js';
 
 const INBOX_EVERY_MS = 15 * 60_000;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -231,6 +233,12 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
     const f = await facturationMensuelle({ baseUrl, now }).catch((err) => { db.log(`Facturation des abonnements : ${err.message}`, 'error'); return []; });
     if (f.length) await db.activity('facteur', `${f.length} facture${f.length > 1 ? 's' : ''} d'abonnement du mois préparée${f.length > 1 ? 's' : ''} 🧾`);
   }
+  // Étude de marché de Malik : une fois par mois (quelques centimes d'IA).
+  const marche = await db.getState('marche');
+  if (aiInfo().configured && local.hour >= 9 && (!marche.date || Date.now() - new Date(marche.date) > 30 * 86400_000) && ap.lastEtudeAsk !== local.ymd) {
+    await db.setState('autopilot', { lastEtudeAsk: local.ymd });
+    await demanderEtude().catch(() => {});
+  }
   const sup = await db.getState('supervision');
   const ouvert = (!s.joursOuvres || ![0, 6].includes(local.weekday)) && local.hour >= s.activeFrom - 1 && local.hour < s.activeTo + 1;
   if (ouvert && (!sup.derniereRonde || Date.now() - sup.derniereRonde > 55 * 60_000) && (await db.lock('ronde', 120))) {
@@ -245,6 +253,7 @@ export async function needsWorker(now = new Date()) {
   const local = localParts(now, s.timezone);
   const st = await db.getState('autopilot');
   if (await db.jobsPending('enrich')) return 'chasse en cours';
+  if (await db.jobsPending('etude-marche')) return 'étude de marché';
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday))) return 'chasse du jour';
   const enCours = await db.countProspects({ statut: ['envoye', 'relance'], a_repondu: false });

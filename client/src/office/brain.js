@@ -11,10 +11,11 @@ export const H = 560;
 export const DESKS = {
   chasseur: [140, 250], enqueteur: [320, 250], auditeur: [500, 250], linkedin: [680, 250],
   redacteur: [140, 440], validateur: [320, 440], facteur: [500, 440], standardiste: [680, 440],
+  superviseur: [835, 245], analyste: [835, 470],
 };
 export const SPOTS = {
-  coffee: { x: 905, y: 205 }, couch: { x: 905, y: 365 }, window: { x: 470, y: 160 }, whiteboard: { x: 215, y: 160 },
-  printer: { x: 75, y: 355 }, mailbox: { x: 930, y: 520 }, plant: { x: 60, y: 185 },
+  coffee: { x: 940, y: 196 }, couch: { x: 905, y: 392 }, window: { x: 470, y: 160 }, whiteboard: { x: 215, y: 160 },
+  printer: { x: 75, y: 355 }, mailbox: { x: 930, y: 520 }, plant: { x: 60, y: 185 }, bookshelf: { x: 48, y: 250 },
 };
 export const SPEED = 170; // unités du plan par seconde
 export const BUSY_MS = 45_000;
@@ -38,11 +39,19 @@ function plan(id, msg) {
   if (id === 'facteur' && /envoy|Relance|déposé/i.test(msg)) return go(SPOTS.mailbox, '✉️', 1600);
   if (id === 'standardiste' && /répondu/i.test(msg)) return [{ jump: true, emote: '🔥' }, { wait: 900 }, ...go('desk:chasseur', '🔥', 2600)];
   if (id === 'standardiste' && /relève/i.test(msg)) return go(SPOTS.mailbox, '📬', 1400);
+  if (id === 'analyste' && /compare|lance/i.test(msg)) return go(SPOTS.bookshelf, '📚', 3000);
+  if (id === 'analyste' && /pages lues/i.test(msg)) return [{ to: 'seat', emote: '🧮' }];
+  if (id === 'analyste' && /terminée/i.test(msg)) return go(SPOTS.whiteboard, '📈', 3200);
+  if (id === 'superviseur' && /Bilan/i.test(msg)) return go(SPOTS.whiteboard, '📊', 3500);
+  if (id === 'superviseur' && /tout tourne/i.test(msg)) return go(`desk:${['chasseur', 'redacteur', 'facteur'][Math.floor(Math.random() * 3)]}`, '👌', 1800);
+  if (id === 'superviseur' && /retard|pause|n'a pas répondu|refroidissent/i.test(msg)) return go(SPOTS.whiteboard, '⚠️', 3000);
+  if (id === 'superviseur') return go(`desk:${['validateur', 'chasseur', 'standardiste'][Math.floor(Math.random() * 3)]}`, '📋', 2200);
   return [{ to: 'seat', emote: null }];
 }
 
 const IDLE = ['coffee', 'couch', 'window', 'plant', 'seat', 'seat', 'seat', 'visit'];
-const IDLE_EMOTE = { coffee: '☕', couch: '😌', window: '🌤️', plant: '🪴', visit: '💬' };
+const SUP_IDLE = ['visit', 'visit', 'visit', 'whiteboard', 'coffee', 'seat'];
+const IDLE_EMOTE = { coffee: '☕', couch: '😌', window: '🌤️', plant: '🪴', visit: '💬', whiteboard: '🗒️' };
 
 // Position du moment (pendant un trajet, entre from et to).
 export function positionAt(a, t = Date.now()) {
@@ -132,11 +141,13 @@ export function useOfficeBrain() {
       for (const a of TEAM) {
         const s = rt.current[a.id];
         if (s.walking || t < s.busyUntil || t < s.nextIdle) continue;
-        const pick = IDLE[Math.floor(Math.random() * IDLE.length)];
+        // Inès fait surtout des rondes dans les bureaux.
+        const pool = a.id === 'superviseur' ? SUP_IDLE : IDLE;
+        const pick = pool[Math.floor(Math.random() * pool.length)];
         let target = pick === 'seat' ? 'seat' : pick === 'visit' ? `desk:${TEAM[Math.floor(Math.random() * TEAM.length)].id}` : jitter(SPOTS[pick]);
         if (target === `desk:${a.id}`) target = 'seat';
         s.nextIdle = t + 6000 + Math.random() * 9000;
-        run(a.id, [{ to: target, emote: pick === 'seat' ? null : IDLE_EMOTE[pick] }]);
+        run(a.id, [{ to: target, emote: pick === 'seat' ? null : a.id === 'superviseur' && pick === 'visit' ? '📋' : IDLE_EMOTE[pick] }]);
       }
     }, 1000);
     return () => { stop = true; clearInterval(poll); clearInterval(idle); };

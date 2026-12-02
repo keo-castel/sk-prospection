@@ -14,6 +14,10 @@ export const TEAM = [
     look: { skin: '#4a2c1a', hair: 'buzz', hairColor: '#120c08', shirt: '#7fbf95', pants: '#263238' } },
   { id: 'facteur', nom: 'Léa', role: 'Factrice · envoie les e-mails', color: '#e08a7e',
     look: { skin: '#f6d5bf', hair: 'bun', hairColor: '#b5562b', shirt: '#e08a7e', pants: '#2f3448' } },
+  { id: 'superviseur', nom: 'Inès', role: "Superviseure · veille sur l'équipe", color: '#f0a3c0',
+    look: { skin: '#a0694a', hair: 'curly', hairColor: '#2b1a12', shirt: '#f0a3c0', pants: '#3b3248' } },
+  { id: 'analyste', nom: 'Malik', role: 'Analyste marché · prix et besoins', color: '#f2a65a',
+    look: { skin: '#6b4126', hair: 'locs', hairColor: '#1c120c', glasses: true, shirt: '#f2a65a', pants: '#2e3646' } },
   { id: 'standardiste', nom: 'Nour', role: 'Standardiste · relève les réponses', color: '#9fd3c7',
     look: { skin: '#b7835a', hijab: '#7a2e3b', headset: true, shirt: '#9fd3c7', pants: '#2c3142' } },
 ];

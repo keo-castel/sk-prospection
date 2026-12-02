@@ -9,6 +9,7 @@ import { writeMessage, findWebsiteAI } from './ai/tasks.js';
 import { secteurById, secteurFromNaf } from './sectors.js';
 import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, BESOINS } from './rules.js';
 import { smsConfigured } from './sms.js';
+import { runEtude } from './marche.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -295,6 +296,7 @@ export async function processJobs({ deadline, concurrency = 3 } = {}) {
       if (!job) return;
       try {
         if (job.type === 'enrich') await runEnrichJob(job);
+        else if (job.type === 'etude-marche') await runEtude();
         await db.jobDone(job.id);
       } catch (err) {
         await db.jobDone(job.id, err.message);

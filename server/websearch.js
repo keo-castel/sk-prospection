@@ -102,3 +102,9 @@ export async function checkTavily() {
   const q = searchQuota();
   return q.limit != null ? `${q.used} / ${q.limit} recherches utilisées ce mois-ci` : 'clé acceptée';
 }
+
+// Recherche web ordinaire (étude de marché) : 1 crédit Tavily par requête.
+export async function searchWeb(query, maxResults = 5) {
+  const data = await tavily({ query, max_results: maxResults });
+  return (data.results || []).map((r) => ({ url: r.url || '', title: r.title || '', content: (r.content || '').slice(0, 1500) }));
+}

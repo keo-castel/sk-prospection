@@ -136,3 +136,20 @@ test('un brouillon se supprime, une facture émise non', async () => {
   const emise = (await call('GET', '/gestion/documents')).find((d) => d.statut === 'emise');
   await assert.rejects(call('DELETE', `/gestion/documents/${emise.id}`), /avoir/);
 });
+
+test('marché : besoins réels par secteur et prix conseillés appliqués au catalogue', async () => {
+  await db.addProspect({ nom: 'Elec A', secteur: 'electricite', site: null, besoins: ['pas_de_site'], besoin_principal: 'pas_de_site', date_envoi: '2026-11-01', a_repondu: true });
+  await db.addProspect({ nom: 'Elec B', secteur: 'electricite', site: 'https://b.fr', besoins: ['site_non_mobile', 'pas_crm'], besoin_principal: 'site_non_mobile' });
+  const m = await call('GET', '/marche');
+  assert.equal(m.besoinsReels.btp.entreprises, 2);
+  assert.equal(m.besoinsReels.btp.sansSite, 50);
+  assert.equal(m.besoinsReels.btp.besoins.find((b) => b.id === 'pas_de_site').reponses, 100);
+  await db.setState('marche', { date: new Date().toISOString(), recommandations: [{ catalogue: 'site-vitrine', prix: 990.4, justification: 'x' }, { catalogue: 'maintenance', prix: 49, justification: 'y' }] });
+  const r = await call('POST', '/marche/appliquer', { ids: ['site-vitrine'] });
+  assert.equal(r.appliques, 1);
+  assert.equal(r.catalogue.find((c) => c.id === 'site-vitrine').prix, 990);
+  assert.equal(r.catalogue.find((c) => c.id === 'maintenance').prix, 0, 'seulement les lignes choisies');
+  const ask = await call('POST', '/marche/etude');
+  assert.equal(ask.ok, true);
+  assert.equal((await call('POST', '/marche/etude')).deja, true);
+});

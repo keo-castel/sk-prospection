@@ -58,7 +58,6 @@ function Decor() {
       <rect x="950" y="455" width="40" height="52" rx="8" fill="#c0392b" /><rect x="957" y="472" width="26" height="5" rx="2" fill="#5b1a14" /><rect x="966" y="507" width="8" height="30" fill="#4a4f5c" />
       {/* Plantes */}
       <rect x="30" y="160" width="34" height="34" rx="6" fill="#8b5a3c" /><circle cx="47" cy="146" r="22" fill="#3f8a5a" /><circle cx="34" cy="154" r="14" fill="#4fa06a" />
-      <rect x="800" y="500" width="30" height="30" rx="6" fill="#8b5a3c" /><circle cx="815" cy="488" r="19" fill="#3f8a5a" />
     </svg>
   );
 }

@@ -6,6 +6,7 @@ import * as pipeline from './pipeline.js';
 import { aiInfo, generateJSON } from './ai/providers.js';
 import { suggestReply } from './ai/tasks.js';
 import * as gestion from './gestion.js';
+import * as marche from './marche.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
@@ -305,3 +306,17 @@ route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPa
 // ---------- Pages publiques du client (lien privé, sans connexion) ----------
 route('GET', '/public/doc/:token', ({ params }) => gestion.publicDocument(params.token));
 route('POST', '/public/doc/:token/sign', ({ params, body, meta }) => gestion.signDevis(params.token, { ...body, ip: meta.ip, userAgent: meta.userAgent }));
+
+// ---------- Marché (Malik) ----------
+route('GET', '/marche', () => marche.etude());
+route('POST', '/marche/etude', async () => { const r = await marche.demanderEtude(); await kick(); return r; });
+// Applique les prix conseillés au catalogue des devis (seulement les lignes choisies).
+route('POST', '/marche/appliquer', async ({ body }) => {
+  const e = await marche.etude();
+  const g = await gestion.gestionSettings();
+  const ids = new Set(body.ids || (e.recommandations || []).map((r) => r.catalogue));
+  const prix = Object.fromEntries((e.recommandations || []).filter((r) => ids.has(r.catalogue)).map((r) => [r.catalogue, Math.round(r.prix)]));
+  const catalogue = g.catalogue.map((c) => (prix[c.id] != null ? { ...c, prix: prix[c.id] } : c));
+  await gestion.updateGestion({ catalogue });
+  return { catalogue, appliques: Object.keys(prix).length };
+});
