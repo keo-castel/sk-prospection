@@ -322,6 +322,7 @@ route('POST', '/public/doc/:token/sign', async ({ params, body, meta }) => {
 });
 // Fin de session Claude Code (adresse de retour du cahier des charges).
 route('POST', '/public/projets/:token/termine', ({ params, body }) => projets.terminer(params.token, body));
+route('GET', '/public/projets/:token/site', ({ params, query }) => projets.lireSite(params.token, query.url));
 
 // ---------- Marché (Malik) ----------
 route('GET', '/marche', () => marche.etude());
@@ -349,7 +350,7 @@ route('GET', '/projets/cibles', () => projets.cibles());
 route('POST', '/projets/libre', async ({ body }) => { const p = await projets.creerLibre(body); await kick(); return p; });
 route('PATCH', '/projets/:id', ({ params, body }) => projets.majTexte(params.id, body));
 route('POST', '/projets/:id/brief', async ({ params }) => { const r = await projets.demanderBrief(params.id); await kick(); return r; });
-route('POST', '/projets/:id/lancer', ({ params, body }) => projets.lancer(params.id, { baseUrl: body.baseUrl, corrections: body.corrections, par: 'vous' }));
+route('POST', '/projets/:id/lancer', ({ params, body }) => projets.lancer(params.id, { baseUrl: body.baseUrl, corrections: body.corrections, sources: body.sources ?? null, par: 'vous' }));
 route('POST', '/projets/:id/statut', ({ params, body }) => projets.setStatut(params.id, body.statut, body));
 route('POST', '/projets/:id/livrer', ({ params }) => projets.livrer(params.id));
 route('PUT', '/projets/config', ({ body }) => projets.setConfig(body));

@@ -92,10 +92,61 @@ function Libre({ notify, load }) {
   );
 }
 
+// Fenêtre « Demander des retouches » : ce qu'il faut changer, et les sites dont Karim peut s'inspirer.
+function Retouches({ p, v, notify, load, fermer }) {
+  const [texte, setTexte] = useState('');
+  const [sources, setSources] = useState((p.sources || []).join('\n'));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const esc = (e) => e.key === 'Escape' && fermer();
+    document.addEventListener('keydown', esc);
+    document.body.style.overflow = 'hidden';
+    return () => { document.removeEventListener('keydown', esc); document.body.style.overflow = ''; };
+  }, [fermer]);
+  const envoyer = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin, corrections: texte, sources: sources.split(/\s+/).filter(Boolean) });
+      notify('Retouches envoyées : Karim repart dans une nouvelle session 🔧');
+      fermer(); load();
+    } catch (e) { notify(e.message, true); } finally { setBusy(false); }
+  };
+  return (
+    <div role="dialog" aria-modal="true" aria-label={`Retouches pour ${p.client_nom}`} onClick={(e) => e.target === e.currentTarget && fermer()}
+      style={{ position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
+      <div className="card stack" style={{ gap: 10, width: '100%', maxWidth: 620, maxHeight: '92vh', overflow: 'auto' }}>
+        <div className="row between">
+          <div><p className="eyebrow" style={{ margin: 0 }}>{p.ref} · retouches</p><b>{p.client_nom}</b></div>
+          <button className="btn sm ghost" onClick={fermer} aria-label="Fermer">✕</button>
+        </div>
+        {(p.apercu_url || p.pr_url) && (
+          <div className="small row" style={{ gap: 12, flexWrap: 'wrap' }}>
+            {p.apercu_url && <a href={p.apercu_url} target="_blank" rel="noreferrer">Tester l'aperçu ↗</a>}
+            {p.pr_url && <a href={p.pr_url} target="_blank" rel="noreferrer">Voir la pull request ↗</a>}
+          </div>
+        )}
+        <label className="small"><b>Ce que Karim doit changer</b></label>
+        <textarea rows={8} autoFocus value={texte} onChange={(e) => setTexte(e.target.value)}
+          placeholder={"Une retouche par ligne, le plus concret possible. Ex. :\n- Reprendre la carte et les prix du site actuel\n- Garder le logo et les photos des plats\n- Mettre le bouton Commander en vert"} />
+        <label className="small"><b>Sites dont il peut s'inspirer</b> (une adresse par ligne) : Karim les lit à travers Le QG.</label>
+        <textarea rows={3} value={sources} onChange={(e) => setSources(e.target.value)} placeholder="https://www.site-actuel-du-client.fr/" style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }} />
+        <div className="row between" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <span className="small">{v.config.pret ? 'Karim reprend la même branche : l\'aperçu se met à jour tout seul.' : "Karim n'est pas branché : fais d'abord l'étape « Branchement »."}</span>
+          <div className="row">
+            <button className="btn ghost" onClick={fermer}>Annuler</button>
+            <button className="btn primary" disabled={busy || texte.trim().length < 5 || !v.config.pret} onClick={envoyer}>{busy ? <Spinner /> : 'Envoyer à Karim'}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Projet({ p, v, notify, load }) {
   const [texte, setTexte] = useState(p.texte || '');
   const [edit, setEdit] = useState(false);
-  const [corr, setCorr] = useState('');
+  const [retouches, setRetouches] = useState(false);
+  const fermerRetouches = useCallback(() => setRetouches(false), []);
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (!edit) setTexte(p.texte || ''); }, [p.texte, edit]);
   const act = async (fn, msg) => { setBusy(true); try { const r = await fn(); if (msg) notify(typeof msg === 'function' ? msg(r) : msg); load(); } catch (e) { notify(e.message, true); } finally { setBusy(false); } };
@@ -125,20 +176,17 @@ function Projet({ p, v, notify, load }) {
         )
       )}
       {session && <div className="small">Dernière session : {dateFr(session.lance_le)} · <a href={session.url} target="_blank" rel="noreferrer">Regarder Karim travailler ↗</a></div>}
+      {p.apercu_url && <div className="small"><a className="btn sm" href={p.apercu_url} target="_blank" rel="noreferrer">Tester le site ↗</a> <span style={{ opacity: 0.7 }}>aperçu Netlify, mis à jour à chaque retouche</span></div>}
       {p.pr_url && <div className="small">Travail rendu : <a href={p.pr_url} target="_blank" rel="noreferrer">{p.pr_url.replace('https://github.com/', '')} ↗</a>{p.resume ? ` · ${p.resume}` : ''}</div>}
       <div className="row" style={{ flexWrap: 'wrap' }}>
         {p.statut === 'pret' && <button className="btn primary" disabled={busy || !v.config.pret} title={v.config.pret ? '' : "Branche d'abord Karim"} onClick={() => act(() => api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin }), 'Karim est lancé 🚀')}>Lancer Karim</button>}
         {p.statut === 'lance' && <button className="btn sm" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/statut`, { statut: 'a_relire' }), 'Projet à relire')}>Karim a fini : à relire</button>}
+        {['a_relire', 'livre'].includes(p.statut) && <button className="btn" disabled={busy} onClick={() => setRetouches(true)}>Demander des retouches</button>}
         {p.statut === 'a_relire' && <button className="btn primary" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/livrer`), (r) => (r.fait?.length ? `Livré : ${r.fait.join(', ')}` : 'Projet terminé'))}>{p.devis_id ? 'Livré au client' : p.type === 'demo' ? 'Maquette terminée' : 'Terminé'}</button>}
         {['brief', 'pret'].includes(p.statut) && <button className="btn sm ghost" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/brief`), 'Karim réécrit le cahier des charges')}>Réécrire le cahier des charges</button>}
         {!['livre', 'annule'].includes(p.statut) && <button className="btn sm ghost" disabled={busy} onClick={() => confirm('Annuler ce projet ?') && act(() => api.post(`/projets/${p.id}/statut`, { statut: 'annule' }), 'Projet annulé')}>Annuler</button>}
       </div>
-      {p.statut === 'a_relire' && (
-        <div className="stack" style={{ gap: 6 }}>
-          <textarea rows={3} placeholder="Corrections à demander à Karim (il repart dans une nouvelle session)" value={corr} onChange={(e) => setCorr(e.target.value)} />
-          <div className="row"><button className="btn sm" disabled={busy || !corr.trim() || !v.config.pret} onClick={() => act(async () => { await api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin, corrections: corr }); setCorr(''); }, 'Corrections envoyées à Karim')}>Relancer avec ces corrections</button></div>
-        </div>
-      )}
+      {retouches && <Retouches p={p} v={v} notify={notify} load={load} fermer={fermerRetouches} />}
     </div>
   );
 }

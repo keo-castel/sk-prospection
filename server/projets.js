@@ -10,6 +10,7 @@ import { generateJSON, aiInfo } from './ai/providers.js';
 import { SECTEURS } from './sectors.js';
 import { BESOINS } from './rules.js';
 import { env } from './env.js';
+import { normalizeUrl } from './site.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const now = () => new Date().toISOString();
@@ -88,7 +89,7 @@ const lire = async () => (await db.getState('projets')).list || [];
 const ecrire = (list) => db.setState('projets', { list });
 
 export async function listProjets() {
-  return (await lire()).filter((p) => p.statut !== 'annule').map(({ token, ...p }) => p);
+  return (await lire()).filter((p) => p.statut !== 'annule').map(({ token, ...p }) => ({ ...p, apercu_url: p.apercu_url || apercuDe(p.pr_url) }));
 }
 export async function getProjet(id) {
   const p = (await lire()).find((x) => x.id === id);
@@ -109,6 +110,17 @@ async function maj(id, patch, action = null) {
 export const slugify = (s) => String(s || 'client').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   .replace(/\(.*?\)/g, ' ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'client';
 
+// ---------- Aperçu Netlify et site actuel du client ----------
+// Chaque pull request du dépôt des projets est publiée en aperçu (gratuit) par le site Netlify « sk-clients-apercus ».
+const siteApercus = () => env('KARIM_APERCU_SITE') || 'sk-clients-apercus';
+export const apercuDe = (prUrl) => {
+  const n = /\/pull\/(\d+)$/.exec(String(prUrl || ''))?.[1];
+  return n ? `https://deploy-preview-${n}--${siteApercus()}.netlify.app` : null;
+};
+// Adresses du site actuel du client (pour que Karim s'en inspire) : nettoyées, sans doublon, 6 au plus.
+export const nettoyerSources = (l) => [...new Set((Array.isArray(l) ? l : String(l || '').split(/[\s,;]+/))
+  .map((x) => normalizeUrl(x)).filter((u) => u && /^https?:/.test(u) && !/^https?:\/\/(localhost|\d+\.\d+\.\d+\.\d+|\[)/i.test(u)))].slice(0, 6);
+
 // ---------- Création à la signature d'un devis ----------
 export async function depuisDevis(devisId) {
   const devis = await gestion.getDocument(devisId);
@@ -117,6 +129,7 @@ export async function depuisDevis(devisId) {
   const deja = list.find((p) => p.devis_id === devis.id && p.statut !== 'annule');
   if (deja) return deja;
   const client = await gestion.getClient(devis.client_id);
+  const prospect = client.prospect_id ? await db.getProspect(client.prospect_id).catch(() => null) : null;
   const annee = new Date().getFullYear();
   const n = await db.store().nextNumero(`projet-${annee}`);
   let slug = slugify(client.nom);
@@ -130,6 +143,7 @@ export async function depuisDevis(devisId) {
     client_nom: client.nom,
     slug,
     titre: devis.objet || 'Projet',
+    sources: nettoyerSources([prospect?.site]),
     statut: 'brief',
     texte: '',
     sessions: [],
@@ -191,6 +205,7 @@ export async function creerLibre({ compte_id = null, client_id = null, prospect_
     slug,
     titre: demo ? 'Maquette de démonstration' : dem.split('\n')[0].slice(0, 100),
     demande: dem,
+    sources: nettoyerSources([...(compte?.liens || []), d?.prospect?.site]),
     statut: 'brief',
     texte: '',
     sessions: [],
@@ -381,17 +396,27 @@ export async function majTexte(id, { texte, titre }) {
 // ---------- Lancement de la session Claude Code ----------
 const retour = (p, baseUrl) => (baseUrl ? `${baseUrl.replace(/\/$/, '')}/api/public/projets/${p.token}/termine` : null);
 
-export async function lancer(id, { baseUrl = process.env.URL || '', corrections = '', par = 'vous', fetchImpl = fetch } = {}) {
-  const p = await getProjet(id);
-  if (!['pret', 'a_relire'].includes(p.statut)) throw fail(400, p.statut === 'lance' ? 'Karim travaille déjà sur ce projet' : "Ce projet n'est pas prêt à lancer");
+export async function lancer(id, { baseUrl = process.env.URL || '', corrections = '', sources = null, par = 'vous', fetchImpl = fetch } = {}) {
+  let p = await getProjet(id);
+  if (!['pret', 'a_relire', 'livre'].includes(p.statut)) throw fail(400, p.statut === 'lance' ? 'Karim travaille déjà sur ce projet' : "Ce projet n'est pas prêt à lancer");
   const b = await branchement();
   if (!b) throw fail(400, "Karim n'est pas encore branché sur Claude Code : suis les étapes de l'onglet Projets");
   const corr = String(corrections || '').trim();
-  if (p.statut === 'a_relire' && !corr) throw fail(400, 'Indique les corrections à faire');
+  if (['a_relire', 'livre'].includes(p.statut) && !corr) throw fail(400, 'Indique les retouches à faire');
+  if (sources != null) p = await maj(id, { sources: nettoyerSources(sources) });
   const url = retour(p, baseUrl);
+  const base = baseUrl ? baseUrl.replace(/\/$/, '') : '';
   const text = [
     p.texte,
-    corr ? `\n## Corrections demandées (la branche projet/${p.slug} et la pull request existent déjà : reprends-les)\n${corr}` : '',
+    corr ? `\n## Retouches demandées (elles priment sur le cahier des charges ci-dessus ; la branche projet/${p.slug} et la pull request existent déjà : reprends-les)\n${corr}` : '',
+    p.sources?.length && base ? `\n## Site actuel du client (pour t'en inspirer)
+Ton réseau ne s'ouvre pas sur ces sites : lis-les à travers Le QG, qui renvoie la page (champ « texte ») ou l'image (champs « type » et « base64 ») :
+curl -s "${base}/api/public/projets/${p.token}/site?url=<adresse encodée>"
+Pages de départ :
+${p.sources.map((s) => `- ${s}`).join('\n')}
+Reprends-y ce qui est réel et utile (carte, plats et prix, textes de présentation, horaires, zone de livraison, coordonnées) à la place des emplacements, sans rien inventer. Logo et photos : seulement si les retouches le demandent. Note dans LIVRAISON.md ce qui vient du site actuel.` : '',
+    `\n## Aperçu à tester
+Dès que la pull request est ouverte ou mise à jour, Netlify publie un aperçu gratuit : https://deploy-preview-<numéro de la pull request>--${siteApercus()}.netlify.app (Le QG l'affiche tout seul). Mets ce lien dans la description de la pull request.`,
     url ? `\nAdresse de retour : ${url}` : '',
   ].join('\n').slice(0, 32000);
   let res;
@@ -422,11 +447,46 @@ export async function terminer(token, { pr_url, resume } = {}) {
   if (!p) throw fail(404, 'Projet introuvable');
   if (p.statut !== 'lance') return { ok: true, deja: true };
   const pr = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(String(pr_url || '').trim()) ? String(pr_url).trim() : null;
-  await maj(p.id, { statut: 'a_relire', termine_le: now(), pr_url: pr || p.pr_url || null, resume: String(resume || '').slice(0, 600) }, 'Terminé par Karim (session Claude Code)');
+  const prFinal = pr || p.pr_url || null;
+  await maj(p.id, { statut: 'a_relire', termine_le: now(), pr_url: prFinal, apercu_url: apercuDe(prFinal), resume: String(resume || '').slice(0, 600) }, 'Terminé par Karim (session Claude Code)');
   await db.activity('developpeur', `J'ai fini ${p.titre} pour ${p.client_nom} ✅ ${pr ? 'La pull request est prête à relire.' : 'Prêt à relire.'}`);
   const ines = await import('./ines.js');
   await ines.surveillerProjets().catch(() => {});
   return { ok: true };
+}
+
+// Karim (réseau fermé) lit le site actuel du client à travers Le QG : seulement les sites du projet
+// (et leurs sous-domaines), avec le jeton secret du projet, en lecture seule.
+const domaineDe = (u) => { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; } };
+export async function lireSite(token, adresse, { fetchImpl = fetch } = {}) {
+  const p = (await lire()).find((x) => x.token && x.token === token);
+  if (!p || p.statut === 'annule') throw fail(404, 'Projet introuvable');
+  const autorises = new Set((p.sources || []).map(domaineDe).filter(Boolean));
+  const permis = (u) => { const h = domaineDe(u); return !!h && /^https?:$/.test(new URL(u).protocol) && !new URL(u).port && [...autorises].some((d) => h === d || h.endsWith(`.${d}`)); };
+  let url = normalizeUrl(adresse);
+  if (!url || !permis(url)) throw fail(403, `Adresse hors des sites du projet (${[...autorises].join(', ') || 'aucun'})`);
+  let res;
+  for (let i = 0; i < 4; i++) {
+    try {
+      res = await fetchImpl(url, { redirect: 'manual', headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SK-Automation-QG/1.0)', Accept: '*/*' }, signal: AbortSignal.timeout(15000) });
+    } catch (err) {
+      throw fail(502, `Le site ne répond pas (${err.message.slice(0, 80)})`);
+    }
+    const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!loc) break;
+    url = new URL(loc, url).toString();
+    if (!permis(url)) throw fail(403, `Redirection hors des sites du projet : ${url}`);
+  }
+  const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (/^(text\/|application\/(json|xml|javascript|ld\+json))/.test(type) || !type) {
+    return { url, status: res.status, type: type || 'text/plain', texte: (await res.text()).slice(0, 400000) };
+  }
+  if (/^(image|font)\//.test(type) || type === 'application/pdf') {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 3500000) throw fail(413, 'Fichier trop lourd (3,5 Mo au plus)');
+    return { url, status: res.status, type, base64: buf.toString('base64') };
+  }
+  throw fail(415, `Type de fichier non pris en charge : ${type}`);
 }
 
 export async function setStatut(id, statut, { pr_url } = {}) {
@@ -434,7 +494,7 @@ export async function setStatut(id, statut, { pr_url } = {}) {
   if (!['pret', 'a_relire', 'annule'].includes(statut)) throw fail(400, 'Statut inconnu');
   if (statut === 'pret' && p.statut !== 'a_relire' && p.statut !== 'lance') throw fail(400, 'Seul un projet lancé peut revenir à « prêt »');
   const patch = { statut };
-  if (statut === 'a_relire') { patch.termine_le = now(); if (/^https:\/\/github\.com\//.test(pr_url || '')) patch.pr_url = pr_url; }
+  if (statut === 'a_relire') { patch.termine_le = now(); if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(pr_url || '')) { patch.pr_url = pr_url; patch.apercu_url = apercuDe(pr_url); } }
   return maj(id, patch, `Statut : ${STATUTS[statut]}`);
 }
 

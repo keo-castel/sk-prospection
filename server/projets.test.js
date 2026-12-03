@@ -106,6 +106,8 @@ test('fin de session : la session prévient Le QG, Inès propose de livrer ou de
   const p = await projets.getProjet(projet.id);
   assert.equal(p.statut, 'a_relire');
   assert.equal(p.pr_url, 'https://github.com/keo-castel/sk-clients/pull/4');
+  assert.equal(p.apercu_url, 'https://deploy-preview-4--sk-clients-apercus.netlify.app', "lien de l'aperçu Netlify déduit de la pull request");
+  assert.equal((await call('GET', '/projets')).projets.find((x) => x.id === projet.id).apercu_url, p.apercu_url);
   const q = (await call('GET', '/ines')).questions.find((x) => x.type === 'projet_relu');
   assert.ok(q);
   assert.match(q.detail, /pull\/4/);
@@ -114,9 +116,11 @@ test('fin de session : la session prévient Le QG, Inès propose de livrer ou de
 test('corrections : renvoyées à Karim dans une nouvelle session', async () => {
   let body;
   const fetchImpl = async (url, init) => { body = JSON.parse(init.body); return { ok: true, status: 200, json: async () => ({ claude_code_session_url: 'https://claude.ai/code/sess_456' }) }; };
-  await assert.rejects(projets.lancer(projet.id, { fetchImpl }), /corrections/);
-  const p = await projets.lancer(projet.id, { fetchImpl, corrections: 'Mettre le numéro de téléphone en haut de chaque page.' });
-  assert.match(body.text, /Corrections demandées[\s\S]*numéro de téléphone/);
+  await assert.rejects(projets.lancer(projet.id, { fetchImpl }), /retouches/);
+  const p = await projets.lancer(projet.id, { fetchImpl, baseUrl: 'https://le-qg.test', corrections: 'Mettre le numéro de téléphone en haut de chaque page.' });
+  assert.match(body.text, /Retouches demandées \(elles priment[\s\S]*numéro de téléphone/);
+  assert.match(body.text, /Site actuel du client[\s\S]*le-qg\.test\/api\/public\/projets\/[A-Za-z0-9_-]+\/site\?url=[\s\S]*- https:\/\/martin-elec\.fr\//);
+  assert.match(body.text, /deploy-preview-<numéro de la pull request>--sk-clients-apercus\.netlify\.app/);
   assert.equal(p.sessions.length, 2);
   await projets.setStatut(projet.id, 'a_relire');
 });
@@ -187,6 +191,45 @@ test('maquette sans devis : créée depuis une analyse de compte, numérotée D-
   assert.equal(fin.statut, 'livre');
   assert.deepEqual(fin.fait, []);
   assert.equal((await gestion.listDocuments({ type: 'facture' })).length, factures, 'aucune facture pour une maquette');
+
+  // Retouches après coup, avec le site actuel comme source d'inspiration.
+  await assert.rejects(projets.lancer(d.id, { fetchImpl }), /retouches/);
+  const r = await projets.lancer(d.id, { fetchImpl, baseUrl: 'https://le-qg.test', corrections: 'Reprendre la carte et les prix du site actuel.', sources: ['lafricaine.fr', 'https://www.lafricaine.fr/mobile/index.php', 'http://127.0.0.1/admin'] });
+  assert.equal(r.statut, 'lance');
+  assert.deepEqual(r.sources, ['https://lafricaine.fr/', 'https://www.lafricaine.fr/mobile/index.php']);
+  assert.match(body.text, /Retouches demandées[\s\S]*carte et les prix/);
+  assert.match(body.text, /- https:\/\/www\.lafricaine\.fr\/mobile\/index\.php/);
+});
+
+test('lecture du site actuel à travers Le QG : jeton du projet, sites du projet seulement', async () => {
+  const d = (await db.getState('projets')).list.find((x) => x.ref.startsWith('D-'));
+  const pages = {
+    'https://www.lafricaine.fr/mobile/index.php': { status: 200, type: 'text/html; charset=utf-8', body: '<h1>Notre carte</h1><p>Mafé 12 €</p>' },
+    'https://lafricaine.fr/': { status: 301, location: 'https://www.lafricaine.fr/mobile/index.php' },
+    'https://lafricaine.fr/fuite': { status: 302, location: 'https://autre-site.example/' },
+    'https://img.lafricaine.fr/logo.png': { status: 200, type: 'image/png', body: Buffer.from([137, 80, 78, 71]) },
+  };
+  const vus = [];
+  const fetchImpl = async (url, init) => {
+    vus.push(url);
+    assert.equal(init.redirect, 'manual');
+    const x = pages[url];
+    if (!x) return { status: 404, headers: new Headers({ 'content-type': 'text/plain' }), text: async () => 'introuvable' };
+    return { status: x.status, headers: new Headers({ ...(x.type ? { 'content-type': x.type } : {}), ...(x.location ? { location: x.location } : {}) }), text: async () => String(x.body), arrayBuffer: async () => x.body };
+  };
+  await assert.rejects(projets.lireSite('jeton-inconnu', 'https://lafricaine.fr/', { fetchImpl }), /introuvable/);
+  await assert.rejects(projets.lireSite(d.token, 'https://autre-site.example/', { fetchImpl }), /hors des sites du projet/);
+  await assert.rejects(projets.lireSite(d.token, 'https://lafricaine.fr:8443/', { fetchImpl }), /hors des sites/);
+  const page = await projets.lireSite(d.token, 'https://lafricaine.fr/', { fetchImpl });
+  assert.equal(page.url, 'https://www.lafricaine.fr/mobile/index.php', 'redirection suivie dans le même site');
+  assert.match(page.texte, /Mafé 12 €/);
+  await assert.rejects(projets.lireSite(d.token, 'https://lafricaine.fr/fuite', { fetchImpl }), /Redirection hors des sites/);
+  assert.ok(!vus.includes('https://autre-site.example/'), "la redirection vers un autre site n'est pas suivie");
+  const img = await projets.lireSite(d.token, 'https://img.lafricaine.fr/logo.png', { fetchImpl });
+  assert.equal(img.type, 'image/png');
+  assert.equal(img.base64, Buffer.from([137, 80, 78, 71]).toString('base64'));
+  // Par la route publique (sans compte) : même contrôle.
+  await assert.rejects(call('GET', `/public/projets/${d.token}/site`, {}), /hors des sites/);
 });
 
 test('projet convenu sans devis : client existant, numérotation P-, dossier distinct', async () => {
