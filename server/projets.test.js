@@ -57,6 +57,8 @@ test('cahier des charges sans IA : modèle tiré du devis, puis Inès demande le
   assert.ok(p.brief.livrables.some((l) => /devis/i.test(l.titre)));
   assert.match(p.texte, /clients\/martin-electricite/);
   assert.match(p.texte, /Site non adapté au téléphone/);
+  assert.match(p.texte, /Partir de l'identité actuelle du client \(https:\/\/martin-elec\.fr/, 'le site actuel est le point de départ par défaut');
+  assert.doesNotMatch(p.texte, /^- Logo \(ou nom à mettre en forme\)/m, 'le logo existant n\'est pas « à fournir »');
   const q = (await call('GET', '/ines')).questions.find((x) => x.type === 'projet');
   assert.ok(q, 'question posée');
   assert.ok(!q.options.some((o) => o.id === 'lancer'), "pas de bouton « lancer » tant que Karim n'est pas branché");
@@ -119,7 +121,8 @@ test('corrections : renvoyées à Karim dans une nouvelle session', async () => 
   await assert.rejects(projets.lancer(projet.id, { fetchImpl }), /retouches/);
   const p = await projets.lancer(projet.id, { fetchImpl, baseUrl: 'https://le-qg.test', corrections: 'Mettre le numéro de téléphone en haut de chaque page.' });
   assert.match(body.text, /Retouches demandées \(elles priment[\s\S]*numéro de téléphone/);
-  assert.match(body.text, /Site actuel du client[\s\S]*le-qg\.test\/api\/public\/projets\/[A-Za-z0-9_-]+\/site\?url=[\s\S]*- https:\/\/martin-elec\.fr\//);
+  assert.match(body.text, /Identité actuelle du client \(point de départ, sans qu'on ait à le demander\)[\s\S]*le-qg\.test\/api\/public\/projets\/[A-Za-z0-9_-]+\/site\?url=[\s\S]*- https:\/\/martin-elec\.fr\//);
+  assert.match(body.text, /Logo et photos : télécharge-les et utilise-les/);
   assert.match(body.text, /deploy-preview-<numéro de la pull request>--sk-clients-apercus\.netlify\.app/);
   assert.equal(p.sessions.length, 2);
   await projets.setStatut(projet.id, 'a_relire');

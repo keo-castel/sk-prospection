@@ -74,7 +74,7 @@ La qualité passe avant la vitesse : ce travail est livré à un vrai client. Pr
 3. Réalise les livrables demandés, et seulement eux, avec un rendu professionnel (au niveau d'une bonne agence) :
    - Site web : site statique moderne (Astro ou Vite), rapide, pensé d'abord pour le téléphone, accessible (contrastes, textes alternatifs), référencement local de base (titres, descriptions, données structurées LocalBusiness), formulaire de contact ou de demande de devis (Netlify Forms), pages mentions légales et confidentialité avec les informations à compléter, fichier netlify.toml pour le déploiement. Soigne la typographie, les espacements, la hiérarchie et les appels à l'action : le site doit donner envie de contacter le client.
    - CRM et automatisations : un guide de mise en place pas à pas (outil conseillé, champs, étapes du suivi, scénarios d'automatisation), avec fichiers d'import ou scripts quand c'est utile.
-4. N'invente jamais d'information sur le client : ni avis, ni chiffres, ni références, ni photos de personnes. Mets des emplacements visibles « [À FOURNIR : …] » et des visuels neutres libres de droits.
+4. Pars toujours de ce que le client a déjà : si le cahier des charges donne son site actuel (ou d'autres pages à lui), lis-les à travers Le QG (adresse indiquée dans le cahier des charges) et reprends sa direction artistique (couleurs, typographies, ambiance), son logo, ses photos et ses contenus réels utiles ; garde ce qui est bien, refais ce qui est faible. N'invente jamais d'information sur le client : ni avis, ni chiffres, ni références, ni photos de personnes. Pour ce qui n'existe nulle part, mets des emplacements visibles « [À FOURNIR : …] » et des visuels neutres libres de droits.
 5. Aucun secret dans le code (clé, mot de passe, jeton) : utilise des variables d'environnement documentées.
 6. Écris clients/<slug>/LIVRAISON.md : ce qui est fait, ce que le client doit fournir, les accès à demander, comment déployer, et la liste de vérification avant livraison.
 7. Vérifie que le projet se construit sans erreur (npm run build). Lance le site et regarde chaque page en capture d'écran, sur une largeur de téléphone (375 px) puis d'ordinateur, et corrige tout ce qui ne va pas (débordements, textes illisibles, liens cassés, formulaire).
@@ -260,7 +260,7 @@ const BRIEF = {
 
 const SYSTEM_BRIEF = `Tu es Karim, développeur chez SK Automation (sites web, CRM et automatisations pour les TPE et PME françaises).
 À partir du devis signé et de ce que l'équipe sait du client, tu rédiges le cahier des charges du projet : concret, ordonné, réalisable par un développeur (Claude Code) sans poser de questions.
-Règles : tu ne prévois que ce que le devis contient (pas de fonctionnalité en plus) ; tu n'inventes aucune information sur le client (ce qui manque va dans les contenus à fournir) ; tu t'appuies sur les faiblesses relevées sur son site actuel pour fixer les priorités ; si un appel avec le client a été retranscrit, ce qu'il y a demandé et accepté fait foi (dans le cadre du devis) et ce qui reste flou devient un emplacement [À CONFIRMER] ; tu écris en français simple.`;
+Règles : tu ne prévois que ce que le devis contient (pas de fonctionnalité en plus) ; tu n'inventes aucune information sur le client (ce qui manque va dans les contenus à fournir) ; tu t'appuies sur les faiblesses relevées sur son site actuel pour fixer les priorités ; si un appel avec le client a été retranscrit, ce qu'il y a demandé et accepté fait foi (dans le cadre du devis) et ce qui reste flou devient un emplacement [À CONFIRMER] ; si le client a déjà un site ou des pages en ligne, le projet part de son identité existante (direction artistique, logo, photos, contenus réels à reprendre) : ce qui existe déjà n'est pas « à fournir » ; tu écris en français simple.`;
 
 // Ce que l'équipe sait du client : fiche prospect (secteur, audit du site, besoins) et devis signé.
 async function contexte(p) {
@@ -274,7 +274,7 @@ async function contexte(p) {
   const prospect = client.prospect_id ? await db.getProspect(client.prospect_id).catch(() => null) : null;
   // Appels retranscrits par Mei : ce que le client a dit et accepté fait foi pour le développement.
   const appels = ((await db.getState('appels')).list || []).filter((a) => a.analyse && (a.client_id === client.id || (prospect && a.prospect_id === prospect.id)));
-  return { devis, client, prospect, appels };
+  return { devis, client, prospect, appels, projet: p };
 }
 
 function faits({ devis, client, prospect, appels = [], compte = null, projet = null }) {
@@ -293,7 +293,7 @@ function faits({ devis, client, prospect, appels = [], compte = null, projet = n
     devis?.notes ? `Notes du devis : ${devis.notes}` : null,
     projet?.demande ? `\nDemande (elle fixe le périmètre : rien de plus) :\n${projet.demande}` : null,
     compte?.analyse ? `\nAnalyse du compte (Awa) : ${compte.analyse.resume}${compte.analyse.forces?.length ? `\nPoints forts : ${compte.analyse.forces.join(' ; ')}` : ''}${compte.analyse.manques?.length ? `\nCe qui lui manque : ${compte.analyse.manques.join(' ; ')}` : ''}` : null,
-    compte?.liens?.length ? `Liens fournis : ${compte.liens.join(' ')}` : null,
+    projet?.sources?.length ? `Pages en ligne du client (son identité actuelle, à reprendre) : ${projet.sources.join(' ')}` : compte?.liens?.length ? `Liens fournis : ${compte.liens.join(' ')}` : null,
     compte?.notes ? `Notes de l'équipe : ${compte.notes}` : null,
     ...appels.slice(0, 3).map((a) => `\n${appelTexte(a)}`),
   ].filter(Boolean).join('\n');
@@ -313,15 +313,18 @@ export function briefModele({ devis, client, prospect, projet = null }) {
   if (has(/maintenance|hébergement|hebergement/)) livrables.push({ type: 'maintenance', titre: 'Hébergement et maintenance', details: ['Déploiement sur Netlify', 'Procédure de mise à jour documentée'] });
   if (!livrables.length) livrables.push({ type: 'autre', titre: objet, details: devis ? (devis.lignes || []).map((l) => l.libelle) : [projet?.demande || objet] });
   const site = livrables.some((l) => l.type === 'site');
+  const enLigne = [...new Set([prospect?.site, ...(projet?.sources || [])].filter(Boolean))].join(', ');
   return {
     titre: objet,
     resume: devis ? `Réaliser pour ${client.nom} les prestations du devis ${devis.numero}.` : `Réaliser pour ${client.nom} : ${String(projet?.demande || objet).slice(0, 300)}`,
     livrables,
     pages: site ? (immo ? ['Accueil', 'Biens à vendre', 'Estimation', 'L\'agence', 'Contact', 'Mentions légales'] : ['Accueil', 'Services', 'Réalisations', 'À propos', 'Contact / devis', 'Mentions légales']) : [],
     ton_et_style: 'Professionnel et chaleureux, vouvoiement, phrases courtes ; visuels sobres et lumineux.',
-    contenus_a_fournir: ['Logo (ou nom à mettre en forme)', immo ? 'Photos et descriptions des biens' : 'Photos de réalisations', 'Texte de présentation', 'Liste des services', 'Coordonnées, horaires et zone d\'intervention', 'Mentions légales (SIRET, adresse, assurance)'],
+    contenus_a_fournir: enLigne
+      ? ['Ce qui ne figure pas sur son site actuel ni sur ses pages en ligne', 'Validation des photos, du logo et des textes repris', 'Mentions légales (SIRET, adresse, assurance)']
+      : ['Logo (ou nom à mettre en forme)', immo ? 'Photos et descriptions des biens' : 'Photos de réalisations', 'Texte de présentation', 'Liste des services', 'Coordonnées, horaires et zone d\'intervention', 'Mentions légales (SIRET, adresse, assurance)'],
     acces_a_demander: projet?.type === 'demo' ? [] : ['Nom de domaine (registrar)', 'Fiche Google Business Profile', 'Boîte e-mail qui recevra les demandes'],
-    points_attention: [prospect?.site ? `Reprendre les contenus utiles de ${prospect.site}` : 'Pas de site existant : tout est à créer'],
+    points_attention: [enLigne ? `Partir de l'identité actuelle du client (${enLigne}) : direction artistique, logo, photos et contenus réels à reprendre, en améliorant ce qui est faible` : 'Pas de site existant : tout est à créer'],
     criteres_validation: ['Lisible et utilisable sur téléphone', 'Formulaire testé de bout en bout', 'Score Lighthouse supérieur à 90', 'Aucun texte provisoire hors emplacements [À FOURNIR]'],
   };
 }
@@ -409,12 +412,16 @@ export async function lancer(id, { baseUrl = process.env.URL || '', corrections 
   const text = [
     p.texte,
     corr ? `\n## Retouches demandées (elles priment sur le cahier des charges ci-dessus ; la branche projet/${p.slug} et la pull request existent déjà : reprends-les)\n${corr}` : '',
-    p.sources?.length && base ? `\n## Site actuel du client (pour t'en inspirer)
-Ton réseau ne s'ouvre pas sur ces sites : lis-les à travers Le QG, qui renvoie la page (champ « texte ») ou l'image (champs « type » et « base64 ») :
+    p.sources?.length && base ? `\n## Identité actuelle du client (point de départ, sans qu'on ait à le demander)
+Ton réseau ne s'ouvre pas sur ces pages : lis-les à travers Le QG, qui renvoie la page (champ « texte ») ou l'image (champs « type » et « base64 ») :
 curl -s "${base}/api/public/projets/${p.token}/site?url=<adresse encodée>"
-Pages de départ :
+Pages de départ (suis aussi leurs liens et leurs images sur le même site) :
 ${p.sources.map((s) => `- ${s}`).join('\n')}
-Reprends-y ce qui est réel et utile (carte, plats et prix, textes de présentation, horaires, zone de livraison, coordonnées) à la place des emplacements, sans rien inventer. Logo et photos : seulement si les retouches le demandent. Note dans LIVRAISON.md ce qui vient du site actuel.` : '',
+- Direction artistique : reprends ses couleurs, typographies et ambiance (relève les couleurs dans ses feuilles de style et ses visuels).
+- Logo et photos : télécharge-les et utilise-les (ce sont les siens), en choisissant les plus belles ; pas de photos de personnes reconnaissables.
+- Contenus réels : carte ou services, prix, textes de présentation, horaires, zone, coordonnées : reprends-les à la place des emplacements.
+- Garde ce qui est bien, refais ce qui est faible ou daté. Note dans LIVRAISON.md d'où vient chaque contenu repris.
+- Instagram et Facebook renvoient une page de connexion aux programmes : ne les force pas ; prends les visuels du site et note dans LIVRAISON.md ce qu'il reste à vérifier sur ces comptes.` : '',
     `\n## Aperçu à tester
 Dès que la pull request est ouverte ou mise à jour, Netlify publie un aperçu gratuit : https://deploy-preview-<numéro de la pull request>--${siteApercus()}.netlify.app (Le QG l'affiche tout seul). Mets ce lien dans la description de la pull request.`,
     url ? `\nAdresse de retour : ${url}` : '',
