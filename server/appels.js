@@ -64,7 +64,7 @@ const BRIEF = {
   required: ['objectif', 'en_bref', 'ce_quon_a_vu', 'besoins_probables', 'accroche', 'questions', 'offre', 'objections', 'a_eviter', 'conclusion'],
 };
 
-const SYSTEM_BRIEF = `Tu prépares les appels commerciaux de Kéo, fondateur de SK Automation (sites web qui ramènent des demandes, formulaires de devis connectés, CRM et automatisations pour TPE et PME françaises, avec maintenance mensuelle).
+const SYSTEM_BRIEF = `Tu prépares les appels commerciaux de Kéo et Samba, qui dirigent SK Automation (sites web qui ramènent des demandes, formulaires de devis connectés, CRM et automatisations pour TPE et PME françaises, avec maintenance mensuelle).
 Tu écris une fiche courte, lisible en 2 minutes juste avant l'appel. Uniquement des faits fournis : n'invente ni chiffre, ni avis, ni nom. Prix : uniquement ceux de l'offre adaptée fournie. Ton direct, chaleureux, vouvoiement, pas de jargon (pas de « SEO », « UX », « lead »). Rappelle d'annoncer l'enregistrement de l'appel (Google Meet) et d'obtenir l'accord du client avant d'enregistrer.`;
 
 function briefAppelModele(d, offre) {
@@ -75,7 +75,7 @@ function briefAppelModele(d, offre) {
     en_bref: `${d.nom}${p.ville ? `, à ${p.ville}` : ''}. ${p.finances?.ca != null ? `CA ${euros(p.finances.ca)} en ${p.finances.annee}. ` : ''}${besoins.length ? `On a relevé : ${besoins.slice(0, 2).join(', ').toLowerCase()}.` : ''}`.trim(),
     ce_quon_a_vu: besoins.length ? besoins : ['Rien de particulier relevé : partir de ses questions.'],
     besoins_probables: [...new Set((p.besoins || []).map((b) => ({ site: 'Être trouvé et inspirer confiance en ligne', automation: 'Recevoir et traiter les demandes sans y passer ses soirées', crm: 'Suivre ses clients et ses relances au même endroit' })[BESOINS[b]?.offre]).filter(Boolean))],
-    accroche: `Bonjour, c'est Kéo de SK Automation. Je me suis permis de regarder ${p.site ? 'votre site' : 'votre présence en ligne'} : est-ce que vous avez deux minutes ?`,
+    accroche: `Bonjour, c'est [votre prénom], de SK Automation. Je me suis permis de regarder ${p.site ? 'votre site' : 'votre présence en ligne'} : est-ce que vous avez deux minutes ?`,
     questions: [
       "Aujourd'hui, comment vos nouveaux clients vous trouvent-ils ?",
       'Combien de demandes recevez-vous par semaine, et par quel canal ?',
@@ -174,7 +174,7 @@ const ANALYSE = {
   required: ['resume', 'participants', 'besoins', 'decisions', 'accord', 'consignes_dev', 'a_preciser', 'prochaines_etapes'],
 };
 
-const SYSTEM_ANALYSE = `Tu analyses la transcription d'un appel (Google Meet) entre Kéo, de SK Automation (sites, formulaires de devis, CRM et automatisations pour TPE et PME), et un client ou prospect.
+const SYSTEM_ANALYSE = `Tu analyses la transcription d'un appel (Google Meet) entre SK Automation (Kéo et/ou Samba : sites, formulaires de devis, CRM et automatisations pour TPE et PME) et un client ou prospect.
 Tu ne rapportes QUE ce qui a été dit : aucune invention, aucun ajout. « accord.accepte » n'est vrai que si le client a clairement dit oui (pas un « pourquoi pas », pas un « je vais réfléchir ») ; cite sa phrase. Les consignes pour le développeur reprennent fidèlement les demandes du client (pages, fonctions, contenus, couleurs, outils) : c'est la base du développement. Ce qui est ambigu va dans « a_preciser ». Français simple.`;
 
 export async function listAppels() {
@@ -200,7 +200,7 @@ export async function transcrireAudio({ data, mime }) {
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   const r = await ai.models.generateContent({
     model: process.env.GEMINI_MODEL || 'gemini-flash-latest',
-    contents: [{ role: 'user', parts: [{ inlineData: { mimeType: mime, data } }, { text: "Transcris fidèlement cet appel en français, mot pour mot, en indiquant qui parle (Kéo / Client) au début de chaque prise de parole. N'ajoute rien d'autre." }] }],
+    contents: [{ role: 'user', parts: [{ inlineData: { mimeType: mime, data } }, { text: "Transcris fidèlement cet appel en français, mot pour mot, en indiquant qui parle (Kéo, Samba ou Client) au début de chaque prise de parole. N'ajoute rien d'autre." }] }],
   });
   const texte = (r.text || '').trim();
   if (texte.length < 40) throw fail(502, "La transcription est vide : vérifie le fichier ou colle la transcription Google Meet");

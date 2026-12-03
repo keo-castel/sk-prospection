@@ -123,7 +123,7 @@ export async function runAnalyse(id) {
     const faits = [
       d.prospect || d.client ? faitsDossier(d) : `Entreprise : ${a.nom}`,
       entreprise ? `Annuaire : ${entreprise.raison_sociale}, ${entreprise.ville || ''}, ${entreprise.effectif_label || 'effectif inconnu'}, créée le ${entreprise.date_creation || '?'}${entreprise.finances?.ca != null ? `, CA ${euros(entreprise.finances.ca)} (${entreprise.finances.annee})` : ', CA non publié'}` : null,
-      a.notes ? `Notes de Kéo : ${a.notes}` : null,
+      a.notes ? `Notes de l'équipe (Kéo et Samba) : ${a.notes}` : null,
       lus.length ? `Pages fournies :\n${lus.join('\n')}` : null,
       `Offre adaptée (palier ${offre.label}, ${offre.idee}) : ${offre.lignes.map((l) => `${l.id} = ${l.libelle} : ${l.prix ? `${l.prix} €${l.mode === 'mensuel' ? '/mois' : ''}` : 'prix à fixer'}`).join(' ; ')}${offre.budget ? `. Budget repère : ${offre.budget} €` : ''}`,
     ].filter(Boolean).join('\n\n');
@@ -146,7 +146,7 @@ export async function runAnalyse(id) {
       forces: [], manques: (p?.besoins || []).map((b) => b),
       pistes: offre.lignes.map((l, i) => ({ offre: l.libelle, catalogue: l.id, pourquoi: offre.idee, valeur: offre.idee, prix: l.prix, mode: l.mode, priorite: i + 1 })),
       premier_pas: `Proposer d'abord : ${offre.lignes[0]?.libelle || 'un rendez-vous de découverte'}.`,
-      message: `Bonjour, je suis Kéo, de SK Automation. ${offre.idee} Seriez-vous d'accord pour en parler 15 minutes cette semaine ?`,
+      message: `Bonjour, ici l'équipe SK Automation. ${offre.idee} Seriez-vous d'accord pour en parler 15 minutes cette semaine ?`,
       questions: ['Comment vos clients vous trouvent-ils aujourd\'hui ?', 'Qu\'est-ce qui vous prend le plus de temps dans la semaine ?'],
     };
     r.pistes = (r.pistes || []).sort((x, y) => x.priorite - y.priorite).slice(0, 8);
