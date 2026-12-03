@@ -345,6 +345,8 @@ route('GET', '/projets', async () => {
   return { projets: list, config: cfg, consigne: projets.CONSIGNE_TACHE, statuts: projets.STATUTS, devisSansProjet: sans.map((d) => ({ id: d.id, numero: d.numero, objet: d.objet })), ia: aiInfo().configured };
 });
 route('POST', '/projets', async ({ body }) => { const p = await projets.depuisDevis(body.devis_id); await kick(); return p; });
+route('GET', '/projets/cibles', () => projets.cibles());
+route('POST', '/projets/libre', async ({ body }) => { const p = await projets.creerLibre(body); await kick(); return p; });
 route('PATCH', '/projets/:id', ({ params, body }) => projets.majTexte(params.id, body));
 route('POST', '/projets/:id/brief', async ({ params }) => { const r = await projets.demanderBrief(params.id); await kick(); return r; });
 route('POST', '/projets/:id/lancer', ({ params, body }) => projets.lancer(params.id, { baseUrl: body.baseUrl, corrections: body.corrections, par: 'vous' }));

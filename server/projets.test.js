@@ -137,6 +137,71 @@ test('livraison : facture de solde préparée (Inès demande avant de l\'émettr
   assert.ok((await call('GET', '/ines')).questions.some((x) => x.type === 'acompte' && /solde/.test(x.titre)));
 });
 
+test('maquette sans devis : créée depuis une analyse de compte, numérotée D-, jamais lancée d\'office', async () => {
+  await db.setState('comptes', { list: [{ id: 'cpt1', nom: "À l'Africaine", statut: 'pret', prospect_id: null, client_id: null, liens: ['https://www.instagram.com/alafricaine'], notes: 'Traiteur, groupes et événements', analyse: { resume: 'Traiteur africain au Havre, actif sur Instagram.', forces: ['Photos des plats soignées'], manques: ['Pas de site', 'Pas de formulaire pour les groupes'], pistes: [] } }] });
+  const c = await call('GET', '/projets/cibles');
+  assert.deepEqual(c.comptes, [{ id: 'cpt1', nom: "À l'Africaine" }]);
+  assert.ok(c.clients.some((x) => x.nom === 'Martin Électricité'));
+  const demande = "Une page d'accueil pour téléphone et un formulaire de demande pour les groupes et les événements.";
+  await assert.rejects(call('POST', '/projets/libre', { compte_id: 'cpt1', demande: 'Un site' }), /au moins/);
+  await assert.rejects(call('POST', '/projets/libre', { demande }), /nom de l'entreprise/);
+  await assert.rejects(call('POST', '/projets/libre', { nom: 'X', demande, type: 'autre' }), /Type/);
+  await assert.rejects(call('POST', '/projets/libre', { compte_id: 'inconnu', demande }), /introuvable/);
+  const d = await call('POST', '/projets/libre', { compte_id: 'cpt1', demande, type: 'demo' });
+  assert.match(d.ref, /^D-\d{4}-0001$/);
+  assert.equal(d.slug, 'a-l-africaine');
+  assert.equal(d.devis_id, null);
+  assert.equal(d.statut, 'brief');
+  assert.ok(await db.jobsPending('brief-projet'));
+
+  const p = await projets.runBrief(d.id);
+  assert.equal(p.statut, 'pret');
+  assert.ok(p.brief.livrables.some((l) => l.type === 'site'));
+  assert.deepEqual(p.brief.acces_a_demander, []);
+  assert.match(p.texte, /PROJET D-\d{4}-0001 · dossier clients\/a-l-africaine · branche projet\/a-l-africaine/);
+  assert.match(p.texte, /Pas de devis : maquette de démonstration/);
+  assert.match(p.texte, /groupes et les événements/);
+  assert.match(p.texte, /Traiteur africain au Havre/);
+  assert.match(p.texte, /instagram\.com\/alafricaine/);
+  assert.match(p.texte, /Règles de la maquette[\s\S]*noindex/);
+
+  // Même avec le lancement automatique, Inès demande : pas de devis, pas d'acompte.
+  await call('PATCH', '/ines/reglages', { lancerProjets: true });
+  await call('POST', '/ines/ronde');
+  assert.equal((await projets.getProjet(d.id)).statut, 'pret');
+  const q = (await call('GET', '/ines')).questions.find((x) => x.type === 'projet' && x.ref === d.id);
+  assert.match(q.detail, /maquette sans devis/i);
+  await call('PATCH', '/ines/reglages', { lancerProjets: false });
+
+  let body;
+  const fetchImpl = async (url, init) => { body = JSON.parse(init.body); return { ok: true, status: 200, json: async () => ({ claude_code_session_url: 'https://claude.ai/code/sess_789' }) }; };
+  await projets.lancer(d.id, { baseUrl: 'https://le-qg.test', fetchImpl });
+  assert.match(body.text, /PROJET D-\d{4}-0001/);
+  assert.match(body.text, /Adresse de retour : https:\/\/le-qg\.test\/api\/public\/projets\//);
+  const token = (await projets.getProjet(d.id)).token;
+  await call('POST', `/public/projets/${token}/termine`, { pr_url: 'https://github.com/keo-castel/sk-clients/pull/9', resume: 'Maquette en une page.' });
+  const relu = (await call('GET', '/ines')).questions.find((x) => x.type === 'projet_relu' && x.ref === d.id);
+  assert.match(relu.detail, /rien à facturer/);
+  const factures = (await gestion.listDocuments({ type: 'facture' })).length;
+  const fin = await call('POST', `/projets/${d.id}/livrer`);
+  assert.equal(fin.statut, 'livre');
+  assert.deepEqual(fin.fait, []);
+  assert.equal((await gestion.listDocuments({ type: 'facture' })).length, factures, 'aucune facture pour une maquette');
+});
+
+test('projet convenu sans devis : client existant, numérotation P-, dossier distinct', async () => {
+  const client = (await gestion.listClients()).find((c) => c.nom === 'Martin Électricité');
+  const p = await call('POST', '/projets/libre', { client_id: client.id, type: 'libre', demande: 'Ajouter une page « Nos réalisations » au site livré, avec 6 emplacements photo.' });
+  assert.match(p.ref, /^P-\d{4}-0002$/);
+  assert.match(p.slug, /^martin-electricite-\d+$/);
+  assert.equal(p.client_id, client.id);
+  const r = await projets.runBrief(p.id);
+  assert.match(r.texte, /projet convenu directement, sans devis/);
+  assert.match(r.texte, /Nos réalisations/);
+  assert.doesNotMatch(r.texte, /Règles de la maquette/);
+  await projets.setStatut(p.id, 'annule');
+});
+
 test('slug : accents, raison sociale entre parenthèses', () => {
   assert.equal(projets.slugify('Agence Étoile (SARL ETOILE IMMO)'), 'agence-etoile');
   assert.equal(projets.slugify(''), 'client');

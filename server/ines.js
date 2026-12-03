@@ -219,7 +219,8 @@ export async function surveillerProjets() {
   }
   for (const p of list) {
     if (p.statut === 'pret') {
-      const acompte = await acompteRegle(p.devis_id);
+      // Sans devis (maquette, projet libre) : jamais lancé d'office, tu relis d'abord.
+      const acompte = p.devis_id ? await acompteRegle(p.devis_id) : { ok: false, label: p.type === 'demo' ? 'maquette sans devis : relis le cahier des charges avant de lancer' : 'projet sans devis : relis le cahier des charges avant de lancer' };
       if (r.lancerProjets && cfg.pret && acompte.ok) {
         try {
           await projets.lancer(p.id, { par: 'Inès' });
@@ -239,7 +240,7 @@ export async function surveillerProjets() {
       await demander({
         type: 'projet_relu', ref: p.id, cle: `projet_relu:${p.id}:${(p.sessions || []).length}`,
         titre: `Karim a fini « ${p.titre} » (${p.client_nom}) : c'est bon pour toi ?`,
-        detail: `${p.resume ? `${p.resume} ` : ''}${p.pr_url ? `Pull request : ${p.pr_url}. ` : ''}Si c'est bon, je le marque livré, je prépare la facture de solde et je démarre l'abonnement. Sinon, écris les corrections ci-dessous et je le renvoie à Karim.`,
+        detail: `${p.resume ? `${p.resume} ` : ''}${p.pr_url ? `Pull request : ${p.pr_url}. ` : ''}${p.devis_id ? "Si c'est bon, je le marque livré, je prépare la facture de solde et je démarre l'abonnement." : "Si c'est bon, je le marque terminé (pas de devis, donc rien à facturer)."} Sinon, écris les corrections ci-dessous et je le renvoie à Karim.`,
         texte: '',
         options: [{ id: 'livrer', label: "C'est livré", tone: 'green' }, { id: 'corriger', label: 'Renvoyer avec ces corrections', tone: 'primary' }, { id: 'attendre', label: 'Plus tard' }],
       });

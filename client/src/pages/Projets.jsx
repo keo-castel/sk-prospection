@@ -46,6 +46,52 @@ function Brancher({ v, notify, load }) {
   );
 }
 
+// Projet sans devis : une maquette pour convaincre un prospect, ou un travail convenu sans devis.
+function Libre({ notify, load }) {
+  const vide = { cible: '', nom: '', demande: '', type: 'demo' };
+  const [open, setOpen] = useState(false);
+  const [c, setC] = useState(null);
+  const [f, setF] = useState(vide);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open && !c) api.get('/projets/cibles').then(setC).catch((e) => notify(e.message, true)); }, [open, c, notify]);
+  const creer = async () => {
+    const [k, id] = f.cible.split(':');
+    setBusy(true);
+    try {
+      await api.post('/projets/libre', { ...(k === 'a' ? { compte_id: id } : k === 'c' ? { client_id: id } : k === 'p' ? { prospect_id: id } : { nom: f.nom }), demande: f.demande, type: f.type });
+      notify('Karim écrit le cahier des charges : relis-le avant de le lancer');
+      setF(vide); setOpen(false); load();
+    } catch (e) { notify(e.message, true); } finally { setBusy(false); }
+  };
+  if (!open) return <div className="row"><button className="btn" onClick={() => setOpen(true)}>Projet libre ou démo</button><span className="small">Une maquette pour un prospect, ou un travail sans devis signé.</span></div>;
+  return (
+    <div className="card stack" style={{ gap: 10 }}>
+      <div className="row between">
+        <p className="eyebrow" style={{ margin: 0 }}>Projet libre ou démo</p>
+        <button className="btn sm ghost" onClick={() => setOpen(false)}>Fermer</button>
+      </div>
+      <div className="stack" style={{ gap: 8 }}>
+        <label className="small" style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}><input type="radio" name="type-libre" style={{ width: 'auto', flex: 'none', margin: '2px 0 0' }} checked={f.type === 'demo'} onChange={() => setF({ ...f, type: 'demo' })} /> Maquette de démonstration (non publiée, bandeau « Maquette »)</label>
+        <label className="small" style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}><input type="radio" name="type-libre" style={{ width: 'auto', flex: 'none', margin: '2px 0 0' }} checked={f.type === 'libre'} onChange={() => setF({ ...f, type: 'libre' })} /> Projet convenu sans devis</label>
+      </div>
+      {!c ? <Spinner /> : (
+        <select value={f.cible} onChange={(e) => setF({ ...f, cible: e.target.value })}>
+          <option value="">Une entreprise hors base (tape son nom)</option>
+          {c.comptes.length > 0 && <optgroup label="Analyses de comptes (Awa)">{c.comptes.map((a) => <option key={a.id} value={`a:${a.id}`}>{a.nom}</option>)}</optgroup>}
+          {c.clients.length > 0 && <optgroup label="Clients">{c.clients.map((x) => <option key={x.id} value={`c:${x.id}`}>{x.nom}</option>)}</optgroup>}
+          {c.prospects.length > 0 && <optgroup label="Prospects en cours">{c.prospects.map((x) => <option key={x.id} value={`p:${x.id}`}>{x.nom}{x.ville ? ` (${x.ville})` : ''}</option>)}</optgroup>}
+        </select>
+      )}
+      {!f.cible && <input placeholder="Nom de l'entreprise" value={f.nom} onChange={(e) => setF({ ...f, nom: e.target.value })} />}
+      <textarea rows={5} placeholder={f.type === 'demo' ? "Ce que Karim doit montrer (ex. une page d'accueil pour téléphone avec le menu, un formulaire de réservation pour les groupes et les événements)" : 'Ce que Karim doit réaliser, et ce qui a été convenu avec le client'} value={f.demande} onChange={(e) => setF({ ...f, demande: e.target.value })} />
+      <div className="row between">
+        <span className="small">Karim écrit le cahier des charges ; tu le relis et tu le lances toi-même.</span>
+        <button className="btn primary" disabled={busy || f.demande.trim().length < 15 || (!f.cible && !f.nom.trim())} onClick={creer}>{busy ? <Spinner /> : 'Demander le cahier des charges'}</button>
+      </div>
+    </div>
+  );
+}
+
 function Projet({ p, v, notify, load }) {
   const [texte, setTexte] = useState(p.texte || '');
   const [edit, setEdit] = useState(false);
@@ -58,7 +104,7 @@ function Projet({ p, v, notify, load }) {
     <div className="card stack" style={{ gap: 10 }}>
       <div className="row between">
         <div>
-          <p className="eyebrow">{p.ref} · {p.devis_numero}</p>
+          <p className="eyebrow">{p.ref} · {p.devis_numero || (p.type === 'demo' ? 'Démo, sans devis' : 'Sans devis')}</p>
           <b>{p.client_nom}</b> · {p.titre}
         </div>
         <Pill tone={TONE[p.statut]}>{v.statuts[p.statut]}</Pill>
@@ -83,7 +129,7 @@ function Projet({ p, v, notify, load }) {
       <div className="row" style={{ flexWrap: 'wrap' }}>
         {p.statut === 'pret' && <button className="btn primary" disabled={busy || !v.config.pret} title={v.config.pret ? '' : "Branche d'abord Karim"} onClick={() => act(() => api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin }), 'Karim est lancé 🚀')}>Lancer Karim</button>}
         {p.statut === 'lance' && <button className="btn sm" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/statut`, { statut: 'a_relire' }), 'Projet à relire')}>Karim a fini : à relire</button>}
-        {p.statut === 'a_relire' && <button className="btn primary" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/livrer`), (r) => `Livré : ${(r.fait || []).join(', ')}`)}>Livré au client</button>}
+        {p.statut === 'a_relire' && <button className="btn primary" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/livrer`), (r) => (r.fait?.length ? `Livré : ${r.fait.join(', ')}` : 'Projet terminé'))}>{p.devis_id ? 'Livré au client' : p.type === 'demo' ? 'Maquette terminée' : 'Terminé'}</button>}
         {['brief', 'pret'].includes(p.statut) && <button className="btn sm ghost" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/brief`), 'Karim réécrit le cahier des charges')}>Réécrire le cahier des charges</button>}
         {!['livre', 'annule'].includes(p.statut) && <button className="btn sm ghost" disabled={busy} onClick={() => confirm('Annuler ce projet ?') && act(() => api.post(`/projets/${p.id}/statut`, { statut: 'annule' }), 'Projet annulé')}>Annuler</button>}
       </div>
@@ -116,12 +162,13 @@ export default function Projets({ notify }) {
         </div>
       </div>
       <Brancher v={v} notify={notify} load={load} />
+      <Libre notify={notify} load={load} />
       {v.devisSansProjet.length > 0 && (
         <div className="notice info">
           Devis signés sans projet : {v.devisSansProjet.map((d) => <button key={d.id} className="btn sm" style={{ marginLeft: 8 }} onClick={() => creer(d.id)}>Créer le projet {d.numero}</button>)}
         </div>
       )}
-      {!actifs.length && !finis.length ? <Empty>Aucun projet pour l'instant : dès qu'un devis est signé, Karim s'en occupe.</Empty> : null}
+      {!actifs.length && !finis.length ? <Empty>Aucun projet pour l'instant : dès qu'un devis est signé, Karim s'en occupe. Pour une maquette ou un travail sans devis, utilise « Projet libre ou démo ».</Empty> : null}
       {actifs.map((p) => <Projet key={p.id} p={p} v={v} notify={notify} load={load} />)}
       {finis.length > 0 && (
         <details>

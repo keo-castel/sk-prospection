@@ -2,7 +2,7 @@
 // le confie à une session Claude Code (tâche planifiée déclenchée par l'API, sur l'abonnement Claude
 // et non sur les crédits API). La session construit la solution dans le dépôt des projets clients et
 // ouvre une pull request ; Le QG suit l'avancement jusqu'à la livraison (facture de solde, abonnement).
-import { appelTexte } from './appels.js';
+import { appelTexte, dossier } from './appels.js';
 import crypto from 'node:crypto';
 import * as db from './db.js';
 import * as gestion from './gestion.js';
@@ -150,6 +150,70 @@ export async function devisSansProjet() {
   return signes.filter((d) => !avec.has(d.id));
 }
 
+// ---------- Projet libre ou démo (sans devis signé) ----------
+// Une maquette pour convaincre un prospect, ou un travail convenu sans devis. La demande fixe le périmètre ;
+// Karim rédige le cahier des charges avec ce qu'on sait de l'entreprise, on le relit, puis on lance.
+// Jamais lancé sans relecture : Inès ne le démarre pas d'elle-même (pas de devis ni d'acompte).
+export const TYPES_LIBRES = { demo: 'Maquette de démonstration', libre: 'Projet sans devis' };
+
+export async function creerLibre({ compte_id = null, client_id = null, prospect_id = null, nom = '', demande = '', type = 'demo' } = {}) {
+  if (!TYPES_LIBRES[type]) throw fail(400, 'Type de projet inconnu');
+  const dem = String(demande || '').trim();
+  if (dem.length < 15) throw fail(400, 'Décris en une phrase au moins ce que Karim doit faire');
+  if (dem.length > 4000) throw fail(400, 'La demande est trop longue (4 000 caractères au plus)');
+  let compte = null;
+  if (compte_id) {
+    compte = ((await db.getState('comptes')).list || []).find((a) => a.id === compte_id);
+    if (!compte) throw fail(404, 'Analyse de compte introuvable');
+  }
+  const pid = prospect_id || compte?.prospect_id || null;
+  const cid = client_id || compte?.client_id || null;
+  const d = pid || cid ? await dossier({ prospect_id: pid, client_id: cid }) : null;
+  if ((pid || cid) && !d.prospect && !d.client) throw fail(404, 'Client ou prospect introuvable');
+  const titreClient = String(d?.nom || compte?.nom || nom || '').trim().slice(0, 120);
+  if (!titreClient) throw fail(400, "Choisis une analyse, un client ou un prospect, ou tape le nom de l'entreprise");
+  const list = await lire();
+  const annee = new Date().getFullYear();
+  const demo = type === 'demo';
+  const n = await db.store().nextNumero(`${demo ? 'demo' : 'projet'}-${annee}`);
+  let slug = slugify(titreClient);
+  if (list.some((p) => p.slug === slug)) slug = `${slug}-${demo ? 'demo-' : ''}${n}`;
+  const projet = {
+    id: crypto.randomUUID(),
+    ref: `${demo ? 'D' : 'P'}-${annee}-${String(n).padStart(4, '0')}`,
+    type,
+    devis_id: null,
+    devis_numero: null,
+    client_id: d?.client?.id || null,
+    prospect_id: d?.prospect?.id || null,
+    compte_id: compte?.id || null,
+    client_nom: titreClient,
+    slug,
+    titre: demo ? 'Maquette de démonstration' : dem.split('\n')[0].slice(0, 100),
+    demande: dem,
+    statut: 'brief',
+    texte: '',
+    sessions: [],
+    token: crypto.randomBytes(24).toString('base64url'),
+    cree_le: now(),
+    historique: [{ date: now(), action: `${TYPES_LIBRES[type]} demandée` }],
+  };
+  await ecrire([projet, ...list]);
+  await db.activity('developpeur', demo ? `Une maquette pour ${titreClient} : je prépare le cahier des charges 🎨` : `Nouveau projet pour ${titreClient} (sans devis) : je prépare le cahier des charges 📝`);
+  await demanderBrief(projet.id);
+  return projet;
+}
+
+// Ce qu'on peut choisir pour un projet libre : analyses d'Awa, clients, prospects en cours.
+export async function cibles() {
+  const [comptes, clients, prospects] = await Promise.all([db.getState('comptes'), gestion.listClients(), db.listProspects({ light: true, limit: 2000 })]);
+  return {
+    comptes: (comptes.list || []).filter((a) => a.statut === 'pret').map((a) => ({ id: a.id, nom: a.nom })),
+    clients: clients.map((c) => ({ id: c.id, nom: c.nom })),
+    prospects: prospects.filter((p) => ['repondu', 'rdv', 'devis', 'signe', 'a_appeler', 'envoye', 'relance'].includes(p.statut)).map((p) => ({ id: p.id, nom: p.nom, ville: p.ville })),
+  };
+}
+
 export async function demanderBrief(id) {
   const p = await getProjet(id);
   if (['lance', 'livre'].includes(p.statut)) throw fail(400, 'Ce projet est déjà lancé');
@@ -185,6 +249,11 @@ Règles : tu ne prévois que ce que le devis contient (pas de fonctionnalité en
 
 // Ce que l'équipe sait du client : fiche prospect (secteur, audit du site, besoins) et devis signé.
 async function contexte(p) {
+  if (!p.devis_id) {
+    const d = p.prospect_id || p.client_id ? await dossier({ prospect_id: p.prospect_id, client_id: p.client_id }) : { client: null, prospect: null, appels: [] };
+    const compte = p.compte_id ? ((await db.getState('comptes')).list || []).find((a) => a.id === p.compte_id) || null : null;
+    return { devis: null, client: d.client || { nom: p.client_nom }, prospect: d.prospect, appels: d.appels.filter((a) => a.analyse), compte, projet: p };
+  }
   const devis = await gestion.getDocument(p.devis_id);
   const client = await gestion.getClient(p.client_id);
   const prospect = client.prospect_id ? await db.getProspect(client.prospect_id).catch(() => null) : null;
@@ -193,27 +262,32 @@ async function contexte(p) {
   return { devis, client, prospect, appels };
 }
 
-function faits({ devis, client, prospect, appels = [] }) {
+function faits({ devis, client, prospect, appels = [], compte = null, projet = null }) {
   const secteur = SECTEURS.find((s) => s.id === prospect?.secteur);
   const a = prospect?.audit && !prospect.audit.error ? prospect.audit : null;
-  const lignes = (devis.lignes || []).map((l) => `- ${l.quantite > 1 ? `${l.quantite} × ` : ''}${l.libelle}${l.mode === 'mensuel' ? ' (service mensuel)' : ''}`);
+  const lignes = (devis?.lignes || []).map((l) => `- ${l.quantite > 1 ? `${l.quantite} × ` : ''}${l.libelle}${l.mode === 'mensuel' ? ' (service mensuel)' : ''}`);
   return [
     `Client : ${client.nom}${prospect?.ville ? ` (${prospect.ville})` : ''}${client.contact ? `, contact : ${client.contact}` : ''}`,
     secteur ? `Secteur : ${secteur.label}${prospect?.effectif_label ? `, ${prospect.effectif_label}` : ''}` : null,
     prospect?.site ? `Site actuel : ${prospect.site}` : 'Site actuel : aucun',
     a ? `Audit du site actuel : ${[a.mobile ? 'adapté au téléphone' : 'pas adapté au téléphone', a.https ? 'HTTPS' : 'pas de HTTPS', a.cms ? `CMS ${a.cms}` : null, a.copyrightYear ? `dernière mise à jour vers ${a.copyrightYear}` : null, a.contactForm ? 'formulaire de contact' : 'pas de formulaire', a.devisCta ? 'demande de devis' : null, a.realisations ? 'page réalisations' : 'pas de réalisations', a.loadMs ? `chargement ${Math.round(a.loadMs / 100) / 10} s` : null].filter(Boolean).join(', ')}` : null,
     prospect?.besoins?.length ? `Besoins relevés : ${prospect.besoins.map((b) => BESOINS[b]?.label || b).join(' ; ')}` : null,
-    `Devis signé ${devis.numero} : ${devis.objet}`,
+    devis ? `Devis signé ${devis.numero} : ${devis.objet}` : `Pas de devis : ${projet?.type === 'demo' ? 'maquette de démonstration, pour montrer au prospect ce qu\'on peut faire pour lui' : 'projet convenu directement, sans devis'}`,
     ...lignes,
-    devis.delai ? `Délai prévu : ${devis.delai}` : null,
-    devis.notes ? `Notes du devis : ${devis.notes}` : null,
+    devis?.delai ? `Délai prévu : ${devis.delai}` : null,
+    devis?.notes ? `Notes du devis : ${devis.notes}` : null,
+    projet?.demande ? `\nDemande (elle fixe le périmètre : rien de plus) :\n${projet.demande}` : null,
+    compte?.analyse ? `\nAnalyse du compte (Awa) : ${compte.analyse.resume}${compte.analyse.forces?.length ? `\nPoints forts : ${compte.analyse.forces.join(' ; ')}` : ''}${compte.analyse.manques?.length ? `\nCe qui lui manque : ${compte.analyse.manques.join(' ; ')}` : ''}` : null,
+    compte?.liens?.length ? `Liens fournis : ${compte.liens.join(' ')}` : null,
+    compte?.notes ? `Notes de l'équipe : ${compte.notes}` : null,
     ...appels.slice(0, 3).map((a) => `\n${appelTexte(a)}`),
   ].filter(Boolean).join('\n');
 }
 
 // Sans IA : cahier des charges type, déduit des lignes du devis.
-export function briefModele({ devis, client, prospect }) {
-  const txt = (devis.lignes || []).map((l) => l.libelle.toLowerCase()).join(' ');
+export function briefModele({ devis, client, prospect, projet = null }) {
+  const txt = (devis ? (devis.lignes || []).map((l) => l.libelle).join(' ') : projet?.demande || '').toLowerCase();
+  const objet = devis?.objet || (projet?.type === 'demo' ? 'Maquette de démonstration' : projet?.titre) || 'Projet';
   const has = (re) => re.test(txt);
   const immo = /immo/.test(prospect?.secteur || '');
   const livrables = [];
@@ -222,22 +296,29 @@ export function briefModele({ devis, client, prospect }) {
   if (has(/crm/)) livrables.push({ type: 'crm', titre: 'Mise en place du CRM', details: ['Étapes du suivi : nouvelle demande, devis envoyé, signé, perdu', 'Import des contacts existants', 'Guide d\'utilisation et formation'] });
   if (has(/automati|relance|rdv|rendez/)) livrables.push({ type: 'automatisation', titre: 'Automatisations', details: ['Relance automatique des devis sans réponse', 'Réponses types aux demandes fréquentes', 'Prise de rendez-vous en ligne si prévue au devis'] });
   if (has(/maintenance|hébergement|hebergement/)) livrables.push({ type: 'maintenance', titre: 'Hébergement et maintenance', details: ['Déploiement sur Netlify', 'Procédure de mise à jour documentée'] });
-  if (!livrables.length) livrables.push({ type: 'autre', titre: devis.objet || 'Prestation', details: (devis.lignes || []).map((l) => l.libelle) });
+  if (!livrables.length) livrables.push({ type: 'autre', titre: objet, details: devis ? (devis.lignes || []).map((l) => l.libelle) : [projet?.demande || objet] });
   const site = livrables.some((l) => l.type === 'site');
   return {
-    titre: devis.objet || 'Projet',
-    resume: `Réaliser pour ${client.nom} les prestations du devis ${devis.numero}.`,
+    titre: objet,
+    resume: devis ? `Réaliser pour ${client.nom} les prestations du devis ${devis.numero}.` : `Réaliser pour ${client.nom} : ${String(projet?.demande || objet).slice(0, 300)}`,
     livrables,
     pages: site ? (immo ? ['Accueil', 'Biens à vendre', 'Estimation', 'L\'agence', 'Contact', 'Mentions légales'] : ['Accueil', 'Services', 'Réalisations', 'À propos', 'Contact / devis', 'Mentions légales']) : [],
     ton_et_style: 'Professionnel et chaleureux, vouvoiement, phrases courtes ; visuels sobres et lumineux.',
     contenus_a_fournir: ['Logo (ou nom à mettre en forme)', immo ? 'Photos et descriptions des biens' : 'Photos de réalisations', 'Texte de présentation', 'Liste des services', 'Coordonnées, horaires et zone d\'intervention', 'Mentions légales (SIRET, adresse, assurance)'],
-    acces_a_demander: ['Nom de domaine (registrar)', 'Fiche Google Business Profile', 'Boîte e-mail qui recevra les demandes'],
+    acces_a_demander: projet?.type === 'demo' ? [] : ['Nom de domaine (registrar)', 'Fiche Google Business Profile', 'Boîte e-mail qui recevra les demandes'],
     points_attention: [prospect?.site ? `Reprendre les contenus utiles de ${prospect.site}` : 'Pas de site existant : tout est à créer'],
     criteres_validation: ['Lisible et utilisable sur téléphone', 'Formulaire testé de bout en bout', 'Score Lighthouse supérieur à 90', 'Aucun texte provisoire hors emplacements [À FOURNIR]'],
   };
 }
 
 const puces = (l) => (l || []).map((x) => `- ${x}`).join('\n');
+// Toujours ajoutées à une maquette : elle se montre au prospect, elle ne se publie pas comme son site.
+const REGLES_DEMO = `## Règles de la maquette (pas de devis signé)
+- Bandeau visible en haut de chaque page : « Maquette : site de démonstration réalisé par SK Automation ».
+- Ni référencée ni indexée : <meta name="robots" content="noindex, nofollow"> sur chaque page et en-tête X-Robots-Tag: noindex dans netlify.toml.
+- Pas de nom de domaine ni de comptes du client : déploiement sur une adresse Netlify de démonstration.
+- Rien d'inventé sur l'entreprise (avis, chiffres, prix, horaires, photos de personnes) : emplacements [À FOURNIR] ou [À CONFIRMER].
+- Courte et soignée : l'objectif est de donner envie au prospect, pas de livrer le site complet.`;
 export function rendreTexte(p, brief, ctx) {
   return [
     `PROJET ${p.ref} · dossier clients/${p.slug} · branche projet/${p.slug}`,
@@ -255,6 +336,7 @@ export function rendreTexte(p, brief, ctx) {
     '', '## Accès à demander', puces(brief.acces_a_demander),
     ...(brief.points_attention.length ? ['', "## Points d'attention", puces(brief.points_attention)] : []),
     '', '## Critères de validation', puces(brief.criteres_validation),
+    ...(p.type === 'demo' ? ['', REGLES_DEMO] : []),
   ].join('\n');
 }
 
@@ -267,7 +349,7 @@ export async function runBrief(id) {
   let modele = 'modèle';
   if (aiInfo().configured) {
     try {
-      brief = await generateJSON({ tache: 'cahier', system: SYSTEM_BRIEF, schema: BRIEF, prompt: `${faits(ctx)}\n\nExtrait du site actuel :\n"""${(ctx.prospect?.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nRédige le cahier des charges.` });
+      brief = await generateJSON({ tache: 'cahier', system: SYSTEM_BRIEF, schema: BRIEF, prompt: `${faits(ctx)}${p.devis_id ? '' : `\n\nIl n'y a pas de devis : la demande ci-dessus fixe le périmètre, à la place du devis.${p.type === 'demo' ? ' C\'est une maquette de démonstration (non publiée, non indexée, bandeau « Maquette »).' : ''}`}\n\nExtrait du site actuel :\n"""${(ctx.prospect?.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nRédige le cahier des charges.` });
       modele = aiInfo().label;
     } catch (err) {
       await db.activity('developpeur', `L'IA n'a pas répondu (${err.message.slice(0, 80)}) : je pars du modèle`, 'error');
@@ -361,11 +443,11 @@ export async function livrer(id) {
   const p = await getProjet(id);
   if (!['lance', 'a_relire'].includes(p.statut)) throw fail(400, "Ce projet n'est pas en cours");
   const fait = [];
-  const devis = await gestion.getDocument(p.devis_id);
-  if (devis.total_unique > 0) {
+  const devis = p.devis_id ? await gestion.getDocument(p.devis_id) : null;
+  if (devis?.total_unique > 0) {
     try { const f = await gestion.factureSolde(devis.id); fait.push(`facture de solde préparée (${gestion.euro(f.montant)})`); } catch (err) { if (err.status !== 409) throw err; }
   }
-  if (devis.total_mensuel > 0 && !devis.abonnement?.actif) {
+  if (devis?.total_mensuel > 0 && !devis.abonnement?.actif) {
     await gestion.setAbonnement(devis.id, { actif: true, debut: today() });
     fait.push(`abonnement démarré (${gestion.euro(devis.total_mensuel)}/mois)`);
   }
