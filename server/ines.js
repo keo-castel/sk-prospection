@@ -97,7 +97,7 @@ async function revoirMessage(p, r) {
     await demander({ type: 'message', ref: p.id, titre: `Valider le message pour ${p.nom} ?`, detail: [...(v.errors || []), ...(v.warnings || [])].join(' · ') || 'À relire', objet: p.objet, texte: p.message, options: [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
     return 'question';
   }
-  const out = await generateJSON({
+  const out = await generateJSON({ tache: 'relecture',
     system: SYSTEM_REVUE,
     schema: REVUE,
     prompt: `Entreprise : ${p.nom} (${p.ville || ''}), secteur ${p.secteur || 'inconnu'}, ${p.effectif_label || ''}.\nPoints relevés par le validateur automatique : ${[...bloquants, ...(v.warnings || [])].join(' ; ') || 'aucun'}.\nExtrait du site :\n"""${(p.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nObjet : ${p.objet}\n\n${p.message}`,

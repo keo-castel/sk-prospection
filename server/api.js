@@ -4,6 +4,7 @@ import * as db from './db.js';
 import * as autopilot from './autopilot.js';
 import * as pipeline from './pipeline.js';
 import { aiInfo, generateJSON } from './ai/providers.js';
+import { NIVEAUX, modeleDe } from './ai/routage.js';
 import { suggestReply } from './ai/tasks.js';
 import * as gestion from './gestion.js';
 import * as marche from './marche.js';
@@ -240,10 +241,11 @@ route('POST', '/check', async () => {
   };
   const ai = aiInfo();
   return Promise.all([
-    run(`IA (${ai.label} · ${ai.model})`, ai.configured, async () => {
-      const r = await generateJSON({ system: 'Réponds en JSON.', prompt: 'Réponds {"ok": true}.', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] } });
+    // Avec Claude, on vérifie chacun des trois modèles (Haiku, Sonnet, Opus) utilisés selon les tâches.
+    ...(ai.provider === 'claude' ? Object.keys(NIVEAUX) : [null]).map((niveau) => run(`IA (${ai.label} · ${niveau ? modeleDe(niveau) : ai.model})`, ai.configured, async () => {
+      const r = await generateJSON({ tache: niveau ? `test-${niveau}` : undefined, system: 'Réponds en JSON.', prompt: 'Réponds {"ok": true}.', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] } });
       return r?.ok ? 'répond correctement' : 'répond';
-    }),
+    })),
     run('Recherche web (Tavily)', searchConfigured(), checkTavily),
     run("Annuaire des entreprises", true, async () => {
       const res = await fetch('https://recherche-entreprises.api.gouv.fr/search?q=renault&per_page=1', { signal: AbortSignal.timeout(15000) });

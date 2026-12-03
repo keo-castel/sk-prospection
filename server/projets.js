@@ -267,7 +267,7 @@ export async function runBrief(id) {
   let modele = 'modèle';
   if (aiInfo().configured) {
     try {
-      brief = await generateJSON({ system: SYSTEM_BRIEF, schema: BRIEF, prompt: `${faits(ctx)}\n\nExtrait du site actuel :\n"""${(ctx.prospect?.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nRédige le cahier des charges.` });
+      brief = await generateJSON({ tache: 'cahier', system: SYSTEM_BRIEF, schema: BRIEF, prompt: `${faits(ctx)}\n\nExtrait du site actuel :\n"""${(ctx.prospect?.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nRédige le cahier des charges.` });
       modele = aiInfo().label;
     } catch (err) {
       await db.activity('developpeur', `L'IA n'a pas répondu (${err.message.slice(0, 80)}) : je pars du modèle`, 'error');

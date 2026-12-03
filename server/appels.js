@@ -114,7 +114,7 @@ export async function runBriefAppel(prospectId) {
   let modele = 'modèle';
   if (aiInfo().configured) {
     try {
-      brief = await generateJSON({ system: SYSTEM_BRIEF, schema: BRIEF, prompt: `${faitsDossier(d)}\n\nOffre adaptée (palier ${offre.label}) : ${offre.lignes.map((l) => `${l.libelle} : ${l.prix ? `${l.prix} €${l.mode === 'mensuel' ? '/mois' : ''}` : 'prix à fixer'}`).join(' ; ')}.${offre.budget ? ` Budget repère : ${offre.budget} €.` : ''}${offre.alerte ? ` ${offre.alerte}` : ''}\n\nExtrait de son site :\n"""${(d.prospect.audit?.excerpt || 'pas de site').slice(0, 1800)}"""\n\nPrépare le brief de l'appel.` });
+      brief = await generateJSON({ tache: 'brief-appel', system: SYSTEM_BRIEF, schema: BRIEF, prompt: `${faitsDossier(d)}\n\nOffre adaptée (palier ${offre.label}) : ${offre.lignes.map((l) => `${l.libelle} : ${l.prix ? `${l.prix} €${l.mode === 'mensuel' ? '/mois' : ''}` : 'prix à fixer'}`).join(' ; ')}.${offre.budget ? ` Budget repère : ${offre.budget} €.` : ''}${offre.alerte ? ` ${offre.alerte}` : ''}\n\nExtrait de son site :\n"""${(d.prospect.audit?.excerpt || 'pas de site').slice(0, 1800)}"""\n\nPrépare le brief de l'appel.` });
       modele = aiInfo().label;
     } catch (err) {
       await db.activity('briefeur', `L'IA n'a pas répondu (${err.message.slice(0, 80)}) : je fais le brief à la main`, 'error');
@@ -257,7 +257,7 @@ export async function runAnalyseAppel(id, { audio = null } = {}) {
   const d = await dossier(appel);
   // Les longues réunions : on garde le début et la fin (où se disent souvent les accords).
   const t = appel.texte.length > 60_000 ? `${appel.texte.slice(0, 40_000)}\n[…]\n${appel.texte.slice(-20_000)}` : appel.texte;
-  const analyse = await generateJSON({ system: SYSTEM_ANALYSE, schema: ANALYSE, prompt: `Ce qu'on savait avant l'appel :\n${faitsDossier({ ...d, appels: [] })}\n\nTranscription :\n"""${t}"""\n\nAnalyse l'appel.` });
+  const analyse = await generateJSON({ tache: 'analyse-appel', system: SYSTEM_ANALYSE, schema: ANALYSE, prompt: `Ce qu'on savait avant l'appel :\n${faitsDossier({ ...d, appels: [] })}\n\nTranscription :\n"""${t}"""\n\nAnalyse l'appel.` });
   const out = await majAppel(id, { analyse, statut: 'analyse', modele: aiInfo().label });
   await db.activity('scribe', `Appel avec ${appel.nom} retranscrit : ${analyse.decisions.length} décision${analyse.decisions.length > 1 ? 's' : ''}${analyse.accord.accepte ? `, accord sur ${analyse.accord.offre.slice(0, 80)}` : ', pas encore d\'accord ferme'}`);
   if (d.prospect && analyse.accord.accepte && ['repondu', 'rdv', 'a_appeler', 'envoye', 'relance'].includes(d.prospect.statut)) {

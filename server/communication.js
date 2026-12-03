@@ -79,7 +79,7 @@ export async function runPosts({ theme = '', reseaux = Object.keys(RESEAUX), nom
   let source = 'modèle';
   if (aiInfo().configured) {
     try {
-      const r = await generateJSON({ system: SYSTEM, schema: SCHEMA, prompt: `Faits de la semaine :\n${faits || "(pas encore de données : parle du métier et des problèmes courants des TPE, sans chiffre)"}\n\n${theme ? `Thème demandé par Kéo : ${theme}\n\n` : ''}Sujets déjà traités récemment (à ne pas répéter) : ${deja || 'aucun'}.\n\nÉcris ${nombre} posts, répartis sur : ${reseaux.map((r) => RESEAUX[r]).join(', ')}.` });
+      const r = await generateJSON({ tache: 'posts', system: SYSTEM, schema: SCHEMA, prompt: `Faits de la semaine :\n${faits || "(pas encore de données : parle du métier et des problèmes courants des TPE, sans chiffre)"}\n\n${theme ? `Thème demandé par Kéo : ${theme}\n\n` : ''}Sujets déjà traités récemment (à ne pas répéter) : ${deja || 'aucun'}.\n\nÉcris ${nombre} posts, répartis sur : ${reseaux.map((r) => RESEAUX[r]).join(', ')}.` });
       posts = r.posts;
       source = aiInfo().label;
     } catch (err) {

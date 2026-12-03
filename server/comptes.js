@@ -133,11 +133,11 @@ export async function runAnalyse(id) {
     if (aiInfo().configured) {
       // Avec recherche web si possible (avis, réseaux sociaux, actualité), sinon sur les seuls faits.
       try {
-        r = await searchJSON({ system: SYSTEM, maxSearches: 4, prompt: `${faits}\n\nCherche sur le web ce qu'on peut savoir de « ${a.nom} »${base?.ville ? ` (${base.ville})` : ''} : site, réseaux sociaux (Instagram, Facebook, TikTok), avis Google, réservation ou commande en ligne, actualité. Puis réponds UNIQUEMENT en JSON avec ce format : ${JSON.stringify(SCHEMA.properties)}` });
+        r = await searchJSON({ tache: 'compte', system: SYSTEM, maxSearches: 4, prompt: `${faits}\n\nCherche sur le web ce qu'on peut savoir de « ${a.nom} »${base?.ville ? ` (${base.ville})` : ''} : site, réseaux sociaux (Instagram, Facebook, TikTok), avis Google, réservation ou commande en ligne, actualité. Puis réponds UNIQUEMENT en JSON avec ce format : ${JSON.stringify(SCHEMA.properties)}` });
         if (!Array.isArray(r?.pistes)) throw new Error('réponse incomplète');
         modele = `${aiInfo().label} + recherche web`;
       } catch {
-        r = await generateJSON({ system: SYSTEM, schema: SCHEMA, prompt: `${faits}\n\nQue peut-on lui proposer ?` });
+        r = await generateJSON({ tache: 'compte', system: SYSTEM, schema: SCHEMA, prompt: `${faits}\n\nQue peut-on lui proposer ?` });
         modele = aiInfo().label;
       }
     }

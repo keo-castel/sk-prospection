@@ -129,6 +129,21 @@ export default function Settings({ status, notify, refresh }) {
           <div>Réponses : <b>{status?.autopilot.imap ? 'IMAP branché' : 'non configuré'}</b></div>
           <div>SMS : <b>{status?.sms.configured ? 'Brevo' : 'non configuré'}</b></div>
         </div>
+        {status?.ai.routage?.length > 0 && (
+          <details style={{ marginTop: 12 }}>
+            <summary className="small" style={{ cursor: 'pointer' }}>Quel modèle pour quelle tâche (le moins cher qui fait bien le travail)</summary>
+            <table className="small" style={{ width: '100%', marginTop: 8, borderCollapse: 'collapse' }}>
+              <tbody>
+                {status.ai.routage.map((t) => (
+                  <tr key={t.id} style={{ borderTop: '1px solid rgba(255,255,255,.08)' }}>
+                    <td style={{ padding: '5px 6px 5px 0' }}><b>{t.qui}</b> · {t.quoi}</td>
+                    <td style={{ padding: '5px 0', whiteSpace: 'nowrap', textAlign: 'right' }}>{t.niveauLabel} · effort {t.effort}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+        )}
       </div>
     </div>
   );

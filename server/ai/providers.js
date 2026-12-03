@@ -2,6 +2,7 @@
 // Repris de sm-agency-assistant. Deux opérations : generateJSON (sortie structurée) et searchJSON (recherche web).
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
+import { reglage, tableau } from './routage.js';
 
 const provider = () => {
   const p = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
@@ -20,7 +21,7 @@ export function aiInfo() {
   const p = provider();
   if (p === 'ollama') return { provider: p, label: 'Ollama (local)', model: process.env.OLLAMA_MODEL || OLLAMA_DEFAULT, keyName: 'OLLAMA_MODEL', configured: true, local: true };
   return p === 'claude'
-    ? { provider: p, label: 'Claude', model: process.env.CLAUDE_MODEL || 'claude-opus-5-5', keyName: 'ANTHROPIC_API_KEY', configured: !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) }
+    ? { provider: p, label: 'Claude', model: 'Haiku, Sonnet ou Opus selon la tâche', routage: tableau(), keyName: 'ANTHROPIC_API_KEY', configured: !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) }
     : { provider: p, label: 'Gemini', model: geminiModelOverride || process.env.GEMINI_MODEL || GEMINI_DEFAULT, keyName: 'GEMINI_API_KEY', configured: !!process.env.GEMINI_API_KEY };
 }
 
@@ -146,15 +147,16 @@ function claudeText(msg) {
   return msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
 }
 
-// Paramètres communs : effort explicite (défaut "medium" sur Opus 5.5) et repli serveur en cas de refus.
-function claudeBase(system) {
+// Paramètres communs : modèle et effort choisis selon la tâche (routage.js), repli serveur en cas de refus
+// (sauf Haiku 5.5, qui n'en a pas : le paramètre y est inutile).
+export function claudeBase(system, tache) {
+  const r = reglage(tache);
   return {
-    model: aiInfo().model,
+    model: r.model,
     max_tokens: 16000,
     system,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    output_config: { effort: process.env.CLAUDE_EFFORT || 'medium' },
+    ...(r.fallbacks ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } : {}),
+    output_config: { effort: r.effort },
   };
 }
 
@@ -167,8 +169,8 @@ export function strictSchema(schema) {
   return out;
 }
 
-async function claudeJSON({ system, prompt, images, schema }) {
-  const base = claudeBase(system);
+async function claudeJSON({ system, prompt, images, schema, tache }) {
+  const base = claudeBase(system, tache);
   const msg = await claude().beta.messages.create({
     ...base,
     output_config: { ...base.output_config, format: { type: 'json_schema', schema: strictSchema(schema) } },
@@ -177,13 +179,13 @@ async function claudeJSON({ system, prompt, images, schema }) {
   return JSON.parse(claudeText(msg));
 }
 
-async function claudeSearch({ system, prompt, maxSearches = 8 }) {
+async function claudeSearch({ system, prompt, maxSearches = 8, tache }) {
   const messages = [{ role: 'user', content: prompt }];
   const sources = [];
   // L'outil de recherche peut rendre la main (pause_turn) : on relance avec la réponse partielle.
   for (let turn = 0; turn < 5; turn++) {
     const msg = await claude().beta.messages.create({
-      ...claudeBase(system),
+      ...claudeBase(system, tache),
       tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxSearches }],
       messages,
     });

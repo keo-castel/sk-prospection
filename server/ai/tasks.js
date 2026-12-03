@@ -73,7 +73,7 @@ export async function writeMessage(p, { useAI = true } = {}) {
     `Ne mets ni salutation, ni signature, ni formule de politesse finale : elles sont ajoutées automatiquement.`,
   ].filter(Boolean).join('\n\n');
   try {
-    const r = await generateJSON({ system: SYSTEM, prompt, schema: SCHEMA });
+    const r = await generateJSON({ tache: 'message', system: SYSTEM, prompt, schema: SCHEMA });
     const corps = [salutation(p), [r.accroche, r.constat].filter(Boolean).join(' '), r.solution, r.appel_action, `Bonne journée,\n${signature(sender)}`, OPT_OUT].join('\n\n');
     let sms = (r.sms || '').trim();
     if (!sms || sms.length > SMS_MAX || !/STOP/.test(sms)) sms = buildSms(p, sender);
@@ -99,7 +99,7 @@ function templateMessage(p, sender) {
 // Site officiel via la recherche web de l'IA (Claude ou Gemini), quand Tavily n'est pas configuré.
 export async function findWebsiteAI(company) {
   if (!aiReady() || aiInfo().provider === 'ollama') return null;
-  const { data } = await searchJSON({
+  const { data } = await searchJSON({ tache: 'site',
     system: "Tu retrouves le site internet officiel d'une entreprise française. Jamais un annuaire (PagesJaunes, Societe.com, Pappers…), ni un réseau social. Si tu n'es pas sûr, réponds null.",
     prompt: `Entreprise : ${company.nom} (${company.raison_sociale || ''}), SIREN ${company.siren}, ${company.adresse || ''} ${company.code_postal || ''} ${company.ville || ''}.\nRéponds uniquement en JSON : {"url": "https://…" ou null}`,
     maxSearches: 3,
@@ -112,7 +112,7 @@ export async function suggestReply(p, reponseProspect) {
   const settings = await db.settings();
   if (!aiReady()) throw new Error("Aucune IA configurée : ajoute une clé dans .env pour les suggestions de réponse.");
   const prix = Object.entries(settings.prix).filter(([, v]) => v).map(([k, v]) => `${OFFRES[k].label} : ${v}`).join(' ; ');
-  const r = await generateJSON({
+  const r = await generateJSON({ tache: 'reponse',
     system: `${SYSTEM}\n\nCette fois, le prospect a répondu. Tu proposes une réponse courte (40 à 100 mots), qui répond à sa question ou à son objection et propose un créneau d'appel précis (deux choix). Si le prospect dit non ou stop : remercie poliment, une phrase, sans insister.`,
     prompt: `${facts(p)}\n\nNotre premier message :\n${p.message}\n\nSa réponse :\n"""${reponseProspect}"""\n\n${prix ? `Nos prix indicatifs (ne les donne que s'il les demande) : ${prix}` : "Nos prix ne sont pas fixés : s'il les demande, explique qu'ils dépendent du besoin et que l'appel sert à chiffrer."}\nSignature à utiliser : ${signature(settings.sender)}`,
     schema: {

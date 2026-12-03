@@ -181,7 +181,15 @@ Pour les SMS, Brevo ajoute la mention STOP officielle et n'envoie ni la nuit ni 
 
 ## Coût de l'IA (crédits Claude)
 
-Avec Claude Opus 5.5, un message coûte environ **3 à 5 centimes** (entrée : fiche + extrait du site ; sortie : e-mail + SMS). Une chasse quotidienne de 25 entreprises revient à environ 1 € par jour, et 100 $ de crédits couvrent environ **2 000 à 3 000 entreprises analysées**. Les entreprises sans aucun contact ne consomment pas d'IA. Sans Tavily, chaque recherche de site par Claude ajoute une recherche web facturée : Tavily (gratuit) est plus économique. Pour réduire encore, mets `CLAUDE_EFFORT=low` dans `.env`.
+Chaque tâche utilise le modèle le moins cher qui la fait bien (`server/ai/routage.js`, visible dans Réglages) :
+
+| Niveau | Modèle (prix par million de jetons, entrée / sortie) | Tâches |
+|---|---|---|
+| Rapide | Haiku 5.5 (0,10 $ / 0,50 $) | relecture de chaque message par Inès |
+| Standard | Sonnet 5.5 (2 $ / 10 $) | recherche du site (effort faible), premier message, brief d'appel, étude de marché, posts |
+| Expert | Opus 5.5 (4 $ / 20 $) | réponse à un prospect, analyse d'appel et cahier des charges (effort élevé), analyse de compte |
+
+La prospection (des centaines d'appels par mois) passe ainsi sur Haiku et Sonnet. Opus reste sur les tâches rares où une erreur coûte cher (l'accord du client, ce que Karim va construire). Les entreprises sans aucun contact ne consomment pas d'IA. Sans Tavily, chaque recherche de site par Claude ajoute une recherche web facturée (10 $ les 1 000) : Tavily (gratuit) est plus économique. Pour changer un niveau entier : `CLAUDE_MODEL_RAPIDE`, `CLAUDE_MODEL_STANDARD`, `CLAUDE_MODEL_EXPERT`.
 
 ## Fichiers
 
