@@ -18,28 +18,52 @@ import Com from './pages/Com.jsx';
 import Ines from './pages/Ines.jsx';
 import Settings from './pages/Settings.jsx';
 
-const TABS = [
-  ['home', 'Accueil'],
-  ['office', 'Bureau', (s) => (s?.hunt.running ? '●' : null)],
-  ['ines', 'Inès', (s) => s?.ines?.questions || null],
-  ['hunt', 'Chasse', (s) => (s?.hunt.running ? '…' : null)],
-  ['review', 'À valider', (s) => s?.stats.aValider],
-  ['linkedin', 'LinkedIn', (s) => s?.stats.linkedinAInviter],
-  ['calls', 'À appeler', (s) => s?.stats.aAppeler],
-  ['tracker', 'Suivi', (s) => s?.stats.repondus || null],
-  ['autopilot', 'Autopilote', (s) => (s?.autopilot.running ? 'ON' : null)],
-  ['appels', 'Appels', (s) => (s?.appels ? (s.appels.sansBrief + s.appels.aAnalyser) || null : null)],
-  ['closing', 'Closing'],
-  ['comptes', 'Comptes'],
-  ['projets', 'Projets', (s) => (s?.projets ? (s.projets.aLancer + s.projets.aRelire) || null : null)],
-  ['com', 'Com', (s) => s?.communication?.aRelire || null],
-  ['marche', 'Marché'],
-  ['gestion', 'Gestion'],
-  ['settings', 'Réglages'],
+// 17 pages rangées en rubriques : une ligne de rubriques, puis les pages de la rubrique ouverte.
+// Les identifiants de page restent ceux d'avant (#review, #hunt…) : les liens et go('…') ne changent pas.
+const SECTIONS = [
+  { id: 'accueil', label: 'Accueil', pages: [['home', 'Accueil']] },
+  { id: 'equipe', label: 'Équipe', pages: [
+    ['office', 'Bureau', (s) => (s?.hunt.running ? '●' : null)],
+    ['ines', 'Inès', (s) => s?.ines?.questions || null],
+  ] },
+  { id: 'prospection', label: 'Prospection', pages: [
+    ['hunt', 'Chasse', (s) => (s?.hunt.running ? '…' : null)],
+    ['review', 'À valider', (s) => s?.stats.aValider],
+    ['linkedin', 'LinkedIn', (s) => s?.stats.linkedinAInviter],
+    ['calls', 'À appeler', (s) => s?.stats.aAppeler],
+    ['tracker', 'Suivi', (s) => s?.stats.repondus || null],
+    ['autopilot', 'Autopilote', (s) => (s?.autopilot.running ? 'ON' : null)],
+  ] },
+  { id: 'ventes', label: 'Ventes', pages: [
+    ['appels', 'Appels', (s) => (s?.appels ? (s.appels.sansBrief + s.appels.aAnalyser) || null : null)],
+    ['comptes', 'Comptes'],
+    ['closing', 'Closing'],
+  ] },
+  { id: 'clients', label: 'Clients', pages: [
+    ['gestion', 'Gestion'],
+    ['projets', 'Projets', (s) => (s?.projets ? (s.projets.aLancer + s.projets.aRelire) || null : null)],
+  ] },
+  { id: 'marketing', label: 'Marketing', pages: [
+    ['com', 'Communication', (s) => s?.communication?.aRelire || null],
+    ['marche', 'Marché'],
+  ] },
 ];
+const PAGES = { home: Home, office: Office, ines: Ines, hunt: Hunt, review: Review, linkedin: LinkedIn, calls: Calls, tracker: Tracker, autopilot: Autopilot, appels: Appels, comptes: Comptes, closing: Closing, gestion: Gestion, projets: Projets, com: Com, marche: Marche, settings: Settings };
+const sectionOf = (page) => SECTIONS.find((sec) => sec.pages.some(([id]) => id === page)) || null;
+// #prospection (rubrique) ouvre sa première page ; un identifiant inconnu ramène à l'accueil.
+const pageFromHash = () => {
+  const h = location.hash.slice(1);
+  if (PAGES[h]) return h;
+  return SECTIONS.find((sec) => sec.id === h)?.pages[0][0] || 'home';
+};
+// Dernière page ouverte dans chaque rubrique (on y revient en cliquant la rubrique).
+const DERNIERES = 'qg-dernieres-pages';
+const lireDernieres = () => { try { return JSON.parse(sessionStorage.getItem(DERNIERES)) || {}; } catch { return {}; } };
+const vide = (b) => b === null || b === undefined || b === 0 || b === false || b === '';
 
 export default function App({ user, onLogout }) {
-  const [tab, setTab] = useState(() => location.hash.slice(1) || 'home');
+  const [tab, setTab] = useState(pageFromHash);
+  const [dernieres, setDernieres] = useState(lireDernieres);
   const [status, setStatus] = useState(null);
   const [rules, setRules] = useState(null);
   const [toast, setToast] = useState(null);
@@ -60,9 +84,33 @@ export default function App({ user, onLogout }) {
   }, [refresh]);
 
   const go = (id) => {
-    setTab(id);
-    history.replaceState(null, '', `#${id}`);
+    const page = PAGES[id] ? id : SECTIONS.find((sec) => sec.id === id)?.pages[0][0] || 'home';
+    setTab(page);
+    history.replaceState(null, '', `#${page}`);
   };
+  // Mémorise la page ouverte dans sa rubrique, quelle que soit la façon d'y arriver (clic, lien, adresse).
+  useEffect(() => {
+    if (location.hash.slice(1) !== tab) history.replaceState(null, '', `#${tab}`);
+    const sec = sectionOf(tab);
+    if (!sec) return;
+    setDernieres((d) => {
+      if (d[sec.id] === tab) return d;
+      const n = { ...d, [sec.id]: tab };
+      try { sessionStorage.setItem(DERNIERES, JSON.stringify(n)); } catch { /* navigation privée */ }
+      return n;
+    });
+  }, [tab]);
+  useEffect(() => {
+    const onHash = () => setTab(pageFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  // Sur téléphone, les lignes d'onglets défilent : l'onglet ouvert reste visible.
+  useEffect(() => {
+    document.querySelectorAll('.nav .on, .subnav .on').forEach((el) => el.scrollIntoView({ block: 'nearest', inline: 'center' }));
+  }, [tab]);
+  const section = sectionOf(tab);
+  const Page = PAGES[tab] || Home;
   const ctx = { status, rules, refresh, notify, go };
   const ap = status?.autopilot;
 
@@ -80,39 +128,40 @@ export default function App({ user, onLogout }) {
             <span className="pill"><span className={`dot ${ap?.smtp ? 'on' : 'off'}`} /> E-mail</span>
           </div>
         )}
-        {user && <button className="btn sm ghost" title={user.email} onClick={onLogout}>Déconnexion</button>}
+        <div className="topbar-actions">
+          <button className={`btn sm ghost ${tab === 'settings' ? 'on' : ''}`} aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => go('settings')}>Réglages</button>
+          {user && <button className="btn sm ghost" title={user.email} onClick={onLogout}>Déconnexion</button>}
+        </div>
       </header>
-      <nav className="nav">
-        {TABS.map(([id, label, badge]) => {
-          const b = badge?.(status);
+      <nav className="nav" aria-label="Rubriques">
+        {SECTIONS.map((sec) => {
+          const actif = section?.id === sec.id;
+          const alerte = !actif && sec.pages.some(([, , badge]) => !vide(badge?.(status)));
           return (
-            <button key={id} className={tab === id ? 'on' : ''} onClick={() => go(id)}>
-              {label}
-              {b ? <span className="count">{b}</span> : null}
+            <button key={sec.id} className={actif ? 'on' : ''} aria-current={actif ? 'true' : undefined} onClick={() => go(dernieres[sec.id] || sec.pages[0][0])}>
+              {sec.label}
+              {alerte ? <span className="nav-dot" aria-label="quelque chose à voir" /> : null}
             </button>
           );
         })}
       </nav>
+      {section && section.pages.length > 1 && (
+        <nav className="subnav" aria-label={`Pages : ${section.label}`}>
+          {section.pages.map(([id, label, badge]) => {
+            const b = badge?.(status);
+            return (
+              <button key={id} className={tab === id ? 'on' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => go(id)}>
+                {label}
+                {!vide(b) ? <span className="count">{b}</span> : null}
+              </button>
+            );
+          })}
+        </nav>
+      )}
       {apiError && <div className="notice" style={{ marginTop: 20 }}>{apiError}</div>}
       {rules && (
         <main className="page">
-          {tab === 'home' && <Home {...ctx} />}
-          {tab === 'office' && <Office {...ctx} />}
-          {tab === 'ines' && <Ines {...ctx} />}
-          {tab === 'hunt' && <Hunt {...ctx} />}
-          {tab === 'review' && <Review {...ctx} />}
-          {tab === 'linkedin' && <LinkedIn {...ctx} />}
-          {tab === 'calls' && <Calls {...ctx} />}
-          {tab === 'tracker' && <Tracker {...ctx} />}
-          {tab === 'autopilot' && <Autopilot {...ctx} />}
-          {tab === 'closing' && <Closing {...ctx} />}
-          {tab === 'appels' && <Appels {...ctx} />}
-          {tab === 'comptes' && <Comptes {...ctx} />}
-          {tab === 'projets' && <Projets {...ctx} />}
-          {tab === 'com' && <Com {...ctx} />}
-          {tab === 'gestion' && <Gestion {...ctx} />}
-          {tab === 'marche' && <Marche {...ctx} />}
-          {tab === 'settings' && <Settings {...ctx} />}
+          <Page {...ctx} />
         </main>
       )}
       <div className="footer-line">
