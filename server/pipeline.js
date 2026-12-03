@@ -10,6 +10,7 @@ import { secteurById, secteurFromNaf } from './sectors.js';
 import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, BESOINS } from './rules.js';
 import { smsConfigured } from './sms.js';
 import { runEtude } from './marche.js';
+import { garderJoignables } from './adresses.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -106,7 +107,8 @@ export async function enrich(company, { siteUrl = null, log } = {}) {
     siteInfo = await findWebsite(company, log);
   }
   const a = siteInfo.audit && !siteInfo.audit.error ? siteInfo.audit : null;
-  const emails = a ? rankEmails(a.emails, a.domain, company.dirigeant) : [];
+  // Adresses classées, sans celles dont le domaine ne reçoit sûrement pas d'e-mails (elles reviendraient en erreur).
+  const emails = a ? await garderJoignables(rankEmails(a.emails, a.domain, company.dirigeant)) : [];
   const p = {
     ...company,
     secteur,
@@ -155,7 +157,7 @@ export async function refresh(id, { rewrite = false, reaudit = false } = {}) {
   if (reaudit && p.site) {
     try {
       const audit = await auditSite(p.site);
-      const emails = rankEmails([...(p.emails || []), ...audit.emails], audit.domain, p.dirigeant);
+      const emails = await garderJoignables(rankEmails([...(p.emails || []), ...audit.emails], audit.domain, p.dirigeant));
       Object.assign(patch, { audit, site: audit.finalUrl, emails, phones: [...new Set([...(p.phones || []), ...audit.phones])] });
       if (!p.email && emails[0]) Object.assign(patch, { email: emails[0], email_source: 'site' });
       if (!p.telephone && audit.phones[0]) patch.telephone = audit.phones[0];

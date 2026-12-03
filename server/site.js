@@ -1,6 +1,7 @@
 // Lecture et audit d'un site web : ce qui se voit depuis l'extérieur (mobile, HTTPS, âge, formulaires,
 // outils déjà en place) et les coordonnées publiées (e-mails, téléphones, SIREN).
 import * as cheerio from 'cheerio';
+import { estPrestataire } from './adresses.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const MAX_BYTES = 3_000_000;
@@ -94,10 +95,11 @@ const GENERIC_LOCAL = /^(contact|info|infos|accueil|bonjour|hello|agence|commerc
 const NO_PROSPECT = /^(no-?reply|ne-?pas-?repondre|rgpd|dpo|privacy|webmaster|support|recrutement|rh|jobs|compta|comptabilite|facturation)@/i;
 
 // Classe les e-mails : adresse du domaine de l'entreprise d'abord, adresse « contact@ » ensuite, messageries grand public en dernier.
+// Les adresses de prestataires (créateur du site, hébergeur…) sont écartées.
 export function rankEmails(emails, domain, dirigeant) {
   const nomDir = dirigeant?.nom ? dirigeant.nom.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '') : null;
   const score = (e) => {
-    if (NO_PROSPECT.test(e)) return -10;
+    if (NO_PROSPECT.test(e) || estPrestataire(e)) return -10;
     let s = 0;
     const host = e.split('@')[1];
     if (domain && (host === domain || host.endsWith(`.${domain}`))) s += 10;

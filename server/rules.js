@@ -1,6 +1,7 @@
 // Règles de prospection de SK Automation : besoins détectés, score, messages types, validateur, relances, script d'appel.
 // Tout est déterministe (pas d'IA ici) : l'outil marche même sans clé IA.
 import { secteurById, OFFRES } from './sectors.js';
+import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL } from './adresses.js';
 
 // ---------- Besoins ----------
 // poids : importance dans le score. mention : le besoin peut servir d'accroche dans le premier message.
@@ -213,6 +214,19 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   add('destinataire', !!p.email, p.email ? `Destinataire : ${p.email}` : 'Aucune adresse e-mail (passer en « À appeler » ou en saisir une)');
   const domaine = (p.email || '').split('@')[1];
   add('opposition', !opposition.some((o) => o === p.email || o === domaine), "Adresse absente de la liste d'opposition");
+  if (p.email) {
+    add('prestataire', !estPrestataire(p.email), estPrestataire(p.email)
+      ? `Adresse d'un prestataire du site (${domaineEmail(p.email)}), pas de l'entreprise : chercher la bonne adresse ou passer en « À appeler »`
+      : "Adresse de l'entreprise, pas d'un prestataire du site");
+    // Adresse trouvée sur le site mais sur un autre domaine que celui du site : souvent une autre agence du groupe, un
+    // partenaire ou une faute de frappe. À vérifier avant envoi (pas d'approbation automatique).
+    const siteDomaine = p.audit?.domain || (() => { try { return new URL(p.site).hostname.replace(/^www\./, ''); } catch { return null; } })();
+    if (p.email_source === 'site' && siteDomaine && !FREE_MAIL.test(p.email) && !estPrestataire(p.email)) {
+      add('domaine_email', memeEntreprise(p.email, siteDomaine), memeEntreprise(p.email, siteDomaine)
+        ? `Adresse sur le domaine du site (${siteDomaine})`
+        : `Adresse hors du site de l'entreprise (${domaineEmail(p.email)} ≠ ${siteDomaine}) : vérifier que c'est bien la sienne`, 'warning');
+    }
+  }
   add('objet', objet && objet.length <= 70 && objet !== objet.toUpperCase(), 'Objet présent, court (70 caractères max), pas en majuscules');
   add('longueur', n >= 50 && n <= 170, `Longueur : ${n} mots (50 à 170)`);
   add('vouvoiement', !TUTOIEMENT.test(body), 'Vouvoiement');

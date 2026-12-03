@@ -12,6 +12,7 @@ import { ronde } from './supervision.js';
 import { traiterReponses } from './ines.js';
 import { demanderEtude } from './marche.js';
 import { aiInfo } from './ai/providers.js';
+import { domaineRecoitMails, domaineEmail } from './adresses.js';
 
 const INBOX_EVERY_MS = 15 * 60_000;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -105,6 +106,13 @@ export async function sendFirst(p, { force = false } = {}) {
   if (await db.domainAlreadyContacted(p.email, p.id)) {
     await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: 'Entreprise déjà contactée (même domaine)' }, 'Écarté : domaine déjà contacté');
     throw new Error('Une autre adresse de cette entreprise a déjà été contactée');
+  }
+  // Dernier contrôle avant d'écrire : un domaine qui ne reçoit pas d'e-mails ferait revenir le message en erreur
+  // (et abîmerait la réputation de la boîte). La fiche repart en relecture avec la raison.
+  if ((await domaineRecoitMails(domaineEmail(p.email))) === false) {
+    const raison = `Adresse invalide : le domaine ${domaineEmail(p.email)} n'existe pas ou ne reçoit pas d'e-mails (corriger l'adresse ou passer en « À appeler »)`;
+    await db.updateProspect(p.id, { statut: 'a_valider', validation: { ...validation, ok: false, errors: [raison, ...validation.errors] } }, `Envoi annulé : ${p.email} ne peut pas recevoir d'e-mails`);
+    throw new Error(raison);
   }
   if (s.dryRun && !force) {
     await sendEmail({ to: fromAddress(), subject: `[TEST → ${p.email}] ${p.objet}`, text: p.message, senderName: senderName(s) });
@@ -217,7 +225,7 @@ async function sendStep(s, now) {
     } catch (err) {
       await db.log(`${action.p.nom} : ${err.message}`, 'error');
       if (/auth|login|credentials|535|534/i.test(err.message)) await stop(`la boîte d'envoi refuse la connexion (${err.message})`);
-      else if (!/non conforme|opposition|déjà été contactée/.test(err.message)) await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message }, `Erreur d'envoi : ${err.message}`);
+      else if (!/non conforme|opposition|déjà été contactée|Adresse invalide/.test(err.message)) await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message }, `Erreur d'envoi : ${err.message}`);
     }
     await db.setState('autopilot', { nextAt: Date.now() + rand(s.minDelayMin, s.maxDelayMin) * 60_000 });
   } finally {
