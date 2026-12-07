@@ -6,12 +6,15 @@ import { needsWorker, routines } from '../../server/autopilot.js';
 
 export default async (req, context) => {
   const siteUrl = context?.site?.url || process.env.URL;
-  // Factures d'abonnement et ronde de la superviseure : rapides, faites ici sans réveiller le worker.
-  await routines({ baseUrl: siteUrl }).catch((err) => console.error('routines :', err.message));
+  // Le worker d'abord : si les routines sont longues (relectures d'Inès) et que la fonction est coupée à sa limite
+  // de temps, les envois et la relève du courrier ne sont plus retardés.
   const reason = await needsWorker().catch((err) => `vérification impossible (${err.message})`);
-  if (!reason) return;
-  const res = await fetch(`${siteUrl}/.netlify/functions/worker`, { method: 'POST', headers: { 'x-worker-secret': workerSecret() } });
-  console.log(`worker (${reason}) : ${res.status}`);
+  if (reason) {
+    const res = await fetch(`${siteUrl}/.netlify/functions/worker`, { method: 'POST', headers: { 'x-worker-secret': workerSecret() } });
+    console.log(`worker (${reason}) : ${res.status}`);
+  }
+  // Factures d'abonnement et ronde de la superviseure : faites ici sans réveiller le worker.
+  await routines({ baseUrl: siteUrl }).catch((err) => console.error('routines :', err.message));
 };
 
 export const config = { schedule: '*/5 6-19 * * 1-5' };

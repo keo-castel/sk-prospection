@@ -79,8 +79,11 @@ export default function App({ user, onLogout }) {
   useEffect(() => {
     api.get('/rules').then(setRules).catch((e) => setApiError(e.message));
     refresh();
-    const t = setInterval(refresh, 8000);
-    return () => clearInterval(t);
+    // Onglet caché : on n'interroge plus le serveur (chaque appel consomme du quota) ; on rattrape au retour.
+    const t = setInterval(() => { if (!document.hidden) refresh(); }, 8000);
+    const retour = () => { if (!document.hidden) refresh(); };
+    document.addEventListener('visibilitychange', retour);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', retour); };
   }, [refresh]);
 
   const go = (id) => {

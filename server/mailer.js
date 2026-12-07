@@ -56,15 +56,68 @@ export async function sendEmail({ to, subject, text, inReplyTo = null, senderNam
 
 // ---------- Réponses et e-mails non distribués ----------
 
-const STOP_RE = /\b(stop|désinscri|desinscri|ne plus (?:me )?(?:contacter|écrire|recevoir)|pas intéressé|pas interesse|retirez|unsubscribe)\b/i;
+// Demande d'arrêt : « stop », désinscription, « plus intéressé »… en mots entiers, lettres accentuées comprises
+// (l'ancienne règle manquait « désinscrire », « désinscription » et « pas intéressé. »).
+const STOP_RE = /(?<![\p{L}\p{N}])(?:stop|d[ée]sinscri\p{L}*|d[ée]sabonn\p{L}*|ne plus (?:me |nous )?(?:contacter|[ée]crire|recevoir|solliciter|d[ée]marcher)|pas int[ée]ress[ée]e?s?|retirez|unsubscribe)(?![\p{L}\p{N}])/iu;
+// Objet réduit à un mot d'arrêt : c'est ce qu'envoie le bouton « Se désabonner » de Gmail ou d'Outlook (corps vide).
+const OBJET_STOP_RE = /^(?:(?:re|tr|fwd?)\s*:\s*)*(?:stop|unsubscribe|d[ée]sinscri\p{L}*|d[ée]sabonn\p{L}*)[\s.!]*$/iu;
 
-function textFromSource(src) {
-  const raw = src.toString('utf8');
-  const body = raw.split(/\r?\n\r?\n/).slice(1).join('\n');
-  // Décodage sommaire du quoted-printable ; on coupe la citation de notre message.
-  const decoded = body.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
-  const cut = decoded.split(/\n(?:Le .{5,80} a écrit|On .{5,80} wrote|-{2,} ?Original|De ?: )/)[0];
-  return cut.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1200);
+const octets = (s) => s.replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+const jeu = (cs) => (/8859|1252|latin/i.test(cs || '') ? 'latin1' : 'utf8');
+
+function enTetes(bloc) {
+  const h = {};
+  for (const l of bloc.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
+    const m = l.match(/^([\w-]+):\s*(.*)$/);
+    if (m && !(m[1].toLowerCase() in h)) h[m[1].toLowerCase()] = m[2];
+  }
+  return h;
+}
+
+// Mots encodés des en-têtes (« =?UTF-8?B?…?= », « =?UTF-8?Q?…?= »).
+const motsEncodes = (s) => s.replace(/=\?([\w-]+)\?([BQ])\?([^?]*)\?=/gi, (_, cs, enc, t) => (enc.toUpperCase() === 'B'
+  ? Buffer.from(t, 'base64') : Buffer.from(octets(t.replace(/_/g, ' ')), 'latin1')).toString(jeu(cs)));
+
+// Première partie texte d'un message (texte brut de préférence, sinon HTML), décodée selon son encodage.
+// brut : le message lu octet par octet (latin1), pour ne pas abîmer les accents avant le décodage.
+function partieTexte(brut, niveau = 0) {
+  const i = brut.search(/\r?\n\r?\n/);
+  const h = enTetes(i < 0 ? brut : brut.slice(0, i));
+  const corps = i < 0 ? '' : brut.slice(i).replace(/^\r?\n\r?\n/, '');
+  const type = h['content-type'] || 'text/plain';
+  const limite = type.match(/boundary="?([^";]+)"?/i);
+  if (/^multipart\//i.test(type) && limite && niveau < 4) {
+    let html = null;
+    for (const part of corps.split(`--${limite[1]}`).slice(1)) {
+      if (part.startsWith('--')) break;
+      const r = partieTexte(part.replace(/^\r?\n/, ''), niveau + 1);
+      if (r && !r.html) return r;
+      if (r && !html) html = r;
+    }
+    return html;
+  }
+  if (!/^text\//i.test(type)) return null;
+  const cte = (h['content-transfer-encoding'] || '').toLowerCase();
+  const buf = cte.includes('base64') ? Buffer.from(corps.replace(/\s+/g, ''), 'base64')
+    : Buffer.from(cte.includes('quoted') ? octets(corps.replace(/=\r?\n/g, '')) : corps, 'latin1');
+  return { texte: buf.toString(jeu((type.match(/charset="?([^";\s]+)/i) || [])[1])), html: /html/i.test(type) };
+}
+
+// Lit une réponse : objet, début du texte (sans la citation de notre message), demande d'arrêt, réponse automatique.
+export function lireReponse(source) {
+  const brut = Buffer.isBuffer(source) ? source.toString('latin1') : Buffer.from(String(source), 'utf8').toString('latin1');
+  const i = brut.search(/\r?\n\r?\n/);
+  const h = enTetes(i < 0 ? brut : brut.slice(0, i));
+  const sujet = motsEncodes(h.subject || '').trim();
+  const p = partieTexte(brut);
+  let texte = p?.texte || '';
+  if (p?.html) texte = texte.replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>|<\/(?:p|div)>/gi, '\n');
+  const cut = texte.split(/\n(?:Le .{5,80} a écrit|On .{5,80} wrote|-{2,} ?Original|De ?: )/)[0];
+  const extrait = cut.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1200);
+  // Réponse automatique (absence, accusé de réception) : ce n'est pas une réponse du prospect.
+  const auto = /auto-(?:replied|generated|notified)/i.test(h['auto-submitted'] || '') || 'x-autoreply' in h || 'x-autorespond' in h
+    || /auto[_-]?reply/i.test(h.precedence || '');
+  return { sujet, extrait, stop: OBJET_STOP_RE.test(sujet) || STOP_RE.test(extrait.slice(0, 300)), auto };
 }
 
 // Cherche dans la boîte de réception les réponses des prospects contactés, et les e-mails revenus en erreur.
@@ -86,10 +139,14 @@ export async function checkInbox(prospects) {
     const since = new Date(Math.min(...prospects.map((p) => new Date(p.date_envoi).getTime())));
     for (const p of prospects) {
       const uids = await client.search({ from: p.email, since: new Date(p.date_envoi) }, { uid: true });
-      if (uids && uids.length) {
-        const msg = await client.fetchOne(String(uids[uids.length - 1]), { source: true }, { uid: true });
-        const extrait = msg?.source ? textFromSource(msg.source) : '';
-        replies.push({ id: p.id, extrait, stop: STOP_RE.test(extrait.slice(0, 300)) });
+      // Du plus récent au plus ancien : une demande d'arrêt compte toujours ; une réponse automatique (absence)
+      // n'est pas une réponse, les relances continuent.
+      for (const uid of (uids || []).slice(-3).reverse()) {
+        const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
+        const r = msg?.source ? lireReponse(msg.source) : { extrait: '', stop: false, auto: false };
+        if (r.auto && !r.stop) continue;
+        replies.push({ id: p.id, extrait: r.extrait || r.sujet || '', stop: r.stop });
+        break;
       }
     }
     // Rapports de non-distribution : on retrouve l'adresse du prospect dans le corps.

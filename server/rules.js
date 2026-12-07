@@ -169,18 +169,27 @@ export function relanceText(p, n, sender = DEFAULT_SENDER) {
 }
 
 // Numéro de la prochaine relance due (1 ou 2), ou 0.
+function joursDepuisDerniereRelance(p, now) {
+  const d = (p.relances || []).at(-1)?.date;
+  return d ? (now - new Date(d)) / 86400000 : Infinity;
+}
+
 export function relanceDue(p, now = new Date()) {
   if (!['envoye', 'relance'].includes(p.statut) || !p.date_envoi || p.a_repondu) return 0;
   const n = (p.relances || []).length;
   if (n >= RELANCE_JOURS.length) return 0;
   const jours = (now - new Date(p.date_envoi)) / 86400000;
-  return jours >= RELANCE_JOURS[n] ? n + 1 : 0;
+  if (jours < RELANCE_JOURS[n]) return 0;
+  // Après une pause (vacances, arrêt de sécurité), les relances ne s'enchaînent pas : l'écart prévu est respecté.
+  if (n && joursDepuisDerniereRelance(p, now) < RELANCE_JOURS[n] - RELANCE_JOURS[n - 1]) return 0;
+  return n + 1;
 }
 
 // Plus de réponse après la dernière relance : on arrête.
 export function doitStopper(p, now = new Date()) {
   return ['envoye', 'relance'].includes(p.statut) && !p.a_repondu && (p.relances || []).length >= RELANCE_JOURS.length
-    && (now - new Date(p.date_envoi)) / 86400000 >= STOP_APRES_JOURS;
+    && (now - new Date(p.date_envoi)) / 86400000 >= STOP_APRES_JOURS
+    && joursDepuisDerniereRelance(p, now) >= STOP_APRES_JOURS - RELANCE_JOURS.at(-1);
 }
 
 // ---------- Script d'appel (prospects sans e-mail) ----------

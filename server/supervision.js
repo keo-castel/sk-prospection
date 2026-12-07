@@ -49,6 +49,9 @@ export async function bilan() {
 
 // Une ronde : alertes (sans répéter la même dans les 6 heures) et bilan du soir.
 export async function ronde({ local, settings }) {
+  // L'heure de la ronde est notée tout de suite : si elle est longue ou coupée en route, elle ne recommence pas
+  // cinq minutes plus tard (relectures payées deux fois, alertes et bilan en double) mais à l'heure suivante.
+  await db.setState('supervision', { derniereRonde: Date.now() });
   // Le travail de relais d'abord : relire et valider ce qui est sans risque, poser les questions.
   await travail().catch((err) => db.activity('superviseur', `Ronde interrompue : ${err.message.slice(0, 120)}`, 'error'));
   const st = await db.getState('supervision');
@@ -61,9 +64,8 @@ export async function ronde({ local, settings }) {
   }
   if (!nouvelles.length && Math.random() < 0.35) await db.activity('superviseur', 'Ronde terminée : tout tourne, rien à signaler 👌');
   const patch = { derniereRonde: now, dejaDit: Object.fromEntries(Object.entries(deja).filter(([, t]) => now - t < 24 * 3600_000)) };
-  if (local.hour >= settings.activeTo - 0.5 && st.bilanDate !== local.ymd) {
-    await db.activity('superviseur', await bilan());
-    patch.bilanDate = local.ymd;
-  }
+  const faireBilan = local.hour >= settings.activeTo - 0.5 && st.bilanDate !== local.ymd;
+  if (faireBilan) patch.bilanDate = local.ymd;
   await db.setState('supervision', patch);
+  if (faireBilan) await db.activity('superviseur', await bilan());
 }

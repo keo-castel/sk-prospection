@@ -134,6 +134,8 @@ route('POST', '/prospects/:id/reaudit', ({ params, body }) => pipeline.refresh(p
 
 route('POST', '/prospects/:id/approve', async ({ params, body }) => {
   const p = await mustGet(params.id);
+  // Écran resté ouvert : une fiche déjà envoyée (ou qui a répondu) ne repasse jamais en « approuvé ».
+  if (p.date_envoi || !['a_valider', 'approuve'].includes(p.statut)) throw fail(409, 'Cette fiche a déjà été traitée (message envoyé ou fiche sortie de la file) : recharge la page');
   const { objet, message, sms, raisons = [] } = body;
   const patch = {};
   if (objet != null) patch.objet = objet;
@@ -177,6 +179,9 @@ route('POST', '/prospects/:id/send', async ({ params }) => {
 route('POST', '/prospects/:id/relance', async ({ params }) => {
   const p = await mustGet(params.id);
   if (!p.email || !p.date_envoi) throw fail(400, 'Aucun e-mail envoyé à relancer');
+  if (!['envoye', 'relance'].includes(p.statut) || p.a_repondu) throw fail(409, 'Cette conversation est terminée ou a reçu une réponse : pas de relance');
+  const dernier = Math.max(new Date(p.date_envoi).getTime(), ...(p.relances || []).map((r) => new Date(r.date).getTime()));
+  if (Date.now() - dernier < 24 * 3600_000) throw fail(409, 'Un message est déjà parti il y a moins de 24 heures');
   await autopilot.sendRelance(p);
   return db.getProspect(p.id);
 });
@@ -314,7 +319,7 @@ route('POST', '/gestion/devis', ({ body }) => gestion.saveDevis(body));
 route('PATCH', '/gestion/devis/:id', ({ params, body }) => gestion.saveDevis(body, params.id));
 route('POST', '/gestion/devis/:id/send', ({ params, body }) => gestion.sendDevis(params.id, { baseUrl: body.baseUrl, email: body.email !== false }));
 route('POST', '/gestion/devis/:id/duplicate', ({ params }) => gestion.duplicateDevis(params.id));
-route('POST', '/gestion/devis/:id/refuse', async ({ params }) => db.store().docUpdate((await gestion.getDocument(params.id)).id, { statut: 'refuse' }));
+route('POST', '/gestion/devis/:id/refuse', ({ params }) => gestion.refuserDevis(params.id));
 route('POST', '/gestion/devis/:id/solde', ({ params }) => gestion.factureSolde(params.id));
 route('POST', '/gestion/devis/:id/abonnement', ({ params, body }) => gestion.setAbonnement(params.id, body));
 

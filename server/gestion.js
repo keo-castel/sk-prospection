@@ -160,6 +160,15 @@ export function lienPublic(doc, baseUrl) {
   return `${(baseUrl || '').replace(/\/$/, '')}/${doc.type === 'devis' ? 'signer' : 'doc'}/${doc.token}`;
 }
 
+// Devis refusé par le client : seulement tant qu'il n'est pas signé (un écran resté ouvert ne doit pas défaire
+// un devis signé, dont le contrat et la facture d'acompte existent déjà).
+export async function refuserDevis(id) {
+  const d = await getDocument(id);
+  if (d.type !== 'devis') throw fail(400, "Ce n'est pas un devis");
+  if (!['brouillon', 'envoye'].includes(d.statut)) throw fail(409, d.statut === 'signe' ? 'Ce devis est déjà signé : recharge la page' : 'Ce devis est déjà classé');
+  return db.store().docUpdate(d.id, { statut: 'refuse' });
+}
+
 // Envoi du devis : numéro définitif, lien privé de signature, e-mail au client si la boîte est branchée.
 export async function sendDevis(id, { baseUrl, email = true } = {}) {
   let d = await getDocument(id);

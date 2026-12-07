@@ -254,12 +254,19 @@ export async function startHunt(params = {}) {
   const perPair = Math.ceil(max / Math.max(1, pairs.length));
   const queue = [];
   const seen = new Set();
+  // Chaque couple secteur × zone reprend à la page où la chasse précédente s'était arrêtée : repartir chaque jour
+  // de la première page épuisait la chasse après les 250 premières entreprises, alors que l'annuaire en liste d'autres.
+  const curseurs = { ...(await db.getState('huntCurseurs')) };
   for (const { sec, zone } of pairs) {
+    const cle = `${sec.id}|${JSON.stringify(zone.params)}|${(tranches || []).join(',')}`;
+    let page = Math.max(1, +curseurs[cle] || 1);
     let got = 0;
-    for (let page = 1; got < perPair && page <= 10; page++) {
-      if (page === 1) await db.activity('chasseur', `Je fouille l'annuaire : ${sec.label.toLowerCase()} · ${zone.label}…`);
+    for (let lues = 0; got < perPair && lues < 10; lues++) {
+      if (lues === 0) await db.activity('chasseur', `Je fouille l'annuaire : ${sec.label.toLowerCase()} · ${zone.label}…`);
       const r = await searchCompanies({ naf: sec.naf, zoneParams: zone.params, tranches, page });
-      if (page === 1) log.push(logLine(`${sec.label} · ${zone.label} : ${r.total} entreprises actives dans l'annuaire`));
+      if (lues === 0) log.push(logLine(`${sec.label} · ${zone.label} : ${r.total} entreprises actives dans l'annuaire`));
+      // L'annuaire a rétréci depuis la dernière fois : on repart du début.
+      if (page > 1 && page > r.totalPages) { page = 1; curseurs[cle] = 1; continue; }
       const fresh = r.results.filter((c) => c.siren && !seen.has(c.siren));
       const known = await db.knownSirens(fresh.map((c) => c.siren));
       for (const c of fresh) {
@@ -269,9 +276,19 @@ export async function startHunt(params = {}) {
         queue.push({ ...c, secteur: sec.id });
         got++;
       }
-      if (page >= r.totalPages) break;
+      if (page >= r.totalPages) {
+        // Tout l'annuaire a été vu pour ce couple : la prochaine chasse repart du début (nouvelles entreprises).
+        // (Si la part a été atteinte sur cette dernière page, on la relira d'abord : elle n'est peut-être pas finie.)
+        curseurs[cle] = got < perPair ? 1 : page;
+        if (got < perPair) log.push(logLine(`${sec.label} · ${zone.label} : annuaire parcouru jusqu'au bout pour cette zone (élargis les zones ou les secteurs pour en trouver d'autres)`));
+        break;
+      }
+      // Part atteinte au milieu d'une page : on la relira (les entreprises déjà connues sont sautées).
+      if (got < perPair) page++;
+      curseurs[cle] = page;
     }
   }
+  await db.setState('huntCurseurs', curseurs);
   const work = queue.slice(0, max);
   log.push(logLine(`${work.length} nouvelles entreprises à analyser`));
   await db.activity('chasseur', work.length ? `${work.length} nouvelles entreprises trouvées, je les passe à l'équipe` : 'Aucune nouvelle entreprise dans cette zone');

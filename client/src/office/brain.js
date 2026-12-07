@@ -188,7 +188,7 @@ export function useOfficeBrain() {
       } catch { /* hors ligne : on réessaie au prochain tour */ }
     };
     load();
-    const poll = setInterval(load, 2500);
+    const poll = setInterval(() => { if (!document.hidden) load(); }, 2500);
     const idle = setInterval(() => {
       const t = Date.now();
       setNow(t);

@@ -125,6 +125,12 @@ test('corrections : renvoyées à Karim dans une nouvelle session', async () => 
   assert.match(body.text, /Logo et photos : télécharge-les et utilise-les/);
   assert.match(body.text, /deploy-preview-<numéro de la pull request>--sk-clients-apercus\.netlify\.app/);
   assert.equal(p.sessions.length, 2);
+  // Retouches très longues : la consigne est coupée à sa limite, mais l'adresse de retour reste toujours à la fin
+  // (sans elle, Karim ne préviendrait pas Le QG).
+  await projets.setStatut(projet.id, 'a_relire');
+  await projets.lancer(projet.id, { fetchImpl, baseUrl: 'https://le-qg.test', corrections: 'Reprendre le texte de la page. '.repeat(2000) });
+  assert.ok(body.text.length <= 32000);
+  assert.match(body.text, /Adresse de retour : https:\/\/le-qg\.test\/api\/public\/projets\/[A-Za-z0-9_-]{30,}\/termine$/);
   await projets.setStatut(projet.id, 'a_relire');
 });
 

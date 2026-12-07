@@ -409,7 +409,7 @@ export async function lancer(id, { baseUrl = process.env.URL || '', corrections 
   if (sources != null) p = await maj(id, { sources: nettoyerSources(sources) });
   const url = retour(p, baseUrl);
   const base = baseUrl ? baseUrl.replace(/\/$/, '') : '';
-  const text = [
+  const corps = [
     p.texte,
     corr ? `\n## Retouches demandées (elles priment sur le cahier des charges ci-dessus ; la branche projet/${p.slug} et la pull request existent déjà : reprends-les)\n${corr}` : '',
     p.sources?.length && base ? `\n## Identité actuelle du client (point de départ, sans qu'on ait à le demander)
@@ -424,14 +424,18 @@ ${p.sources.map((s) => `- ${s}`).join('\n')}
 - Instagram et Facebook renvoient une page de connexion aux programmes : ne les force pas ; prends les visuels du site et note dans LIVRAISON.md ce qu'il reste à vérifier sur ces comptes.` : '',
     `\n## Aperçu à tester
 Dès que la pull request est ouverte ou mise à jour, Netlify publie un aperçu gratuit : https://deploy-preview-<numéro de la pull request>--${siteApercus()}.netlify.app (Le QG l'affiche tout seul). Mets ce lien dans la description de la pull request.`,
-    url ? `\nAdresse de retour : ${url}` : '',
-  ].join('\n').slice(0, 32000);
+  ].join('\n');
+  // L'adresse de retour ferme toujours la consigne : un cahier des charges très long ne peut plus la faire sauter
+  // (sans elle, Karim ne prévient pas Le QG et le projet reste « lancé »).
+  const fin = url ? `\n\nAdresse de retour : ${url}` : '';
+  const text = corps.slice(0, 32000 - fin.length) + fin;
   let res;
   try {
     res = await fetchImpl(b.fireUrl, {
       method: 'POST',
       headers: { Authorization: `Bearer ${b.token}`, 'anthropic-beta': 'experimental-cc-routine-2026-04-01', 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(20_000),
     });
   } catch (err) {
     throw fail(502, `Claude Code ne répond pas (${err.message})`);

@@ -76,9 +76,14 @@ export async function stop(reason = null) {
 // ---------- Envois ----------
 const senderName = (s) => [s.sender.nom, s.sender.societe].filter(Boolean).join(' · ');
 
-// Premier message (e-mail ou SMS). force : envoi manuel immédiat (hors plages et délais, mais jamais hors règles).
+// Premier message (e-mail ou SMS). force : envoi manuel immédiat (hors plages et délais, mais jamais hors règles,
+// et jamais hors mode test : en mode test, aucun prospect ne reçoit rien, même avec « Envoyer maintenant »).
 export async function sendFirst(p, { force = false } = {}) {
   const s = await db.settings();
+  // La fiche est relue à l'instant : un écran resté ouvert ou une réponse tardive ne doit jamais faire repartir
+  // un message déjà envoyé (ni écrire à quelqu'un qui a répondu, refusé, ou été écarté entre-temps).
+  p = (await db.getProspect(p.id)) || p;
+  if (p.date_envoi || !['approuve', 'a_valider'].includes(p.statut)) throw new Error('Déjà envoyé ou plus en attente : rien ne part');
   p = await signatureAJour(p);
   const validation = await validate(p);
   if (!validation.ok) {
@@ -88,7 +93,7 @@ export async function sendFirst(p, { force = false } = {}) {
   if (p.canal === 'sms') {
     const to = mobileOf(p);
     if (await db.isOpposed(to)) throw new Error("Numéro dans la liste d'opposition");
-    if (s.dryRun && !force) {
+    if (s.dryRun) {
       await db.updateProspect(p.id, { test_at: new Date().toISOString() }, 'SMS simulé (mode test)');
       await db.log(`[TEST] SMS pour ${p.nom} (${to}) : ${p.sms}`);
       return { test: true };
@@ -115,7 +120,7 @@ export async function sendFirst(p, { force = false } = {}) {
     await db.updateProspect(p.id, { statut: 'a_valider', validation: { ...validation, ok: false, errors: [raison, ...validation.errors] } }, `Envoi annulé : ${p.email} ne peut pas recevoir d'e-mails`);
     throw new Error(raison);
   }
-  if (s.dryRun && !force) {
+  if (s.dryRun) {
     await sendEmail({ to: fromAddress(), subject: `[TEST → ${p.email}] ${p.objet}`, text: p.message, senderName: senderName(s) });
     await db.updateProspect(p.id, { test_at: new Date().toISOString() }, 'E-mail de test envoyé dans ta boîte');
     await db.log(`[TEST] E-mail pour ${p.nom} envoyé dans ta boîte (${p.email} n'a rien reçu)`);
@@ -149,6 +154,17 @@ export async function sendRelance(p) {
   await db.log(`Relance ${n} envoyée à ${p.nom}`);
   await db.activity('facteur', `Relance ${n} envoyée à ${p.nom}`);
   return r;
+}
+
+// Erreur d'envoi : 'regle' (déjà traitée par sendFirst), 'connexion' (identifiants refusés), 'passagere' (panne ou
+// refus temporaire : on réessaiera), 'refus' (le destinataire est refusé : la fiche passe en erreur).
+// On se fie aux codes de la bibliothèque d'envoi, pas au texte (une adresse contenant « auth » ne met plus en pause).
+export function genreErreurEnvoi(err) {
+  if (/non conforme|opposition|déjà été contactée|Adresse invalide|Déjà envoyé/.test(err.message || '')) return 'regle';
+  const rc = +err.responseCode || 0;
+  if (err.code === 'EAUTH' || rc === 534 || rc === 535) return 'connexion';
+  if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'EDNS', 'ECONNRESET', 'ECONNREFUSED', 'ETLS'].includes(err.code) || (rc >= 400 && rc < 500)) return 'passagere';
+  return 'refus';
 }
 
 const recentlyTested = (p) => p.test_at && Date.now() - new Date(p.test_at) < 20 * 3600_000;
@@ -205,7 +221,9 @@ export async function syncInbox() {
   const lastSent = (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 20 })).filter((p) => p.canal !== 'sms');
   const rate = lastSent.length ? lastSent.filter((p) => p.bounce).length / lastSent.length : 0;
   const st = await db.getState('autopilot');
-  if (st.running && lastSent.length >= 10 && rate > (await db.settings()).maxBounceRate) {
+  // Seulement quand cette relève a trouvé de nouveaux retours : sinon, après correction des adresses et reprise,
+  // les mêmes anciens retours remettaient l'autopilote en pause un quart d'heure plus tard.
+  if (bounces.length && st.running && lastSent.length >= 10 && rate > (await db.settings()).maxBounceRate) {
     await stop(`${Math.round(rate * 100)} % des derniers e-mails sont revenus en erreur : vérifie la qualité des adresses avant de reprendre`);
   }
   return { replies: replies.length, bounces: bounces.length };
@@ -218,15 +236,25 @@ async function sendStep(s, now) {
   if (!(await db.lock('send', 120))) return;
   try {
     const action = await nextAction();
-    if (!action) return;
+    if (!action) {
+      // Rien à envoyer : on ne réveille pas le worker toutes les cinq minutes pour rien.
+      await db.setState('autopilot', { nextAt: Date.now() + 15 * 60_000 });
+      return;
+    }
     try {
       if (action.type === 'relance') await sendRelance(action.p);
       else await sendFirst(action.p);
-      await db.setState('autopilot', { lastAction: { date: new Date().toISOString(), type: action.type, nom: action.p.nom } });
+      await db.setState('autopilot', { lastAction: { date: new Date().toISOString(), type: action.type, nom: action.p.nom }, pannes: 0 });
     } catch (err) {
       await db.log(`${action.p.nom} : ${err.message}`, 'error');
-      if (/auth|login|credentials|535|534/i.test(err.message)) await stop(`la boîte d'envoi refuse la connexion (${err.message})`);
-      else if (!/non conforme|opposition|déjà été contactée|Adresse invalide/.test(err.message)) await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message }, `Erreur d'envoi : ${err.message}`);
+      const genre = genreErreurEnvoi(err);
+      if (genre === 'connexion') await stop(`la boîte d'envoi refuse la connexion (${err.message})`);
+      else if (genre === 'passagere') {
+        // Panne passagère de la boîte d'envoi : la fiche reste en file et repartira ; trois pannes de suite, on s'arrête.
+        const pannes = (st.pannes || 0) + 1;
+        await db.setState('autopilot', { pannes });
+        if (pannes >= 3) await stop(`la boîte d'envoi ne répond pas (${err.message})`);
+      } else if (genre === 'refus') await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message }, `Erreur d'envoi : ${err.message}`);
     }
     await db.setState('autopilot', { nextAt: Date.now() + rand(s.minDelayMin, s.maxDelayMin) * 60_000 });
   } finally {
@@ -277,8 +305,10 @@ export async function needsWorker(now = new Date()) {
   const enCours = await db.countProspects({ statut: ['envoye', 'relance'], a_repondu: false });
   if (imapConfigured() && enCours && (!st.lastInbox || now - new Date(st.lastInbox) > INBOX_EVERY_MS)) return 'relève du courrier';
   if (st.running && inWindow(s, now) && Date.now() >= (st.nextAt || 0)) {
-    if (await db.countProspects({ statut: 'approuve' })) return 'message à envoyer';
-    if (s.autoRelance && (await db.stats()).relancesDues) return 'relance à envoyer';
+    const emailRoom = (await db.sentToday('email')) < (await emailCap(s));
+    const smsRoom = s.sms && smsConfigured() && (await db.sentToday('sms')) < s.smsDailyCap;
+    if ((emailRoom || smsRoom) && (await db.countProspects({ statut: 'approuve' }))) return 'message à envoyer';
+    if (emailRoom && s.autoRelance && (await db.stats()).relancesDues) return 'relance à envoyer';
   }
   return null;
 }
@@ -296,7 +326,11 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday)) && (await db.lock('daily-hunt', 300))) {
     await db.setState('autopilot', { lastHuntDate: local.ymd });
-    await startHunt({}).catch((err) => db.log(`Chasse quotidienne : ${err.message}`, 'error'));
+    await startHunt({}).catch(async (err) => {
+      await db.log(`Chasse quotidienne : ${err.message}`, 'error');
+      const essais = st.huntEssais?.jour === local.ymd ? st.huntEssais.n : 0;
+      if (!err.status && essais < 2) await db.setState('autopilot', { lastHuntDate: null, huntEssais: { jour: local.ymd, n: essais + 1 } });
+    });
   }
 
   // Fin de séquence : plus de réponse après la dernière relance.

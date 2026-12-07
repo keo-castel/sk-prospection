@@ -356,7 +356,7 @@ export async function repondre(id, { choix, texte, objet, baseUrl }) {
     }
   } else if (q.type === 'devis') {
     if (choix === 'relancer') { await gestion.relancerDevis(q.ref, { baseUrl }); resultat = 'Devis relancé'; }
-    if (choix === 'refuse') { await db.store().docUpdate(q.ref, { statut: 'refuse' }); resultat = 'Devis classé refusé'; }
+    if (choix === 'refuse') { await gestion.refuserDevis(q.ref); resultat = 'Devis classé refusé'; }
   } else if (q.type === 'acompte') {
     if (choix === 'emettre') { const f = await gestion.emitFacture(q.ref, { baseUrl }); resultat = `Facture ${f.numero} émise${f.envoye ? ' et envoyée' : ''}`; }
   } else if (q.type === 'projet') {
