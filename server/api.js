@@ -172,8 +172,8 @@ route('POST', '/prospects/:id/ecarter', ({ params, body }) => db.updateProspect(
 route('POST', '/prospects/:id/send', async ({ params }) => {
   const p = await mustGet(params.id);
   if (!['approuve', 'a_valider'].includes(p.statut)) throw fail(400, 'Seul un message à valider ou approuvé peut être envoyé');
-  await autopilot.sendFirst(p, { force: true });
-  return db.getProspect(p.id);
+  const r = await autopilot.sendFirst(p, { force: true });
+  return { ...(await db.getProspect(p.id)), envoi_test: !!r?.test };
 });
 
 route('POST', '/prospects/:id/relance', async ({ params }) => {

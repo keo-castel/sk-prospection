@@ -10,8 +10,9 @@ export default async (req, context) => {
   // de temps, les envois et la relève du courrier ne sont plus retardés.
   const reason = await needsWorker().catch((err) => `vérification impossible (${err.message})`);
   if (reason) {
-    const res = await fetch(`${siteUrl}/.netlify/functions/worker`, { method: 'POST', headers: { 'x-worker-secret': workerSecret() } });
-    console.log(`worker (${reason}) : ${res.status}`);
+    await fetch(`${siteUrl}/.netlify/functions/worker`, { method: 'POST', headers: { 'x-worker-secret': workerSecret() } })
+      .then((res) => console.log(`worker (${reason}) : ${res.status}`))
+      .catch((err) => console.error(`worker (${reason}) : ${err.message}`));
   }
   // Factures d'abonnement et ronde de la superviseure : faites ici sans réveiller le worker.
   await routines({ baseUrl: siteUrl }).catch((err) => console.error('routines :', err.message));

@@ -58,10 +58,17 @@ export async function sendEmail({ to, subject, text, inReplyTo = null, senderNam
 
 // Demande d'arrêt : « stop », désinscription, « plus intéressé »… en mots entiers, lettres accentuées comprises
 // (l'ancienne règle manquait « désinscrire », « désinscription » et « pas intéressé. »).
-const STOP_RE = /(?<![\p{L}\p{N}])(?:stop|d[ée]sinscri\p{L}*|d[ée]sabonn\p{L}*|ne plus (?:me |nous )?(?:contacter|[ée]crire|recevoir|solliciter|d[ée]marcher)|pas int[ée]ress[ée]e?s?|retirez|unsubscribe)(?![\p{L}\p{N}])/iu;
+const STOP_RE = new RegExp([
+  String.raw`(?<![\p{L}\p{N}-])(?:stop|unsubscribe|d[ée]sinscri\p{L}*|d[ée]sabonn\p{L}*`,
+  String.raw`|ne (?:souhait\p{L}+ |veu\p{L}+ |d[ée]sir\p{L}+ )?(?:plus|pas) (?:me |m['’]|nous )?(?:contacter|[ée]crire|recevoir|solliciter|d[ée]marcher|relancer|[êe]tre (?:contact|sollicit|d[ée]march|relanc)[ée]e?s?)`,
+  String.raw`|ne (?:me|nous) (?:contact|[ée]criv|sollicit|relanc|d[ée]march)ez plus`,
+  String.raw`|(?:me|nous) retir(?:er|ez)|retirez|pas int[ée]ress[ée]e?s?)(?![\p{L}\p{N}-])`,
+].join(''), 'iu');
 // Objet réduit à un mot d'arrêt : c'est ce qu'envoie le bouton « Se désabonner » de Gmail ou d'Outlook (corps vide).
 const OBJET_STOP_RE = /^(?:(?:re|tr|fwd?)\s*:\s*)*(?:stop|unsubscribe|d[ée]sinscri\p{L}*|d[ée]sabonn\p{L}*)[\s.!]*$/iu;
 
+const ENTITES = { eacute: 'é', egrave: 'è', ecirc: 'ê', agrave: 'à', acirc: 'â', ccedil: 'ç', ugrave: 'ù', ocirc: 'ô', icirc: 'î', rsquo: '’', lsquo: '‘', nbsp: ' ', amp: '&', quot: '"', apos: "'" };
+const entites = (s) => s.replace(/&(?:#(\d{2,5})|#x([0-9a-f]{2,4})|([a-z]{3,6}));/gi, (m, d, x, nom) => (d ? String.fromCharCode(+d) : x ? String.fromCharCode(parseInt(x, 16)) : ENTITES[nom.toLowerCase()] ?? m));
 const octets = (s) => s.replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
 const jeu = (cs) => (/8859|1252|latin/i.test(cs || '') ? 'latin1' : 'utf8');
 
@@ -110,15 +117,20 @@ export function lireReponse(source) {
   const h = enTetes(i < 0 ? brut : brut.slice(0, i));
   const sujet = motsEncodes(h.subject || '').trim();
   const p = partieTexte(brut);
-  let texte = p?.texte || '';
+  // Seul le début sert (demande d'arrêt, extrait affiché) : on borne le texte pour qu'un message énorme ne ralentisse pas la relève.
+  let texte = (p?.texte || '').slice(0, 20_000);
   if (p?.html) texte = texte.replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>|<\/(?:p|div)>/gi, '\n');
   const cut = texte.split(/\n(?:Le .{5,80} a écrit|On .{5,80} wrote|-{2,} ?Original|De ?: )/)[0];
-  const extrait = cut.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1200);
+  const extrait = entites(cut.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 1200);
   // Réponse automatique (absence, accusé de réception) : ce n'est pas une réponse du prospect.
   const auto = /auto-(?:replied|generated|notified)/i.test(h['auto-submitted'] || '') || 'x-autoreply' in h || 'x-autorespond' in h
     || /auto[_-]?reply/i.test(h.precedence || '');
   return { sujet, extrait, stop: OBJET_STOP_RE.test(sujet) || STOP_RE.test(extrait.slice(0, 300)), auto };
 }
+
+// Parmi les derniers messages d'un prospect (du plus récent au plus ancien) : la demande d'arrêt d'abord,
+// sinon la réponse la plus récente qui n'est pas automatique ; rien si tout est automatique.
+export const choisirReponse = (lus) => lus.find((r) => r.stop) || lus.find((r) => !r.auto) || null;
 
 // Cherche dans la boîte de réception les réponses des prospects contactés, et les e-mails revenus en erreur.
 // prospects : [{ id, email, date_envoi }]. Retourne { replies: [{id, extrait, stop}], bounces: [id] }.
@@ -139,15 +151,15 @@ export async function checkInbox(prospects) {
     const since = new Date(Math.min(...prospects.map((p) => new Date(p.date_envoi).getTime())));
     for (const p of prospects) {
       const uids = await client.search({ from: p.email, since: new Date(p.date_envoi) }, { uid: true });
-      // Du plus récent au plus ancien : une demande d'arrêt compte toujours ; une réponse automatique (absence)
-      // n'est pas une réponse, les relances continuent.
+      // Les trois derniers messages, du plus récent au plus ancien : une demande d'arrêt dans l'un d'eux compte
+      // toujours ; une réponse automatique (absence) n'est pas une réponse, les relances continuent.
+      const lus = [];
       for (const uid of (uids || []).slice(-3).reverse()) {
         const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
-        const r = msg?.source ? lireReponse(msg.source) : { extrait: '', stop: false, auto: false };
-        if (r.auto && !r.stop) continue;
-        replies.push({ id: p.id, extrait: r.extrait || r.sujet || '', stop: r.stop });
-        break;
+        if (msg?.source) lus.push(lireReponse(msg.source));
       }
+      const r = choisirReponse(lus);
+      if (r) replies.push({ id: p.id, extrait: r.extrait || r.sujet || '', stop: r.stop });
     }
     // Rapports de non-distribution : on retrouve l'adresse du prospect dans le corps.
     const bounceUids = await client.search({ or: [{ from: 'mailer-daemon' }, { from: 'postmaster' }], since }, { uid: true });

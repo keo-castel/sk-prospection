@@ -120,6 +120,32 @@ test("plafond du jour atteint : le worker n'est plus réveillé pour rien", asyn
   await db.setState('autopilot', { running: false });
 });
 
+test('deux envois au même instant : un seul message part', async () => {
+  await recoitDesMails('valoris-exemple.fr');
+  const p = await db.addProspect(fiche('Valoris', 'valoris-exemple.fr', { statut: 'approuve' }));
+  mailer.sentForTests.length = 0;
+  // « Envoyer maintenant » pendant qu'un tour d'autopilote prend la même fiche.
+  const r = await Promise.allSettled([autopilot.sendFirst(p, { force: true }), autopilot.sendFirst(p)]);
+  assert.equal(r.filter((x) => x.status === 'fulfilled').length, 1);
+  assert.equal(mailer.sentForTests.length, 1);
+  // Une fiche remise en file alors que son message est parti n'est plus proposée à l'envoi et sort de la file.
+  await db.updateProspect(p.id, { statut: 'approuve' });
+  await assert.rejects(autopilot.sendFirst(await db.getProspect(p.id)), /Déjà envoyé/);
+  assert.equal((await db.getProspect(p.id)).statut, 'envoye');
+  assert.equal(mailer.sentForTests.length, 1);
+});
+
+test('objet vide : jamais levé par « approuver quand même »', async () => {
+  const p = await db.addProspect(fiche('Renovim', 'renovim-exemple.fr', { objet: '' }));
+  const v = await pipeline.validate(await db.getProspect(p.id));
+  assert.equal(v.ok, false);
+  assert.ok(v.fermes.some((x) => /Objet présent/.test(x)), 'un objet absent protège l\'envoi : il ne se lève pas');
+  await assert.rejects(call('POST', `/prospects/${p.id}/approve`, { forcer: true }), (e) => e.status === 422);
+  // Un objet trop long reste un point de style, que tu peux lever.
+  const long = await pipeline.validate({ ...(await db.getProspect(p.id)), objet: 'Prise de rendez-vous chez Renovim : une idée simple pour vos équipes commerciales et techniques' });
+  assert.deepEqual(long.fermes, []);
+});
+
 // ---------- Relances ----------
 test('relances : après une pause, la deuxième ne suit pas la première de quelques minutes', () => {
   const base = { statut: 'relance', date_envoi: jours(20), a_repondu: false };
@@ -143,8 +169,10 @@ test("erreurs d'envoi : classées par code, pas par le texte du message", () => 
   // Une adresse refusée qui contient « auth » ne met plus l'autopilote en pause.
   assert.equal(autopilot.genreErreurEnvoi(e('550 5.1.1 <contact@gauthier-exemple.fr>: user unknown', { code: 'EENVELOPE', responseCode: 550 })), 'refus');
   // Panne ou refus temporaire : la fiche reste en file.
-  assert.equal(autopilot.genreErreurEnvoi(e('Connection timeout', { code: 'ETIMEDOUT' })), 'passagere');
-  assert.equal(autopilot.genreErreurEnvoi(e('451 4.7.1 try again later', { responseCode: 451 })), 'passagere');
+  // La boîte d'envoi ne répond pas : toutes les fiches sont concernées, la fiche reste en file.
+  assert.equal(autopilot.genreErreurEnvoi(e('Connection timeout', { code: 'ETIMEDOUT' })), 'panne');
+  // Refus temporaire propre à un destinataire : on réessaie cette fiche, sans arrêter l'autopilote.
+  assert.equal(autopilot.genreErreurEnvoi(e('451 4.7.1 try again later', { code: 'EENVELOPE', responseCode: 451 })), 'passagere');
   assert.equal(autopilot.genreErreurEnvoi(e('Message non conforme : objet trop long')), 'regle');
 });
 
@@ -164,7 +192,8 @@ test('désinscription : bouton « Se désabonner » (objet STOP, corps vide) et 
     Buffer.from('Nous ne sommes pas intéressés.', 'utf8').toString('base64')));
   assert.equal(b64.sujet, 'Re: Prise de rendez-vous');
   assert.equal(b64.stop, true);
-  for (const texte of ['Désinscription svp', 'Merci de ne plus nous solliciter.', 'stop', 'Pas intéressée, merci.']) {
+  for (const texte of ['Désinscription svp', 'Merci de ne plus nous solliciter.', 'stop', 'Pas intéressée, merci.', 'Merci de ne plus m’écrire', 'Je ne souhaite plus recevoir vos messages',
+    'Merci de me retirer de votre liste', 'Nous ne souhaitons plus être contactés', 'Ne me contactez plus', 'Nous ne sommes pas int&eacute;ress&eacute;s']) {
     assert.equal(mailer.lireReponse(mail(['Subject: Re: Vos devis', 'Content-Type: text/plain; charset=UTF-8'], texte)).stop, true, texte);
   }
 });
@@ -175,6 +204,18 @@ test('réponse normale : pas prise pour un arrêt, accents lisibles, message en 
   assert.equal(r.stop, false);
   assert.equal(r.auto, false);
   assert.equal(r.extrait, 'Bonjour, ça nous intéresse, appelez-moi jeudi.');
+});
+
+test("plusieurs messages du même prospect : la demande d'arrêt l'emporte, l'absence ne compte pas", () => {
+  const arret = { stop: true, auto: false, extrait: 'stop' };
+  const suite = { stop: false, auto: false, extrait: 'Merci.' };
+  const absence = { stop: false, auto: true, extrait: 'Absent' };
+  assert.equal(mailer.choisirReponse([suite, arret]), arret, 'un « stop » suivi d\'un autre message reste un « stop »');
+  assert.equal(mailer.choisirReponse([absence, suite]), suite);
+  assert.equal(mailer.choisirReponse([absence]), null, 'une absence seule : pas de réponse, les relances continuent');
+  for (const texte of ['Nous travaillons non-stop cette semaine, rappelez lundi.', 'Voir www.stop-fuites-exemple.fr pour nos tarifs.', 'Pouvez-vous me contacter demain ?']) {
+    assert.equal(mailer.lireReponse(mail(['Subject: Re: Vos devis', 'Content-Type: text/plain; charset=UTF-8'], texte)).stop, false, texte);
+  }
 });
 
 test("réponse automatique d'absence : reconnue (ce n'est pas une réponse du prospect)", () => {
@@ -192,8 +233,12 @@ test("chasse : chaque chasse reprend l'annuaire là où la précédente s'était
   // Les quatre premières sont maintenant connues.
   await vider();
   for (let n = 1; n <= 4; n++) await db.addProspect({ nom: `Elec Exemple ${n}`, siren: String(500000000 + n), statut: 'ecarte' });
-  assert.deepEqual(await chasse(), [2, 3, 4], 'reprise à la page 2 (peut-être pas finie), puis la suite');
+  assert.deepEqual(await chasse(), [1, 2, 3, 4], 'les pages déjà vues sont relues (entreprises connues sautées), puis la suite');
   assert.equal((await db.getState('hunt')).target, 4);
+  // Chasse arrêtée avant que les analyses soient faites : rien n'est en base, la suivante retrouve les mêmes entreprises.
+  await vider();
+  assert.deepEqual(await chasse(), [3, 4], 'les entreprises mises en file mais jamais enregistrées ne sont pas sautées');
+  await vider();
 });
 
 // ---------- Devis ----------

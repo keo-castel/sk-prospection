@@ -52,8 +52,6 @@ export async function ronde({ local, settings }) {
   // L'heure de la ronde est notée tout de suite : si elle est longue ou coupée en route, elle ne recommence pas
   // cinq minutes plus tard (relectures payées deux fois, alertes et bilan en double) mais à l'heure suivante.
   await db.setState('supervision', { derniereRonde: Date.now() });
-  // Le travail de relais d'abord : relire et valider ce qui est sans risque, poser les questions.
-  await travail().catch((err) => db.activity('superviseur', `Ronde interrompue : ${err.message.slice(0, 120)}`, 'error'));
   const st = await db.getState('supervision');
   const now = Date.now();
   const deja = st.dejaDit || {};
@@ -68,4 +66,7 @@ export async function ronde({ local, settings }) {
   if (faireBilan) patch.bilanDate = local.ymd;
   await db.setState('supervision', patch);
   if (faireBilan) await db.activity('superviseur', await bilan());
+  // Le travail de relais ensuite (relire et valider ce qui est sans risque, poser les questions) : c'est la partie
+  // longue ; si elle est coupée en route, les alertes et le bilan sont déjà passés.
+  await travail().catch((err) => db.activity('superviseur', `Ronde interrompue : ${err.message.slice(0, 120)}`, 'error'));
 }

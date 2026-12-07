@@ -261,6 +261,7 @@ export async function startHunt(params = {}) {
     const cle = `${sec.id}|${JSON.stringify(zone.params)}|${(tranches || []).join(',')}`;
     let page = Math.max(1, +curseurs[cle] || 1);
     let got = 0;
+    let premiereEnFile = null; // première page d'où une entreprise part en analyse pendant cette chasse
     for (let lues = 0; got < perPair && lues < 10; lues++) {
       if (lues === 0) await db.activity('chasseur', `Je fouille l'annuaire : ${sec.label.toLowerCase()} · ${zone.label}…`);
       const r = await searchCompanies({ naf: sec.naf, zoneParams: zone.params, tranches, page });
@@ -274,6 +275,7 @@ export async function startHunt(params = {}) {
         // Entreprise en liquidation : ce n'est plus un prospect (ni analyse, ni message à payer).
         if (known.has(c.siren) || c.en_liquidation || got >= perPair) continue;
         queue.push({ ...c, secteur: sec.id });
+        premiereEnFile ??= page;
         got++;
       }
       if (page >= r.totalPages) {
@@ -287,6 +289,9 @@ export async function startHunt(params = {}) {
       if (got < perPair) page++;
       curseurs[cle] = page;
     }
+    // Les entreprises mises en file ne sont pas encore en base : si la chasse est arrêtée ou qu'une analyse échoue,
+    // la prochaine chasse doit les retrouver. Elle repart donc de leur page (celles déjà enregistrées sont sautées).
+    if (premiereEnFile != null) curseurs[cle] = premiereEnFile;
   }
   await db.setState('huntCurseurs', curseurs);
   const work = queue.slice(0, max);

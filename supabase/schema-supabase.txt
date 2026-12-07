@@ -145,7 +145,8 @@ language sql stable as $$
     'signes', count(*) filter (where statut = 'signe'),
     'relancesDues', count(*) filter (where statut in ('envoye', 'relance') and not a_repondu and date_envoi is not null and (
       (jsonb_array_length(coalesce(data->'relances', '[]'::jsonb)) = 0 and date_envoi <= now() - interval '4 days')
-      or (jsonb_array_length(coalesce(data->'relances', '[]'::jsonb)) = 1 and date_envoi <= now() - interval '10 days'))),
+      or (jsonb_array_length(coalesce(data->'relances', '[]'::jsonb)) = 1 and date_envoi <= now() - interval '10 days'
+        and coalesce((data->'relances'->-1->>'date')::timestamptz, '-infinity') <= now() - interval '6 days'))),
     'erreurs', count(*) filter (where statut = 'erreur'),
     'linkedinAInviter', count(*) filter (where linkedin_statut = 'a_inviter' and statut not in ('stop', 'refuse', 'signe', 'erreur')),
     'linkedinConnectes', count(*) filter (where linkedin_statut = 'connecte'),

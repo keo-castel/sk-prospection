@@ -64,7 +64,7 @@ export async function autopilotState() {
 
 export async function start() {
   if (!smtpConfigured()) throw Object.assign(new Error("Configure d'abord la boîte d'envoi (SMTP_HOST, SMTP_USER, SMTP_PASS)"), { status: 400 });
-  await db.setState('autopilot', { running: true, pausedReason: null, nextAt: Date.now() });
+  await db.setState('autopilot', { running: true, pausedReason: null, nextAt: Date.now(), pannes: 0 });
   await db.log(`Autopilote démarré${(await db.settings()).dryRun ? ' (mode test : les e-mails arrivent dans ta propre boîte)' : ''}`);
 }
 
@@ -78,11 +78,23 @@ const senderName = (s) => [s.sender.nom, s.sender.societe].filter(Boolean).join(
 
 // Premier message (e-mail ou SMS). force : envoi manuel immédiat (hors plages et délais, mais jamais hors règles,
 // et jamais hors mode test : en mode test, aucun prospect ne reçoit rien, même avec « Envoyer maintenant »).
-export async function sendFirst(p, { force = false } = {}) {
+export async function sendFirst(p, opts = {}) {
+  // Un seul envoi à la fois par fiche : « Envoyer maintenant » et un tour d'autopilote au même instant
+  // (ou deux appuis rapprochés) ne peuvent pas faire partir deux fois le même message.
+  if (!(await db.lock(`envoi:${p.id}`, 120))) throw new Error("Déjà envoyé ou en cours d'envoi : rien ne part");
+  try { return await premierEnvoi(p, opts); } finally { await db.unlock(`envoi:${p.id}`); }
+}
+
+async function premierEnvoi(p, { force = false } = {}) {
   const s = await db.settings();
   // La fiche est relue à l'instant : un écran resté ouvert ou une réponse tardive ne doit jamais faire repartir
   // un message déjà envoyé (ni écrire à quelqu'un qui a répondu, refusé, ou été écarté entre-temps).
-  p = (await db.getProspect(p.id)) || p;
+  p = await db.getProspect(p.id);
+  if (!p) throw new Error('Déjà envoyé ou fiche supprimée : rien ne part');
+  if (p.date_envoi && ['approuve', 'a_valider'].includes(p.statut)) {
+    // Fiche remise en file alors que son message est déjà parti : on la sort de la file, sinon elle la bloquerait.
+    await db.updateProspect(p.id, { statut: (p.relances || []).length ? 'relance' : 'envoye' }, 'Déjà envoyé : sorti de la file');
+  }
   if (p.date_envoi || !['approuve', 'a_valider'].includes(p.statut)) throw new Error('Déjà envoyé ou plus en attente : rien ne part');
   p = await signatureAJour(p);
   const validation = await validate(p);
@@ -136,7 +148,17 @@ export async function sendFirst(p, { force = false } = {}) {
 }
 
 export async function sendRelance(p) {
+  if (!(await db.lock(`envoi:${p.id}`, 120))) return null;
+  try { return await relancer(p); } finally { await db.unlock(`envoi:${p.id}`); }
+}
+
+async function relancer(p) {
   const s = await db.settings();
+  // Fiche relue à l'instant : pas de relance après une réponse, ni deux relances coup sur coup.
+  p = await db.getProspect(p.id);
+  if (!p || p.a_repondu || !['envoye', 'relance'].includes(p.statut)) return null;
+  const derniere = (p.relances || []).at(-1)?.date;
+  if (derniere && Date.now() - new Date(derniere) < 3600_000) return null;
   const n = relanceDue(p) || (p.relances || []).length + 1;
   const text = relanceText(p, n, s.sender);
   if (await db.isOpposed(p.email)) {
@@ -156,14 +178,16 @@ export async function sendRelance(p) {
   return r;
 }
 
-// Erreur d'envoi : 'regle' (déjà traitée par sendFirst), 'connexion' (identifiants refusés), 'passagere' (panne ou
-// refus temporaire : on réessaiera), 'refus' (le destinataire est refusé : la fiche passe en erreur).
+// Erreur d'envoi : 'regle' (déjà traitée par sendFirst), 'connexion' (identifiants refusés), 'panne' (la boîte d'envoi
+// ne répond pas : toutes les fiches sont concernées), 'passagere' (refus temporaire pour ce destinataire : on
+// réessaiera cette fiche), 'refus' (le destinataire est refusé : la fiche passe en erreur).
 // On se fie aux codes de la bibliothèque d'envoi, pas au texte (une adresse contenant « auth » ne met plus en pause).
 export function genreErreurEnvoi(err) {
   if (/non conforme|opposition|déjà été contactée|Adresse invalide|Déjà envoyé/.test(err.message || '')) return 'regle';
   const rc = +err.responseCode || 0;
   if (err.code === 'EAUTH' || rc === 534 || rc === 535) return 'connexion';
-  if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'EDNS', 'ECONNRESET', 'ECONNREFUSED', 'ETLS'].includes(err.code) || (rc >= 400 && rc < 500)) return 'passagere';
+  if (rc >= 400 && rc < 500) return 'passagere';
+  if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'EDNS', 'ECONNRESET', 'ECONNREFUSED', 'ETLS'].includes(err.code)) return 'panne';
   return 'refus';
 }
 
@@ -179,7 +203,7 @@ export async function nextAction() {
     if (r) return { type: 'relance', p: r };
   }
   // Les meilleurs scores partent en premier.
-  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p));
+  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p) && !p.date_envoi);
   if (emailRoom) {
     const e = approved.find((p) => p.canal === 'email');
     if (e) return { type: 'email', p: e };
@@ -249,11 +273,17 @@ async function sendStep(s, now) {
       await db.log(`${action.p.nom} : ${err.message}`, 'error');
       const genre = genreErreurEnvoi(err);
       if (genre === 'connexion') await stop(`la boîte d'envoi refuse la connexion (${err.message})`);
-      else if (genre === 'passagere') {
-        // Panne passagère de la boîte d'envoi : la fiche reste en file et repartira ; trois pannes de suite, on s'arrête.
+      else if (genre === 'panne') {
+        // La boîte d'envoi ne répond pas : la fiche reste en file et repartira ; trois pannes de suite, on s'arrête.
         const pannes = (st.pannes || 0) + 1;
         await db.setState('autopilot', { pannes });
         if (pannes >= 3) await stop(`la boîte d'envoi ne répond pas (${err.message})`);
+      } else if (genre === 'passagere') {
+        // Refus temporaire propre à ce destinataire (boîte pleine, domaine en panne) : trois essais, puis la fiche
+        // passe en erreur pour ne pas bloquer les suivantes. L'autopilote, lui, continue.
+        const essais = (action.p.essais_envoi || 0) + 1;
+        if (essais >= 3) await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message, essais_envoi: essais }, `Erreur d'envoi après ${essais} essais : ${err.message}`);
+        else await db.updateProspect(action.p.id, { essais_envoi: essais });
       } else if (genre === 'refus') await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message }, `Erreur d'envoi : ${err.message}`);
     }
     await db.setState('autopilot', { nextAt: Date.now() + rand(s.minDelayMin, s.maxDelayMin) * 60_000 });
@@ -329,7 +359,7 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
     await startHunt({}).catch(async (err) => {
       await db.log(`Chasse quotidienne : ${err.message}`, 'error');
       const essais = st.huntEssais?.jour === local.ymd ? st.huntEssais.n : 0;
-      if (!err.status && essais < 2) await db.setState('autopilot', { lastHuntDate: null, huntEssais: { jour: local.ymd, n: essais + 1 } });
+      if ((!err.status || err.status >= 500) && essais < 2) await db.setState('autopilot', { lastHuntDate: null, huntEssais: { jour: local.ymd, n: essais + 1 } });
     });
   }
 

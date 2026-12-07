@@ -183,8 +183,10 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
           )}
           <button className="btn" disabled={!!busy} onClick={() => run('send', async () => {
             await approuver();
-            return api.post(`/prospects/${p.id}/send`);
-          }, 'Envoyé').then((r) => r && onDone?.(r))}>
+            const r = await api.post(`/prospects/${p.id}/send`);
+            notify(r?.envoi_test ? 'Mode test : la copie est dans ta boîte, le prospect n\'a rien reçu' : 'Envoyé');
+            return r;
+          }).then((r) => r && onDone?.(r))}>
             {busy === 'send' ? <Spinner /> : '➤'} Envoyer maintenant
           </button>
           <button className="btn" onClick={() => copy(p.canal === 'sms' ? sms : `${objet}\n\n${message}`, notify)}>Copier</button>

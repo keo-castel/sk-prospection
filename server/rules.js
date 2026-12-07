@@ -212,7 +212,7 @@ const SPAM_ERR = /cliquez ici|offre exceptionnelle|derni[èe]re chance|!!|100\s?
 const SPAM_WARN = /\bgratuit|\bpromo|urgent|garanti|incroyable|r[ée]volutionnaire|n[°o]\s?1\b|leader/i;
 // Mots entiers seulement, lettres accentuées comprises : « vous êtes », « boîtes » ou « côtes » ne sont pas du tutoiement.
 // « ton » après un déterminant (« le ton », « votre ton ») est le nom commun, pas le possessif.
-const TUTOIEMENT = /(?<![\p{L}\p{N}])(?:tu|toi|ta|tes|t['’]as|t['’]es|(?<!(?:^|[^\p{L}])(?:le|un|ce|du|de|au|votre|notre|son|mon|leur|quel|bon|même)\s)ton)(?![\p{L}\p{N}])/iu;
+const TUTOIEMENT = /(?<![\p{L}\p{N}])(?:tu|toi|ta|tes|t['’]as|t['’]es|(?<!(?:^|[^\p{L}])(?:le|un|ce|du|au|votre|notre|son|mon|leur|quel|bon|même)\s)ton)(?![\p{L}\p{N}])/iu;
 const PLACEHOLDER = /\{\{|\}\}|\[(?:pr[ée]nom|nom|entreprise|soci[ée]t[ée]|ville|secteur|lien)[^\]]*\]|XXX|lorem ipsum/i;
 const AFFIRMATION_ABSENCE = /vous n'avez (?:pas|aucun)(?: de)? site/i;
 
@@ -276,7 +276,8 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
         : `Adresse hors du site de l'entreprise (${domaineEmail(p.email)} ≠ ${siteDomaine}) : vérifier que c'est bien la sienne`, 'warning');
     }
   }
-  add('objet', objet && objet.length <= 70 && objet !== objet.toUpperCase(), 'Objet présent, court (70 caractères max), pas en majuscules');
+  add('objet_absent', !!String(objet || '').trim(), 'Objet présent');
+  if (String(objet || '').trim()) add('objet', objet.length <= 70 && objet !== objet.toUpperCase(), 'Objet court (70 caractères max), pas en majuscules');
   add('longueur', n >= 50 && n <= 170, `Longueur : ${n} mots (50 à 170)`);
   add('vouvoiement', !TUTOIEMENT.test(body), 'Vouvoiement');
   add('placeholder', !PLACEHOLDER.test(`${objet} ${body}`), 'Aucun champ à compléter oublié ([Prénom], {{…}})');
