@@ -166,15 +166,15 @@ function DevisEditor({ notify, settings, initial, onDone }) {
         <div className="chips">{settings.catalogue.map((c) => <button key={c.id} className="chip" onClick={() => add(c)}>+ {c.libelle.split(' (')[0]} · {c.prix ? euro(c.prix) : 'prix à définir'}{c.mode === 'mensuel' ? '/mois' : ''}</button>)}<button className="chip" onClick={() => add()}>+ Ligne libre</button></div>
       </div>
       {d.lignes.length > 0 && (
-        <table className="t">
+        <table className="t lignes-tel">
           <thead><tr><th>Désignation</th><th style={{ width: 70 }}>Qté</th><th style={{ width: 120 }}>Prix unitaire</th><th style={{ width: 130 }}>Facturation</th><th /></tr></thead>
           <tbody>{d.lignes.map((l, i) => (
             <tr key={i}>
-              <td><input value={l.libelle} onChange={(e) => setLigne(i, { libelle: e.target.value })} /></td>
-              <td><input type="number" min="0" value={l.quantite} onChange={(e) => setLigne(i, { quantite: +e.target.value })} /></td>
-              <td><input type="number" min="0" step="0.01" value={l.prix} onChange={(e) => setLigne(i, { prix: +e.target.value })} /></td>
-              <td><select value={l.mode} onChange={(e) => setLigne(i, { mode: e.target.value })}><option value="unique">Une fois</option><option value="mensuel">Par mois</option></select></td>
-              <td><button className="btn sm ghost" onClick={() => setD({ ...d, lignes: d.lignes.filter((_, j) => j !== i) })}>✕</button></td>
+              <td data-label="Désignation"><input value={l.libelle} onChange={(e) => setLigne(i, { libelle: e.target.value })} aria-label="Désignation" /></td>
+              <td data-label="Qté"><input type="number" inputMode="decimal" min="0" value={l.quantite} onChange={(e) => setLigne(i, { quantite: +e.target.value })} aria-label="Quantité" /></td>
+              <td data-label="Prix (€)"><input type="number" inputMode="decimal" min="0" step="0.01" value={l.prix} onChange={(e) => setLigne(i, { prix: +e.target.value })} aria-label="Prix unitaire" /></td>
+              <td data-label="Facturation"><select value={l.mode} onChange={(e) => setLigne(i, { mode: e.target.value })} aria-label="Facturation"><option value="unique">Une fois</option><option value="mensuel">Par mois</option></select></td>
+              <td className="suppr"><button className="btn sm ghost" onClick={() => setD({ ...d, lignes: d.lignes.filter((_, j) => j !== i) })} aria-label="Supprimer la ligne">✕</button></td>
             </tr>
           ))}</tbody>
         </table>
@@ -343,13 +343,13 @@ function Reglages({ notify, settings, loadSettings }) {
       </div>
       <div className="card stack">
         <p className="eyebrow" style={{ margin: 0 }}>Catalogue de tes offres</p>
-        <table className="t"><thead><tr><th>Désignation</th><th style={{ width: 120 }}>Prix (€)</th><th style={{ width: 130 }}>Facturation</th><th /></tr></thead>
+        <table className="t lignes-tel catalogue"><thead><tr><th>Désignation</th><th style={{ width: 120 }}>Prix (€)</th><th style={{ width: 130 }}>Facturation</th><th /></tr></thead>
           <tbody>{g.catalogue.map((c, i) => (
             <tr key={c.id || i}>
-              <td><input value={c.libelle} onChange={(e) => set('catalogue', g.catalogue.map((x, j) => (j === i ? { ...x, libelle: e.target.value } : x)))} /></td>
-              <td><input type="number" min="0" value={c.prix} onChange={(e) => set('catalogue', g.catalogue.map((x, j) => (j === i ? { ...x, prix: +e.target.value } : x)))} /></td>
-              <td><select value={c.mode} onChange={(e) => set('catalogue', g.catalogue.map((x, j) => (j === i ? { ...x, mode: e.target.value } : x)))}><option value="unique">Une fois</option><option value="mensuel">Par mois</option></select></td>
-              <td><button className="btn sm ghost" onClick={() => set('catalogue', g.catalogue.filter((_, j) => j !== i))}>✕</button></td>
+              <td data-label="Désignation"><input value={c.libelle} onChange={(e) => set('catalogue', g.catalogue.map((x, j) => (j === i ? { ...x, libelle: e.target.value } : x)))} aria-label="Désignation" /></td>
+              <td data-label="Prix (€)"><input type="number" inputMode="decimal" min="0" value={c.prix} onChange={(e) => set('catalogue', g.catalogue.map((x, j) => (j === i ? { ...x, prix: +e.target.value } : x)))} aria-label="Prix" /></td>
+              <td data-label="Facturation"><select aria-label="Facturation" value={c.mode} onChange={(e) => set('catalogue', g.catalogue.map((x, j) => (j === i ? { ...x, mode: e.target.value } : x)))}><option value="unique">Une fois</option><option value="mensuel">Par mois</option></select></td>
+              <td className="suppr"><button className="btn sm ghost" onClick={() => set('catalogue', g.catalogue.filter((_, j) => j !== i))} aria-label="Supprimer l'offre">✕</button></td>
             </tr>
           ))}</tbody>
         </table>

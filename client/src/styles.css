@@ -153,6 +153,19 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 .t td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .t tr:hover td { background: rgba(255, 255, 255, 0.015); }
 .t tr.click { cursor: pointer; }
+/* Lignes de devis et catalogue sur téléphone : chaque ligne devient une petite carte (désignation en entier,
+   puis quantité, prix et facturation côte à côte) au lieu d'un tableau qui déborde de l'écran. */
+@media (max-width: 640px) {
+  .lignes-tel thead { display: none; }
+  .lignes-tel, .lignes-tel tbody { display: block; width: 100%; }
+  .lignes-tel tr { display: grid; grid-template-columns: 58px 1fr 1.5fr auto; gap: 8px; align-items: end; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .lignes-tel.catalogue tr { grid-template-columns: 1fr 1.3fr auto; }
+  .lignes-tel td { display: block; padding: 0; border: 0; min-width: 0; }
+  .lignes-tel td:first-child { grid-column: 1 / -1; }
+  .lignes-tel td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); margin-bottom: 4px; }
+  .lignes-tel td input, .lignes-tel td select { width: 100%; }
+  .lignes-tel tr:hover td { background: none; }
+}
 
 /* ---------- Validateur ---------- */
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 14px; }
@@ -186,7 +199,8 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--raised-2); border: 1px solid var(--copper); padding: 11px 18px; border-radius: 10px; z-index: 50; max-width: 90vw; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
 .toast.err { border-color: var(--red); color: var(--red); }
-.toast-action { margin-left: 12px; }
+.toast:has(.toast-action) { display: flex; align-items: center; gap: 14px; white-space: nowrap; }
+.toast-action { flex-shrink: 0; }
 
 .footer-line { display: flex; justify-content: space-between; border-top: 1px solid var(--line); margin-top: 48px; padding-top: 16px; font-size: 12px; color: var(--faint); }
 
