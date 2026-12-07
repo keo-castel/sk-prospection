@@ -87,6 +87,16 @@ export default function Settings({ status, notify, refresh }) {
         </div>
       </div>
 
+      <div className="card stack">
+        <p className="eyebrow" style={{ margin: 0 }}>Alertes par e-mail</p>
+        <p className="small" style={{ margin: 0 }}>Pour ne pas garder le QG ouvert : Inès t'écrit quand quelque chose de grave arrive (autopilote en pause, réponse sans suite depuis 24 h, facture en retard…) et t'envoie le résumé de la journée à l'heure de fin des envois.</p>
+        <label className="check"><input type="checkbox" checked={!!s.alertes?.parEmail} onChange={(e) => save({ alertes: { parEmail: e.target.checked } })} /> M'écrire en cas d'alerte grave</label>
+        <label className="check"><input type="checkbox" checked={!!s.alertes?.resume} onChange={(e) => save({ alertes: { resume: e.target.checked } })} /> M'envoyer le résumé du soir</label>
+        <Field label="Adresse qui reçoit les alertes">
+          <input type="email" defaultValue={s.alertes?.email || ''} placeholder="Vide : la boîte d'envoi du QG" onBlur={(e) => e.target.value.trim() !== (s.alertes?.email || '') && save({ alertes: { email: e.target.value.trim() } })} />
+        </Field>
+      </div>
+
       <div className="grid g2">
         <div className="card stack">
           <p className="eyebrow" style={{ margin: 0 }}>Prix (affichés dans Closing)</p>

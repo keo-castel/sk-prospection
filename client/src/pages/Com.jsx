@@ -1,7 +1,8 @@
 // Com : Zoé propose chaque semaine des posts LinkedIn, Instagram et Facebook tirés du vrai travail de l'équipe.
 // Tu relis, tu modifies, tu copies et tu publies toi-même ; Zoé ne publie rien seule.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { api } from '../api.js';
+import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, copy } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
@@ -38,7 +39,7 @@ export default function Com({ notify }) {
   const [theme, setTheme] = useState('');
   const [res, setRes] = useState(new Set(['linkedin', 'instagram', 'facebook']));
   const load = useCallback(() => api.get('/communication').then(setV).catch((e) => notify(e.message, true)), [notify]);
-  useEffect(() => { load(); const t = setInterval(load, 8000); return () => clearInterval(t); }, [load]);
+  useRafraichir(load, 15000);
   if (!v) return <Spinner />;
   const zoe = BY_ID.communication;
   const demander = async () => {

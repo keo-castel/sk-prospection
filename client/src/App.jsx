@@ -68,9 +68,11 @@ export default function App({ user, onLogout }) {
   const [rules, setRules] = useState(null);
   const [toast, setToast] = useState(null);
 
-  const notify = useCallback((msg, err = false) => {
-    setToast({ msg, err });
-    setTimeout(() => setToast(null), err ? 6000 : 2800);
+  // notify(message, erreur, action) : action = { label, run } affiche un bouton dans le message (« Annuler »…).
+  const notify = useCallback((msg, err = false, action = null) => {
+    const id = Date.now() + Math.random();
+    setToast({ id, msg, err, action });
+    setTimeout(() => setToast((t) => (t?.id === id ? null : t)), action ? 8000 : err ? 6000 : 2800);
   }, []);
 
   const [apiError, setApiError] = useState(null);
@@ -80,7 +82,7 @@ export default function App({ user, onLogout }) {
     api.get('/rules').then(setRules).catch((e) => setApiError(e.message));
     refresh();
     // Onglet caché : on n'interroge plus le serveur (chaque appel consomme du quota) ; on rattrape au retour.
-    const t = setInterval(() => { if (!document.hidden) refresh(); }, 8000);
+    const t = setInterval(() => { if (!document.hidden) refresh(); }, 12000);
     const retour = () => { if (!document.hidden) refresh(); };
     document.addEventListener('visibilitychange', retour);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', retour); };
@@ -171,7 +173,12 @@ export default function App({ user, onLogout }) {
         <span>BTP · Immobilier · PME</span>
         <span>Sites web · CRM · Automatisations</span>
       </div>
-      {toast && <div className={`toast ${toast.err ? 'err' : ''}`}>{toast.msg}</div>}
+      {toast && (
+        <div className={`toast ${toast.err ? 'err' : ''}`} role="status">
+          {toast.msg}
+          {toast.action && <button className="btn sm toast-action" onClick={() => { const a = toast.action; setToast(null); a.run(); }}>{toast.action.label}</button>}
+        </div>
+      )}
     </div>
   );
 }

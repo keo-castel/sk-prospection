@@ -1,11 +1,10 @@
 // Inès, la superviseure : fait le tour toutes les heures (heures de bureau) et ne parle que s'il y a
 // quelque chose à signaler ; bilan de la journée à l'heure de fin. Rien n'est bloqué ici : elle alerte.
 import * as db from './db.js';
-import { smtpConfigured } from './mailer.js';
+import { smtpConfigured, sendEmail, fromAddress } from './mailer.js';
 import { searchQuota } from './websearch.js';
-import { relanceDue } from './rules.js';
 import * as gestion from './gestion.js';
-import { travail } from './ines.js';
+import * as ines from './ines.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const plural = (n, un, plusieurs) => `${n} ${n > 1 ? plusieurs : un}`;
@@ -38,17 +37,57 @@ export async function checks(now = new Date()) {
 // Bilan de la journée (une fois par jour, à l'heure de fin des envois).
 export async function bilan() {
   const t = today();
-  const all = await db.listProspects({ light: true, limit: 1000 });
-  const ajoutes = all.filter((p) => (p.date_ajout || '').startsWith(t)).length;
-  const reponses = all.filter((p) => (p.date_reponse || '').startsWith(t)).length;
+  const [recents, repondus, stats] = await Promise.all([
+    db.listProspects({ light: true, limit: 1000 }),
+    db.listProspects({ a_repondu: true, light: true, limit: 5000 }),
+    db.stats(),
+  ]);
+  const ajoutes = recents.filter((p) => (p.date_ajout || '').startsWith(t)).length;
+  const reponses = repondus.filter((p) => (p.date_reponse || '').startsWith(t)).length;
   const envoyes = await db.sentToday('email');
   const signes = (await gestion.listDocuments({ type: 'devis', statut: 'signe' })).filter((d) => (d.signe_client?.signe_le || '').startsWith(t)).length;
-  const relances = all.filter((p) => relanceDue(p) > 0).length;
+  const relances = stats.relancesDues || 0;
   return `Bilan du jour : ${plural(ajoutes, 'entreprise analysée', 'entreprises analysées')}, ${plural(envoyes, 'e-mail envoyé', 'e-mails envoyés')}, ${plural(reponses, 'réponse', 'réponses')}${signes ? `, ${plural(signes, 'devis signé', 'devis signés')} 🎉` : ''}. Demain : ${plural(relances, 'relance prévue', 'relances prévues')}.`;
 }
 
+// ---------- E-mails à Kéo : alertes graves et résumé du soir ----------
+const destinataire = (settings) => (settings.alertes?.email || '').trim() || fromAddress();
+const lienQG = (baseUrl, page) => (baseUrl ? `\n\nOuvrir le QG : ${baseUrl}/#${page}` : '');
+
+export async function emailAlertes(alertes, { settings, baseUrl = '' }) {
+  const graves = alertes.filter((a) => a.level === 'error');
+  if (!graves.length || !settings.alertes?.parEmail || !smtpConfigured() || !destinataire(settings)) return false;
+  await sendEmail({
+    to: destinataire(settings),
+    subject: `Le QG : ${plural(graves.length, 'alerte', 'alertes')} à regarder`,
+    text: `Inès a repéré pendant sa ronde :\n\n${graves.map((a) => `- ${a.msg}`).join('\n')}${lienQG(baseUrl, 'ines')}\n\n(Message automatique du QG. Pour ne plus le recevoir : Réglages › Alertes.)`,
+    senderName: 'Le QG',
+  });
+  return true;
+}
+
+// Résumé du soir : le bilan, puis ce qui attend Kéo (relectures, réponses, questions d'Inès).
+export async function emailResume(texteBilan, { settings, baseUrl = '' }) {
+  if (!settings.alertes?.resume || !smtpConfigured() || !destinataire(settings)) return false;
+  const [stats, ap, questions, sansSuite] = await Promise.all([db.stats(), db.getState('autopilot'), ines.questionsOuvertes().catch(() => []), db.countProspects({ statut: 'repondu' })]);
+  const aFaire = [
+    sansSuite ? `${plural(sansSuite, 'réponse attend', 'réponses attendent')} ta suite (Suivi › Conversations)` : null,
+    stats.aValider ? `${plural(stats.aValider, 'message attend', 'messages attendent')} ta relecture (À valider)` : null,
+    questions.length ? `${plural(questions.length, 'question d\'Inès', 'questions d\'Inès')} sans réponse` : null,
+    stats.erreurs ? `${plural(stats.erreurs, 'fiche en erreur', 'fiches en erreur')} (Suivi › Erreurs)` : null,
+    ap.pausedReason ? `Autopilote en pause : ${ap.pausedReason}` : !ap.running ? 'Autopilote arrêté' : null,
+  ].filter(Boolean);
+  await sendEmail({
+    to: destinataire(settings),
+    subject: `Le QG : résumé du ${new Date().toLocaleDateString('fr-FR', { timeZone: settings.timezone || 'Europe/Paris', day: 'numeric', month: 'long' })}`,
+    text: `${texteBilan}\n\n${aFaire.length ? `À faire :\n${aFaire.map((x) => `- ${x}`).join('\n')}` : 'Rien ne t\'attend : tout tourne.'}${lienQG(baseUrl, 'home')}\n\n(Message automatique du QG. Pour ne plus le recevoir : Réglages › Alertes.)`,
+    senderName: 'Le QG',
+  });
+  return true;
+}
+
 // Une ronde : alertes (sans répéter la même dans les 6 heures) et bilan du soir.
-export async function ronde({ local, settings }) {
+export async function ronde({ local, settings, baseUrl = '' }) {
   // L'heure de la ronde est notée tout de suite : si elle est longue ou coupée en route, elle ne recommence pas
   // cinq minutes plus tard (relectures payées deux fois, alertes et bilan en double) mais à l'heure suivante.
   await db.setState('supervision', { derniereRonde: Date.now() });
@@ -60,13 +99,18 @@ export async function ronde({ local, settings }) {
     await db.activity('superviseur', c.msg, c.level === 'error' ? 'error' : 'info');
     deja[c.msg] = now;
   }
+  await emailAlertes(nouvelles, { settings, baseUrl }).catch((err) => db.log(`Alerte par e-mail impossible : ${err.message}`, 'error'));
   if (!nouvelles.length && Math.random() < 0.35) await db.activity('superviseur', 'Ronde terminée : tout tourne, rien à signaler 👌');
   const patch = { derniereRonde: now, dejaDit: Object.fromEntries(Object.entries(deja).filter(([, t]) => now - t < 24 * 3600_000)) };
   const faireBilan = local.hour >= settings.activeTo - 0.5 && st.bilanDate !== local.ymd;
   if (faireBilan) patch.bilanDate = local.ymd;
   await db.setState('supervision', patch);
-  if (faireBilan) await db.activity('superviseur', await bilan());
+  if (faireBilan) {
+    const texte = await bilan();
+    await db.activity('superviseur', texte);
+    await emailResume(texte, { settings, baseUrl }).catch((err) => db.log(`Résumé par e-mail impossible : ${err.message}`, 'error'));
+  }
   // Le travail de relais ensuite (relire et valider ce qui est sans risque, poser les questions) : c'est la partie
   // longue ; si elle est coupée en route, les alertes et le bilan sont déjà passés.
-  await travail().catch((err) => db.activity('superviseur', `Ronde interrompue : ${err.message.slice(0, 120)}`, 'error'));
+  await ines.travail().catch((err) => db.activity('superviseur', `Ronde interrompue : ${err.message.slice(0, 120)}`, 'error'));
 }

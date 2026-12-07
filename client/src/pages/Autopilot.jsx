@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { api, fmtTime } from '../api.js';
+import { useRafraichir } from '../rafraichir.js';
 import { Stat, Spinner } from '../ui.jsx';
 
 export default function Autopilot({ notify, refresh, go }) {
@@ -7,11 +8,7 @@ export default function Autopilot({ notify, refresh, go }) {
   const [busy, setBusy] = useState(null);
 
   const load = useCallback(() => api.get('/autopilot').then(setSt), []);
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 8000);
-    return () => clearInterval(t);
-  }, [load]);
+  useRafraichir(load, 10000);
 
   const act = async (key, url, ok) => {
     setBusy(key);

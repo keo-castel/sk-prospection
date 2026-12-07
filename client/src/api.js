@@ -61,3 +61,15 @@ export const TEMP_LABELS = { chaud: 'Chaud', tiede: 'Tiède', froid: 'Froid' };
 
 export const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }) : '—');
 export const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
+
+// « Annuler » après Stop, Refusé ou Écarté : la fiche reprend son statut d'avant.
+export const annulerStatut = (r, notify, apres) => ({
+  label: 'Annuler',
+  run: async () => {
+    try {
+      await api.post(`/prospects/${r.id}/retablir`, { statut: r.statut_avant, retirer_opposition: !!r.opposition_ajoutee });
+      notify('Annulé : la fiche a repris son statut');
+      apres?.();
+    } catch (e) { notify(e.message, true); }
+  },
+});

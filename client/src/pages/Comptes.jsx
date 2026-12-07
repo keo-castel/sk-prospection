@@ -1,6 +1,7 @@
 // Comptes : le travail d'Awa (ce qu'on peut proposer à chaque client) et de Samir (chiffre d'affaires → offre adaptée).
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { api } from '../api.js';
+import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, copy } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
@@ -59,7 +60,7 @@ export default function Comptes({ notify }) {
   const [f, setF] = useState({ cible: '', nom: '', liens: '', notes: '' });
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => api.get('/comptes').then(setV).catch((e) => notify(e.message, true)), [notify]);
-  useEffect(() => { load(); const t = setInterval(load, 8000); return () => clearInterval(t); }, [load]);
+  useRafraichir(load, 15000);
   if (!v) return <Spinner />;
   const lancer = async () => {
     const [type, id] = f.cible.split(':');

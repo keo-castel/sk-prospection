@@ -19,7 +19,7 @@ export default function Calls({ rules, notify, refresh }) {
   const [email, setEmail] = useState('');
 
   const load = useCallback(async () => {
-    const l = await api.get('/prospects?statut=a_appeler');
+    const l = await api.get('/prospects?statut=a_appeler&limit=1000');
     l.sort((a, b) => (b.score || 0) - (a.score || 0));
     setList(l);
     if (l[0]) setSel(await api.get(`/prospects/${l[0].id}`)); else setSel(null);

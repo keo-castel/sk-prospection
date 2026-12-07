@@ -1,6 +1,7 @@
 // Inès, la superviseure : vos questions en attente (réponse en un clic), ce qu'elle a fait seule, ses réglages.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { api, fmtTime } from '../api.js';
+import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
@@ -44,7 +45,7 @@ export default function Ines({ notify, refresh }) {
   const [v, setV] = useState(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => api.get('/ines').then(setV).catch((e) => notify(e.message, true)), [notify]);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  useRafraichir(load, 20000);
   if (!v) return <Spinner />;
   const ines = BY_ID.superviseur;
   const ronde = async () => {

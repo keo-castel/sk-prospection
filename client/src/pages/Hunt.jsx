@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api, fmtTime } from '../api.js';
+import { useRafraichir } from '../rafraichir.js';
 import { Field, Spinner } from '../ui.jsx';
 
 export default function Hunt({ status, rules, notify, refresh, go }) {
@@ -12,13 +13,10 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
   const [manual, setManual] = useState({ siren: '', site: '', nom: '', ville: '' });
   const [hunt, setHunt] = useState(status?.hunt || null);
 
-  // Journal complet de la chasse (le statut général n'en garde que les dernières lignes).
-  useEffect(() => {
-    const load = () => api.get('/hunt').then(setHunt).catch(() => {});
-    load();
-    const t = setInterval(load, 4000);
-    return () => clearInterval(t);
-  }, []);
+  // Journal complet de la chasse (le statut général n'en garde que les dernières lignes) : toutes les 4 secondes
+  // pendant une chasse, toutes les 20 secondes sinon.
+  const chargerChasse = useCallback(() => api.get('/hunt').then(setHunt).catch(() => {}), []);
+  useRafraichir(chargerChasse, hunt?.running ? 4000 : 20000);
 
   useEffect(() => {
     api.get('/settings').then((st) => {

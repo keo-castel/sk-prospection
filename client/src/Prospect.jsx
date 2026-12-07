@@ -1,6 +1,6 @@
 // Fiche entreprise complète : identité, audit du site, besoins, coordonnées, message et validateur.
 import React, { useEffect, useState } from 'react';
-import { api, CANAL_LABELS, fmtDate, fmtTime } from './api.js';
+import { api, CANAL_LABELS, fmtDate, fmtTime, annulerStatut } from './api.js';
 import { Pill, StatutPill, ScorePill, Checks, Field, Spinner, copy, googleUrl, linkedinSearchUrl } from './ui.jsx';
 
 const yesNo = (v) => (v ? 'oui' : 'non');
@@ -196,7 +196,11 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
       {ecart && (
         <div className="chips" style={{ marginTop: 10 }}>
           {rules.RAISONS_ECART.map((r) => (
-            <button key={r} className="chip" onClick={() => run('ec', () => api.post(`/prospects/${p.id}/ecarter`, { raison: r }), 'Écarté').then((x) => x && onDone?.(x))}>{r}</button>
+            <button key={r} className="chip" onClick={() => run('ec', () => api.post(`/prospects/${p.id}/ecarter`, { raison: r })).then((x) => {
+              if (!x) return;
+              notify(`Écarté : ${r}`, false, annulerStatut(x, notify, () => onDone?.(x)));
+              onDone?.(x);
+            })}>{r}</button>
           ))}
         </div>
       )}

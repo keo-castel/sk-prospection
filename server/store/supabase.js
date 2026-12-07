@@ -5,6 +5,7 @@ import { createClient } from '@supabase/supabase-js';
 // Colonnes réelles (filtres, tri) ; le reste de la fiche va dans `data` (JSON), l'audit et l'historique à part.
 const COLS = ['siren', 'statut', 'secteur', 'canal', 'score', 'email', 'site_domain', 'date_envoi', 'linkedin_statut', 'a_repondu'];
 const LIGHT = `id,${COLS.join(',')},data,created_at`;
+const PAGE = 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function toRow(p) {
@@ -51,6 +52,7 @@ export function createSupabaseStore({ url, key }) {
     if (f.a_repondu != null) query = query.eq('a_repondu', f.a_repondu);
     if (f.envoye === true) query = query.not('date_envoi', 'is', null);
     if (f.envoye === false) query = query.is('date_envoi', null);
+    if (f.envoye_avant) query = query.lte('date_envoi', f.envoye_avant);
     if (f.siren) query = query.in('siren', arr(f.siren));
     if (f.email) query = query.eq('email', f.email.toLowerCase());
     if (f.email_domain) query = query.ilike('email', `%@${clean(f.email_domain)}`);
@@ -69,11 +71,20 @@ export function createSupabaseStore({ url, key }) {
   return {
     kind: 'supabase',
     flush() {},
+    // La base ne renvoie que 1 000 lignes par requête : au-delà, la liste est lue par pages (f.limit = plafond voulu).
     async pList(f = {}) {
-      let q = filtered(sb.from('prospects').select(f.light ? LIGHT : '*'), f);
       const order = { score: 'score', date_envoi: 'date_envoi', recent: 'created_at' }[f.order || 'recent'];
-      q = q.order(order, { ascending: false, nullsFirst: false }).limit(Math.min(f.limit || 1000, 1000));
-      return check(await q).map(fromRow);
+      const voulu = f.limit || 1000;
+      const out = [];
+      for (let de = f.offset || 0; out.length < voulu; de += PAGE) {
+        const n = Math.min(PAGE, voulu - out.length);
+        const q = filtered(sb.from('prospects').select(f.light ? LIGHT : '*'), f)
+          .order(order, { ascending: !!f.asc, nullsFirst: false }).order('id').range(de, de + n - 1);
+        const page = check(await q);
+        out.push(...page);
+        if (page.length < n) break;
+      }
+      return out.map(fromRow);
     },
     async pCount(f = {}) {
       return check(await filtered(sb.from('prospects').select('id', { count: 'exact', head: true }), f)) || 0;

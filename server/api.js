@@ -18,7 +18,7 @@ import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './webs
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
-import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX } from './rules.js';
+import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -99,8 +99,14 @@ route('POST', '/prospects/:id/linkedin', async ({ params, body }) => {
 // ---------- Prospects ----------
 route('GET', '/prospects', async ({ query }) => {
   const { q = '', statut = '', secteur = '', canal = '' } = query;
-  const f = { light: true, limit: 600, q: q || undefined, secteur: secteur || undefined, canal: canal || undefined };
-  if (statut === 'relance_due') return (await db.listProspects({ ...f, statut: ['envoye', 'relance'], a_repondu: false })).filter((p) => relanceDue(p) > 0).map(light);
+  const limit = Math.min(Math.max(+query.limit || 200, 1), 1000);
+  const f = { light: true, limit, offset: Math.max(+query.offset || 0, 0), q: q || undefined, secteur: secteur || undefined, canal: canal || undefined };
+  if (statut === 'relance_due') {
+    if (f.offset) return [];
+    const depuis = new Date(Date.now() - RELANCE_JOURS[0] * 86400_000).toISOString();
+    return (await db.listProspects({ ...f, offset: 0, limit: 10000, statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: depuis, order: 'date_envoi', asc: true }))
+      .filter((p) => relanceDue(p) > 0).map(light);
+  }
   if (statut === 'en_cours') f.statut = ['envoye', 'relance'];
   else if (statut === 'chauds') f.statut = ['repondu', 'rdv', 'devis'];
   else if (statut) f.statut = statut;
@@ -121,11 +127,37 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   if (statut === 'approuve') throw fail(400, 'Pour approuver, utilise le bouton « Approuver » (le validateur vérifie le message).');
   if (statut) patch.statut = statut;
   if (['repondu', 'rdv', 'devis', 'signe'].includes(statut)) patch.a_repondu = true;
-  if (statut === 'stop' && p.email) await db.addOpposition(p.email);
+  let oppositionAjoutee = false;
+  if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
   if ('email' in patch) patch.email_source = patch.email ? 'manuel' : null;
+  // Nouvelle adresse après un rebond : le premier e-mail n'est jamais arrivé, il pourra repartir (« Remettre en file »).
+  if ('email' in patch && (patch.email || '').toLowerCase() !== (p.email || '').toLowerCase()) Object.assign(patch, { bounce: false, ...(p.bounce ? { rebond_corrige: true } : {}) });
   const touched = ['email', 'site', 'objet', 'message', 'sms', 'canal', 'telephone', 'linkedin_url'].some((k) => k in patch);
   await db.updateProspect(p.id, patch, statut ? `Statut → ${statut}` : touched ? 'Fiche modifiée' : null);
-  return touched ? pipeline.refresh(p.id, { reaudit: 'site' in patch }) : db.getProspect(p.id);
+  const apres = touched ? await pipeline.refresh(p.id, { reaudit: 'site' in patch }) : await db.getProspect(p.id);
+  return statut ? { ...apres, statut_avant: p.statut, opposition_ajoutee: oppositionAjoutee } : apres;
+});
+
+// « Annuler » juste après Stop, Refusé ou Écarté : la fiche reprend son statut d'avant (et l'adresse sort de la liste
+// d'opposition si c'est ce clic qui l'y avait mise).
+route('POST', '/prospects/:id/retablir', async ({ params, body }) => {
+  const p = await mustGet(params.id);
+  const { statut, retirer_opposition: retirer } = body;
+  if (!['stop', 'refuse', 'ecarte'].includes(p.statut)) throw fail(409, 'La fiche a déjà changé de statut : rien à annuler');
+  if (!db.STATUTS.includes(statut) || ['stop', 'refuse', 'ecarte'].includes(statut)) throw fail(400, 'Statut à rétablir invalide');
+  if (retirer && p.email) await db.removeOpposition(p.email.trim().toLowerCase().replace(/\s/g, ''));
+  return db.updateProspect(p.id, { statut, raison_ecart: null }, `Annulé : retour à « ${statut} »`);
+});
+
+// Fiche en erreur remise en file : l'autopilote la reprendra (le validateur repasse au moment de l'envoi).
+route('POST', '/prospects/:id/remettre-en-file', async ({ params }) => {
+  const p = await mustGet(params.id);
+  if (p.statut !== 'erreur') throw fail(409, "Seule une fiche en erreur peut être remise en file");
+  if (p.bounce) throw fail(409, "L'adresse e-mail est revenue en erreur : corrige-la dans la fiche, puis remets en file.");
+  const remise = { erreur: null, essais_envoi: 0 };
+  if (p.rebond_corrige) Object.assign(remise, { statut: 'approuve', date_envoi: null, relances: [], rebond_corrige: false });
+  else remise.statut = p.date_envoi ? ((p.relances || []).length ? 'relance' : 'envoye') : 'approuve';
+  return db.updateProspect(p.id, remise, remise.date_envoi === null ? 'Adresse corrigée : remise en file pour un premier envoi' : 'Remise en file après une erreur');
 });
 
 route('DELETE', '/prospects/:id', async ({ params }) => { await db.deleteProspect(params.id); return { ok: true }; });
@@ -166,7 +198,11 @@ route('POST', '/prospects/:id/approve', async ({ params, body }) => {
   return db.updateProspect(p.id, { ...patch, validation, statut: 'approuve', date_approbation: new Date().toISOString(), auto_approuve: false }, validation.leves.length ? `Approuvé quand même : ${validation.leves.join(' ; ').slice(0, 140)}` : 'Approuvé');
 });
 
-route('POST', '/prospects/:id/ecarter', ({ params, body }) => db.updateProspect(params.id, { statut: 'ecarte', raison_ecart: body.raison || 'Autre' }, `Écarté : ${body.raison || 'Autre'}`));
+route('POST', '/prospects/:id/ecarter', async ({ params, body }) => {
+  const p = await mustGet(params.id);
+  const apres = await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: body.raison || 'Autre' }, `Écarté : ${body.raison || 'Autre'}`);
+  return { ...apres, statut_avant: p.statut };
+});
 
 // Envoi immédiat, sans attendre l'autopilote (le validateur s'applique toujours).
 route('POST', '/prospects/:id/send', async ({ params }) => {
@@ -215,7 +251,7 @@ route('GET', '/prospects/:id/script', async ({ params }) => ({ script: callScrip
 route('GET', '/export.csv', async () => {
   const cols = ['nom', 'siren', 'secteur', 'ville', 'code_postal', 'effectif_label', 'dirigeant', 'site', 'email', 'telephone', 'canal', 'score', 'statut', 'besoin_principal', 'date_envoi', 'relances', 'a_repondu', 'notes'];
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = (await db.listProspects({ light: true, limit: 1000 })).map((p) => cols.map((c) => esc(
+  const rows = (await db.listProspects({ light: true, limit: 50000 })).map((p) => cols.map((c) => esc(
     c === 'dirigeant' ? (p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '') : c === 'relances' ? (p.relances || []).length : p[c],
   )).join(';'));
   return { csv: `﻿${cols.join(';')}\n${rows.join('\n')}`, filename: `sk-prospection-${new Date().toISOString().slice(0, 10)}.csv` };
@@ -328,6 +364,7 @@ route('POST', '/gestion/factures/:id/emit', ({ params, body }) => gestion.emitFa
 route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPaid(params.id, body.date));
 
 // ---------- Pages publiques du client (lien privé, sans connexion) ----------
+route('GET', '/public/sante', () => autopilot.sante());
 route('GET', '/public/doc/:token', ({ params }) => gestion.publicDocument(params.token));
 route('POST', '/public/doc/:token/sign', async ({ params, body, meta }) => {
   const out = await gestion.signDevis(params.token, { ...body, ip: meta.ip, userAgent: meta.userAgent });

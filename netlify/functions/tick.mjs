@@ -3,9 +3,12 @@
 // que s'il y a du travail : chaque réveil inutile consomme des crédits Netlify.
 import { workerSecret } from '../lib/auth.mjs';
 import { needsWorker, routines } from '../../server/autopilot.js';
+import { setState } from '../../server/db.js';
 
 export default async (req, context) => {
   const siteUrl = context?.site?.url || process.env.URL;
+  // Trace de passage : le veilleur externe (/api/public/sante) prévient si la tâche planifiée ne tourne plus.
+  await setState('veille', { tick: new Date().toISOString() }).catch((err) => console.error('veille :', err.message));
   // Le worker d'abord : si les routines sont longues (relectures d'Inès) et que la fonction est coupée à sa limite
   // de temps, les envois et la relève du courrier ne sont plus retardés.
   const reason = await needsWorker().catch((err) => `vérification impossible (${err.message})`);

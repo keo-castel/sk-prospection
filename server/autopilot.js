@@ -5,7 +5,7 @@
 import * as db from './db.js';
 import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress } from './mailer.js';
 import { sendSms, smsConfigured } from './sms.js';
-import { relanceDue, relanceText, doitStopper, mobileOf } from './rules.js';
+import { relanceDue, relanceText, doitStopper, mobileOf, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
 import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
@@ -193,12 +193,15 @@ export function genreErreurEnvoi(err) {
 
 const recentlyTested = (p) => p.test_at && Date.now() - new Date(p.test_at) < 20 * 3600_000;
 
+// Date d'il y a n jours (ISO), pour ne lire en base que les conversations concernées.
+const ilYa = (jours, now = new Date()) => new Date(now - jours * 86400_000).toISOString();
+
 // Prochaine action : relances dues d'abord (elles ont plus de chances d'aboutir), puis premiers e-mails, puis SMS.
 export async function nextAction() {
   const s = await db.settings();
   const emailRoom = (await db.sentToday('email')) < (await emailCap(s));
   if (emailRoom && s.autoRelance) {
-    const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, light: true, order: 'date_envoi', limit: 1000 });
+    const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(RELANCE_JOURS[0]), light: true, order: 'date_envoi', asc: true, limit: 10000 });
     const r = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p));
     if (r) return { type: 'relance', p: r };
   }
@@ -216,12 +219,12 @@ export async function nextAction() {
 }
 
 // ---------- Boîte de réception ----------
-export async function syncInbox() {
-  if (!imapConfigured()) return { replies: 0, bounces: 0 };
-  const watched = (await db.listProspects({ statut: ['envoye', 'relance'], envoye: true, light: true, order: 'date_envoi', limit: 300 }))
+export async function syncInbox({ client = null } = {}) {
+  if (!client && !imapConfigured()) return { replies: 0, bounces: 0 };
+  const watched = (await db.listProspects({ statut: ['envoye', 'relance'], envoye: true, light: true, order: 'date_envoi', limit: 10000 }))
     .filter((p) => p.email && p.canal !== 'sms');
   if (watched.length) await db.activity('standardiste', `Je relève le courrier (${watched.length} conversations en cours)…`);
-  const { replies, bounces } = await checkInbox(watched);
+  const { replies, bounces } = await checkInbox(watched, { client });
   if (watched.length && !replies.length && !bounces.length) await db.activity('standardiste', 'Rien de nouveau dans la boîte');
   for (const r of replies) {
     const p = watched.find((x) => x.id === r.id);
@@ -312,8 +315,20 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
   const sup = await db.getState('supervision');
   const ouvert = (!s.joursOuvres || ![0, 6].includes(local.weekday)) && local.hour >= s.activeFrom - 1 && local.hour < s.activeTo + 1;
   if (ouvert && (!sup.derniereRonde || Date.now() - sup.derniereRonde > 55 * 60_000) && (await db.lock('ronde', 120))) {
-    await ronde({ local, settings: s }).catch((err) => console.error('ronde :', err.message));
+    await ronde({ local, settings: s, baseUrl }).catch((err) => console.error('ronde :', err.message));
   }
+}
+
+// Le QG tourne-t-il ? Pour le veilleur externe (GitHub Actions toutes les 30 minutes) : la tâche planifiée passe
+// toutes les 5 minutes, les jours ouvrés de 6 h à 19 h 59 UTC. Plus de 30 minutes sans passage dans ces heures :
+// « ok: false », et GitHub envoie un e-mail. Aucune donnée de prospection dans la réponse.
+export async function sante(now = new Date()) {
+  const { tick } = await db.getState('veille');
+  const minutes = tick ? Math.round((now - new Date(tick)) / 60_000) : null;
+  const jour = now.getUTCDay();
+  const heure = now.getUTCHours() + now.getUTCMinutes() / 60;
+  const attendu = jour >= 1 && jour <= 5 && heure >= 6.5 && heure < 20;
+  return { ok: !attendu || (minutes != null && minutes <= 30), minutes, attendu };
 }
 
 // Y a-t-il du travail ? Vérification légère faite par la tâche planifiée avant de lancer le worker
@@ -364,8 +379,8 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
   }
 
   // Fin de séquence : plus de réponse après la dernière relance.
-  const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, light: true, order: 'date_envoi', limit: 1000 });
-  for (const p of sent) if (doitStopper(p, now)) await db.updateProspect(p.id, { statut: 'stop' }, 'Sans réponse après 2 relances');
+  const finies = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(STOP_APRES_JOURS, now), light: true, order: 'date_envoi', asc: true, limit: 10000 });
+  for (const p of finies) if (doitStopper(p, now)) await db.updateProspect(p.id, { statut: 'stop' }, 'Sans réponse après 2 relances');
 
   if (imapConfigured() && (!st.lastInbox || Date.now() - new Date(st.lastInbox) > INBOX_EVERY_MS) && (await db.lock('inbox', 600))) {
     try { await syncInbox(); } catch (err) { await db.log(`Lecture des réponses impossible : ${err.message}`, 'error'); } finally { await db.unlock('inbox'); }

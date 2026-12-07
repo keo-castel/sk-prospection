@@ -132,29 +132,58 @@ export function lireReponse(source) {
 // sinon la réponse la plus récente qui n'est pas automatique ; rien si tout est automatique.
 export const choisirReponse = (lus) => lus.find((r) => r.stop) || lus.find((r) => !r.auto) || null;
 
+// Messages de la boîte qui viennent d'un prospect : même adresse d'expéditeur (exacte, pas une partie d'adresse),
+// reçus après son premier e-mail (un jour de marge, comme la recherche IMAP « depuis le » qui compte en jours).
+// enveloppes : [{ uid, from, date }] dans l'ordre de la boîte. Retourne Map id du prospect -> [uid…].
+export function associerMessages(enveloppes, prospects) {
+  const parAdresse = new Map();
+  for (const p of prospects) if (p.email) parAdresse.set(p.email.trim().toLowerCase(), p);
+  const out = new Map();
+  for (const m of enveloppes) {
+    const p = parAdresse.get(String(m.from || '').trim().toLowerCase());
+    if (!p) continue;
+    if (m.date && p.date_envoi && new Date(m.date) < new Date(new Date(p.date_envoi) - 86400_000)) continue;
+    if (!out.has(p.id)) out.set(p.id, []);
+    out.get(p.id).push(m.uid);
+  }
+  return out;
+}
+
+const imapClient = () => new ImapFlow({
+  host: process.env.IMAP_HOST,
+  port: +(process.env.IMAP_PORT || 993),
+  secure: true,
+  auth: { user: process.env.IMAP_USER || process.env.SMTP_USER, pass: process.env.IMAP_PASS || process.env.SMTP_PASS },
+  logger: false,
+});
+
 // Cherche dans la boîte de réception les réponses des prospects contactés, et les e-mails revenus en erreur.
 // prospects : [{ id, email, date_envoi }]. Retourne { replies: [{id, extrait, stop}], bounces: [id] }.
-export async function checkInbox(prospects) {
-  if (!imapConfigured() || !prospects.length) return { replies: [], bounces: [] };
-  const client = new ImapFlow({
-    host: process.env.IMAP_HOST,
-    port: +(process.env.IMAP_PORT || 993),
-    secure: true,
-    auth: { user: process.env.IMAP_USER || process.env.SMTP_USER, pass: process.env.IMAP_PASS || process.env.SMTP_PASS },
-    logger: false,
-  });
+// Une seule lecture des en-têtes depuis le plus ancien envoi, quel que soit le nombre de conversations
+// (avant : une recherche par prospect, limitée aux 300 conversations les plus récentes).
+export async function checkInbox(prospects, { client = null } = {}) {
+  if ((!client && !imapConfigured()) || !prospects.length) return { replies: [], bounces: [] };
+  client ||= imapClient();
   const replies = [];
   const bounces = [];
   await client.connect();
   const lock = await client.getMailboxLock('INBOX');
   try {
     const since = new Date(Math.min(...prospects.map((p) => new Date(p.date_envoi).getTime())));
+    const uids = (await client.search({ since }, { uid: true })) || [];
+    // Les en-têtes d'abord (rien d'autre ne doit passer pendant cette lecture), puis les messages retenus.
+    const enveloppes = [];
+    if (uids.length) {
+      for await (const msg of client.fetch(uids, { envelope: true }, { uid: true })) {
+        enveloppes.push({ uid: msg.uid, from: msg.envelope?.from?.[0]?.address || '', date: msg.envelope?.date || null });
+      }
+    }
+    const parProspect = associerMessages(enveloppes, prospects);
     for (const p of prospects) {
-      const uids = await client.search({ from: p.email, since: new Date(p.date_envoi) }, { uid: true });
       // Les trois derniers messages, du plus récent au plus ancien : une demande d'arrêt dans l'un d'eux compte
       // toujours ; une réponse automatique (absence) n'est pas une réponse, les relances continuent.
       const lus = [];
-      for (const uid of (uids || []).slice(-3).reverse()) {
+      for (const uid of (parProspect.get(p.id) || []).sort((a, b) => a - b).slice(-3).reverse()) {
         const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
         if (msg?.source) lus.push(lireReponse(msg.source));
       }
@@ -179,13 +208,7 @@ export async function checkInbox(prospects) {
 // Test de connexion à la boîte de réception (Réglages → Tester les connexions).
 export async function verifyImap() {
   if (!imapConfigured()) throw new Error('IMAP non configuré');
-  const client = new ImapFlow({
-    host: process.env.IMAP_HOST,
-    port: +(process.env.IMAP_PORT || 993),
-    secure: true,
-    auth: { user: process.env.IMAP_USER || process.env.SMTP_USER, pass: process.env.IMAP_PASS || process.env.SMTP_PASS },
-    logger: false,
-  });
+  const client = imapClient();
   await client.connect();
   await client.logout().catch(() => {});
   return true;

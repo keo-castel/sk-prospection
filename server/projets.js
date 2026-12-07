@@ -221,11 +221,11 @@ export async function creerLibre({ compte_id = null, client_id = null, prospect_
 
 // Ce qu'on peut choisir pour un projet libre : analyses d'Awa, clients, prospects en cours.
 export async function cibles() {
-  const [comptes, clients, prospects] = await Promise.all([db.getState('comptes'), gestion.listClients(), db.listProspects({ light: true, limit: 2000 })]);
+  const [comptes, clients, prospects] = await Promise.all([db.getState('comptes'), gestion.listClients(), db.listProspects({ statut: ['repondu', 'rdv', 'devis', 'signe', 'a_appeler', 'envoye', 'relance'], light: true, limit: 10000 })]);
   return {
     comptes: (comptes.list || []).filter((a) => a.statut === 'pret').map((a) => ({ id: a.id, nom: a.nom })),
     clients: clients.map((c) => ({ id: c.id, nom: c.nom })),
-    prospects: prospects.filter((p) => ['repondu', 'rdv', 'devis', 'signe', 'a_appeler', 'envoye', 'relance'].includes(p.statut)).map((p) => ({ id: p.id, nom: p.nom, ville: p.ville })),
+    prospects: prospects.map((p) => ({ id: p.id, nom: p.nom, ville: p.ville })),
   };
 }
 

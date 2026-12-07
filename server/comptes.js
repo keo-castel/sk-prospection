@@ -185,11 +185,11 @@ export async function supprimer(id) {
 }
 
 export async function vue() {
-  const [list, clients, prospects] = await Promise.all([listAnalyses(), gestion.listClients(), db.listProspects({ light: true, limit: 2000 })]);
+  const [list, clients, prospects] = await Promise.all([listAnalyses(), gestion.listClients(), db.listProspects({ statut: ['repondu', 'rdv', 'devis', 'signe', 'a_appeler', 'envoye', 'relance'], light: true, limit: 10000 })]);
   return {
     analyses: list,
     clients: clients.map((c) => ({ id: c.id, nom: c.nom })),
-    prospects: prospects.filter((p) => ['repondu', 'rdv', 'devis', 'signe', 'a_appeler', 'envoye', 'relance'].includes(p.statut)).map((p) => ({ id: p.id, nom: p.nom, ville: p.ville, statut: p.statut })),
+    prospects: prospects.map((p) => ({ id: p.id, nom: p.nom, ville: p.ville, statut: p.statut })),
     ia: aiInfo(),
   };
 }

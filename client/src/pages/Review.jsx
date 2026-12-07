@@ -8,7 +8,7 @@ export default function Review({ rules, notify, refresh }) {
   const [sel, setSel] = useState(null);
 
   const load = useCallback(async (keepId) => {
-    const l = await api.get('/prospects?statut=a_valider');
+    const l = await api.get('/prospects?statut=a_valider&limit=1000');
     l.sort((a, b) => (b.score || 0) - (a.score || 0));
     setList(l);
     const id = keepId && l.find((x) => x.id === keepId) ? keepId : l[0]?.id;

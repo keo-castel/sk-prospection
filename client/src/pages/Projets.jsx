@@ -2,6 +2,7 @@
 // puis Le QG déclenche sa session Claude Code (tâche planifiée avec déclencheur API, sur l'abonnement Claude).
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, copy } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
@@ -194,7 +195,7 @@ function Projet({ p, v, notify, load }) {
 export default function Projets({ notify }) {
   const [v, setV] = useState(null);
   const load = useCallback(() => api.get('/projets').then(setV).catch((e) => notify(e.message, true)), [notify]);
-  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [load]);
+  useRafraichir(load, 15000);
   if (!v) return <Spinner />;
   const karim = BY_ID.developpeur;
   const creer = async (id) => { try { await api.post('/projets', { devis_id: id }); notify('Projet créé : Karim écrit le cahier des charges'); load(); } catch (e) { notify(e.message, true); } };

@@ -38,6 +38,7 @@ export function createMemoryStore(dataDir) {
     if (f.canal && p.canal !== f.canal) return false;
     if (f.a_repondu != null && !!p.a_repondu !== f.a_repondu) return false;
     if (f.envoye != null && !!p.date_envoi !== f.envoye) return false;
+    if (f.envoye_avant && (!p.date_envoi || new Date(p.date_envoi) > new Date(f.envoye_avant))) return false;
     if (f.siren && !asArr(f.siren).includes(p.siren)) return false;
     if (f.email && lc(p.email) !== lc(f.email)) return false;
     if (f.email_domain && !lc(p.email).endsWith(`@${lc(f.email_domain)}`)) return false;
@@ -64,6 +65,8 @@ export function createMemoryStore(dataDir) {
     async pList(f = {}) {
       let list = load().prospects.filter((p) => match(p, f));
       list = list.sort(ORDERS[f.order || 'recent']);
+      if (f.asc) list.reverse();
+      if (f.offset) list = list.slice(f.offset);
       if (f.limit) list = list.slice(0, f.limit);
       return list.map((p) => {
         const c = clone(p);

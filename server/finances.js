@@ -124,6 +124,6 @@ export async function demanderFinances(ids) {
 
 // Toutes les entreprises en cours de discussion dont on ne connaît pas encore les chiffres.
 export async function aEplucher(limit = 60) {
-  const all = await db.listProspects({ light: true, limit: 2000 });
-  return all.filter((p) => p.siren && !p.finances && !['ecarte', 'stop', 'refuse', 'erreur'].includes(p.statut)).slice(0, limit).map((p) => p.id);
+  const all = await db.listProspects({ statut: db.STATUTS.filter((s) => !['ecarte', 'stop', 'refuse', 'erreur'].includes(s)), light: true, limit: 5000 });
+  return all.filter((p) => p.siren && !p.finances).slice(0, limit).map((p) => p.id);
 }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, download, STATUT_LABELS, CANAL_LABELS, fmtDate } from '../api.js';
+import { api, download, STATUT_LABELS, CANAL_LABELS, fmtDate, annulerStatut } from '../api.js';
 import { StatutPill, ScorePill, Field, Spinner, copy, Empty } from '../ui.jsx';
 import { CompanyCard, AuditCard, MessageEditor, History } from '../Prospect.jsx';
 
@@ -14,8 +14,19 @@ export default function Tracker({ rules, notify, refresh, go }) {
   const [sugg, setSugg] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(() => api.get(`/prospects?statut=${filtre}&q=${encodeURIComponent(q)}`).then(setList), [filtre, q]);
+  // La liste arrive par pages de 200 (« Afficher plus ») : elle reste rapide même avec des milliers de fiches.
+  const PAR_PAGE = 200;
+  const [encore, setEncore] = useState(false);
+  const url = useCallback((offset) => `/prospects?statut=${filtre}&q=${encodeURIComponent(q)}&limit=${PAR_PAGE}&offset=${offset}`, [filtre, q]);
+  const load = useCallback(() => api.get(url(0)).then((l) => { setList(l); setEncore(l.length === PAR_PAGE); }), [url]);
   useEffect(() => { load(); }, [load]);
+  const plus = async () => {
+    try {
+      const l = await api.get(url(list.length));
+      setList((avant) => [...avant, ...l.filter((p) => !avant.some((x) => x.id === p.id))]);
+      setEncore(l.length === PAR_PAGE);
+    } catch (e) { notify(e.message, true); }
+  };
 
   const open = async (id) => {
     const p = await api.get(`/prospects/${id}`);
@@ -28,7 +39,21 @@ export default function Tracker({ rules, notify, refresh, go }) {
     try {
       const p = await api.patch(`/prospects/${sel.id}`, body);
       setSel({ ...sel, ...p });
-      notify(ok || 'Enregistré');
+      // Stop et Refusé : quelques secondes pour annuler un clic de travers.
+      const annulable = ['stop', 'refuse'].includes(body.statut) && p.statut_avant && p.statut_avant !== body.statut;
+      notify(ok || 'Enregistré', false, annulable ? annulerStatut(p, notify, () => { open(p.id); load(); refresh(); }) : null);
+      load();
+      refresh();
+    } catch (err) {
+      notify(err.message, true);
+    }
+  };
+
+  const remettreEnFile = async () => {
+    try {
+      const p = await api.post(`/prospects/${sel.id}/remettre-en-file`);
+      setSel({ ...sel, ...p });
+      notify("Remise en file : l'autopilote la reprendra");
       load();
       refresh();
     } catch (err) {
@@ -118,6 +143,16 @@ export default function Tracker({ rules, notify, refresh, go }) {
                   ))}
                   {sel.relance_due > 0 && <button className="btn" style={{ marginTop: 10 }} onClick={async () => { await api.post(`/prospects/${sel.id}/relance`).catch((e) => notify(e.message, true)); open(sel.id); }}>Envoyer la relance {sel.relance_due} maintenant</button>}
                   {sel.erreur && <div className="notice" style={{ marginTop: 10 }}>{sel.erreur}</div>}
+                  {sel.statut === 'erreur' && (
+                    <div className="row" style={{ marginTop: 10 }}>
+                      <button className="btn primary" onClick={remettreEnFile}>Remettre en file</button>
+                    </div>
+                  )}
+                  {sel.statut === 'erreur' && sel.bounce && (
+                    <Field label="L'adresse est revenue en erreur : corrige-la, puis remets en file">
+                      <input type="email" defaultValue={sel.email || ''} onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== (sel.email || '') && patch({ email: e.target.value.trim() }, 'Adresse corrigée')} />
+                    </Field>
+                  )}
                 </div>
               )}
               <AuditCard p={sel} rules={rules} />
@@ -142,6 +177,7 @@ export default function Tracker({ rules, notify, refresh, go }) {
               ))}
             </tbody>
           </table>
+          {encore && <div className="row" style={{ padding: 12, justifyContent: 'center' }}><button className="btn" onClick={plus}>Afficher plus</button></div>}
         </div>
       )}
     </div>

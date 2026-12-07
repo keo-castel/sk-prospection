@@ -1,7 +1,8 @@
 // Appels : avant, Hugo prépare un brief (qui, chiffres de Samir, offre adaptée, questions, objections) ;
 // après, Mei retranscrit l'appel Google Meet et en tire ce que le client a demandé et accepté (Karim s'en sert).
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { api } from '../api.js';
+import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, copy } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
@@ -134,7 +135,7 @@ function Nouveau({ v, notify, load }) {
 export default function Appels({ notify }) {
   const [v, setV] = useState(null);
   const load = useCallback(() => Promise.all([api.get('/appels'), api.get('/comptes')]).then(([a, c]) => setV({ ...a, clients: c.clients })).catch((e) => notify(e.message, true)), [notify]);
-  useEffect(() => { load(); const t = setInterval(() => { if (!document.hidden) load(); }, 8000); return () => clearInterval(t); }, [load]);
+  useRafraichir(load, 15000);
   if (!v) return <Spinner />;
   const rdv = v.aAppeler.filter((p) => p.statut === 'rdv');
   const autres = v.aAppeler.filter((p) => p.statut !== 'rdv');

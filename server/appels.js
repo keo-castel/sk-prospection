@@ -140,8 +140,8 @@ export function briefTexte(b, nom) {
 
 // Prospects avec un rendez-vous (ou un devis en cours) : ceux qu'on va appeler.
 export async function aAppeler() {
-  const all = await db.listProspects({ light: true, limit: 2000 });
-  return all.filter((p) => ['rdv', 'devis', 'repondu'].includes(p.statut)).map((p) => ({
+  const all = await db.listProspects({ statut: ['rdv', 'devis', 'repondu'], light: true, limit: 5000 });
+  return all.map((p) => ({
     id: p.id, nom: p.nom, ville: p.ville, statut: p.statut, telephone: p.telephone, email: p.email, site: p.site,
     finances: p.finances || null, brief_appel: p.brief_appel || null,
   }));
