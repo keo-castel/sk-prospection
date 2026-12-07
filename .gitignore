@@ -5,3 +5,6 @@ dist/
 data/
 .DS_Store
 *.log
+# Carte du code graphify : reconstruite à chaque session, jamais dans le dépôt
+graphify-out/
+*.graphify-bak
