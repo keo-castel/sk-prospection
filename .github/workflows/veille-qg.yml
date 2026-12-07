@@ -1,0 +1,29 @@
+# Veilleur du QG : toutes les 30 minutes en heures de bureau (UTC), vérifie que la tâche planifiée tourne encore.
+# Si le QG ne répond pas ou n'est pas passé depuis plus de 30 minutes, l'exécution échoue et GitHub envoie un e-mail
+# (réglage par défaut des notifications GitHub Actions). Gratuit ; aucune clé, aucune donnée de prospection.
+name: Veille du QG
+
+on:
+  schedule:
+    - cron: '7,37 7-19 * * 1-5'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  veille:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Le QG tourne-t-il ?
+        run: |
+          for essai in 1 2 3; do
+            if r=$(curl -fsS --max-time 30 https://sk-prospection.netlify.app/api/public/sante); then break; fi
+            r=''; sleep 20
+          done
+          if [ -z "$r" ]; then echo "::error::Le QG ne répond pas (site ou fonctions Netlify en panne ?)"; exit 1; fi
+          echo "$r"
+          if ! echo "$r" | grep -q '"ok":true'; then
+            echo "::error::La tâche planifiée du QG ne tourne plus : $r (crédits Netlify épuisés ? fonction en erreur ?)"
+            exit 1
+          fi
