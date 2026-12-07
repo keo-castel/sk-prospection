@@ -6,7 +6,7 @@ import * as db from './db.js';
 import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress } from './mailer.js';
 import { sendSms, smsConfigured } from './sms.js';
 import { relanceDue, relanceText, doitStopper, mobileOf } from './rules.js';
-import { validate, startHunt, processJobs } from './pipeline.js';
+import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
 import { traiterReponses } from './ines.js';
@@ -79,6 +79,7 @@ const senderName = (s) => [s.sender.nom, s.sender.societe].filter(Boolean).join(
 // Premier message (e-mail ou SMS). force : envoi manuel immédiat (hors plages et délais, mais jamais hors règles).
 export async function sendFirst(p, { force = false } = {}) {
   const s = await db.settings();
+  p = await signatureAJour(p);
   const validation = await validate(p);
   if (!validation.ok) {
     await db.updateProspect(p.id, { statut: 'a_valider', validation }, `Renvoyé en relecture : ${validation.errors[0]}`);

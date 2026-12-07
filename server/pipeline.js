@@ -7,7 +7,7 @@ import { auditSite, matchScore, rankEmails, normalizeUrl, domainOf } from './sit
 import { searchConfigured, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
 import { secteurById, secteurFromNaf } from './sectors.js';
-import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, BESOINS } from './rules.js';
+import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, resigner, BESOINS } from './rules.js';
 import { smsConfigured } from './sms.js';
 import { runEtude } from './marche.js';
 import { garderJoignables } from './adresses.js';
@@ -82,8 +82,18 @@ export async function validate(p) {
   return validateMessage({ objet: p.objet, corps: p.message }, p, { sender: s.sender, opposition });
 }
 
+// Avant de relire ou d'envoyer un message : signature à jour (nom renseigné ou changé dans Réglages après la rédaction).
+export async function signatureAJour(p) {
+  if (p.canal === 'sms' || !p.message) return p;
+  const { sender } = await db.settings();
+  const message = resigner(p.message, sender);
+  if (message === p.message) return p;
+  return db.updateProspect(p.id, { message, ...(p.message_ia ? { message_ia: resigner(p.message_ia, sender) } : {}) }, 'Signature mise à jour');
+}
+
 // Approbation automatique : validateur OK et aucun avertissement (détail non retrouvé, chiffre douteux…).
 function autoStatut(p, validation, s) {
+  if (p.en_liquidation) return { statut: 'ecarte', raison_ecart: 'Entreprise en liquidation (un liquidateur est nommé)' };
   if (!p.email && !(p.phones || []).length) return { statut: 'ecarte', raison_ecart: p.linkedin_url ? 'Aucun e-mail ni téléphone (LinkedIn seulement)' : 'Aucun e-mail ni téléphone trouvé' };
   if (p.score < s.minScore) return { statut: 'ecarte', raison_ecart: `Score trop bas (${p.score} < ${s.minScore})` };
   if (p.canal === 'appel') return { statut: 'a_appeler' };
@@ -131,7 +141,7 @@ export async function enrich(company, { siteUrl = null, log } = {}) {
   if (p.linkedin_url && p.dirigeant) await db.activity('linkedin', `Profil LinkedIn de ${p.dirigeant.prenom} ${p.dirigeant.nom} (${p.nom}) trouvé, invitation préparée`);
   Object.assign(p, linkedinTexts(p, s.sender));
   // Pas de contact du tout : le message ne partira pas, inutile de payer l'IA (modèle fixe, réécrit si un contact est ajouté).
-  const useAI = !!(p.email || p.phones.length);
+  const useAI = !!(p.email || p.phones.length) && !p.en_liquidation;
   if (useAI) await db.activity('redacteur', `J'écris à ${p.nom}${p.besoin_principal ? ` : ${BESOINS[p.besoin_principal]?.label.toLowerCase()}` : ''}…`);
   const m = await writeMessage(p, { useAI });
   Object.assign(p, { objet: m.objet, message: m.corps, message_ia: m.corps, sms: m.sms, accroche_detail: m.accroche_detail, ia: m.ia, ia_erreur: m.ia_erreur || null });
@@ -170,7 +180,8 @@ export async function refresh(id, { rewrite = false, reaudit = false } = {}) {
   p = { ...p, ...patch };
   if (rewrite) {
     const m = await writeMessage(p);
-    Object.assign(patch, { objet: m.objet, message: m.corps, message_ia: m.corps, sms: m.sms, accroche_detail: m.accroche_detail, ia: m.ia, ia_erreur: m.ia_erreur || null });
+    // Nouveau texte : les points de style levés sur l'ancien (« approuver quand même ») ne valent plus.
+    Object.assign(patch, { objet: m.objet, message: m.corps, message_ia: m.corps, sms: m.sms, accroche_detail: m.accroche_detail, ia: m.ia, ia_erreur: m.ia_erreur || null, derogations: [] });
     p = { ...p, ...patch };
   }
   if (p.canal === 'appel') patch.script_appel = callScript(p, s.sender);
@@ -253,7 +264,8 @@ export async function startHunt(params = {}) {
       const known = await db.knownSirens(fresh.map((c) => c.siren));
       for (const c of fresh) {
         seen.add(c.siren);
-        if (known.has(c.siren) || got >= perPair) continue;
+        // Entreprise en liquidation : ce n'est plus un prospect (ni analyse, ni message à payer).
+        if (known.has(c.siren) || c.en_liquidation || got >= perPair) continue;
         queue.push({ ...c, secteur: sec.id });
         got++;
       }

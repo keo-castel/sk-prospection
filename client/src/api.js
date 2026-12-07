@@ -10,7 +10,8 @@ async function headers(json) {
 async function call(method, url, body) {
   const res = await fetch(`/api${url}`, { method, headers: await headers(!!body), body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+  // data : détails utiles à l'écran (ex. un refus du validateur qu'on peut lever).
+  if (!res.ok) throw Object.assign(new Error(data.error || `Erreur ${res.status}`), { data });
   return data;
 }
 

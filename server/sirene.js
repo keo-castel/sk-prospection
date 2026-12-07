@@ -49,13 +49,34 @@ export async function resolveZone(raw) {
 
 const cap = (s) => (s || '').toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (m, sep, l) => sep + l.toUpperCase());
 
-// Premier dirigeant personne physique : sert à la formule d'appel (« Bonjour Jean Dupont, »).
-function mainDirigeant(dirigeants = []) {
-  const d = dirigeants.find((x) => x.type_dirigeant === 'personne physique' && x.nom);
+// Qui saluer dans le message (« Bonjour Jean Dupont, ») : un vrai dirigeant, jamais le commissaire aux comptes, le
+// liquidateur ou un membre du conseil de surveillance (l'annuaire les liste aussi). Sans dirigeant sûr : « Bonjour, ».
+const HORS_DIRECTION = /commissaire|liquidateur|surveillance|administrateur|mandataire|contr[ôo]leur|censeur|r[ée]viseur|repr[ée]sentant permanent/i;
+const RANGS = [/g[ée]rant/i, /pr[ée]sident/i, /directeur g[ée]n[ée]ral(?! d[ée]l[ée]gu)/i, /directeur|dirigeant|associ[ée]|exploitant|entrepreneur|chef d/i];
+const rang = (qualite) => { const i = RANGS.findIndex((re) => re.test(qualite || '')); return i < 0 ? RANGS.length : i; };
+
+// L'annuaire écrit « DUPONT (MARTIN) » (nom d'usage, puis nom de naissance entre parenthèses) : on garde le nom d'usage.
+export const nomPropre = (nom) => String(nom || '').replace(/\s*\([^)]*\)?/g, ' ').replace(/\s+/g, ' ').trim();
+
+export function mainDirigeant(dirigeants = []) {
+  const d = dirigeants
+    .filter((x) => x.type_dirigeant === 'personne physique' && nomPropre(x.nom) && !HORS_DIRECTION.test(x.qualite || ''))
+    .map((x, i) => ({ x, i, r: rang(x.qualite) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)[0]?.x;
   if (!d) return null;
   const prenom = cap((d.prenoms || '').split(/[\s,]+/)[0]);
-  return { prenom, nom: cap(d.nom), qualite: d.qualite || '' };
+  return { prenom, nom: cap(nomPropre(d.nom)), qualite: d.qualite || '' };
 }
+
+// Dirigeant d'une fiche déjà enregistrée (avant ces règles) : même tri, même nettoyage, au moment de s'en servir.
+export function dirigeantSur(d) {
+  if (!d || typeof d !== 'object' || HORS_DIRECTION.test(d.qualite || '')) return null;
+  const nom = nomPropre(d.nom);
+  return nom ? { ...d, nom } : null;
+}
+
+// Un liquidateur parmi les dirigeants : l'entreprise ferme, ce n'est plus un prospect.
+export const enLiquidation = (dirigeants = []) => dirigeants.some((x) => /liquidateur/i.test(x.qualite || ''));
 
 // Fiche normalisée, indépendante du format de l'API.
 export function normalizeCompany(r) {
@@ -78,6 +99,7 @@ export function normalizeCompany(r) {
     ville: cap(s.libelle_commune || ''),
     departement: s.departement || (s.code_postal || '').slice(0, 2) || null,
     dirigeant: mainDirigeant(r.dirigeants),
+    en_liquidation: enLiquidation(r.dirigeants),
     entrepreneur_individuel: !!r.complements?.est_entrepreneur_individuel,
   };
 }

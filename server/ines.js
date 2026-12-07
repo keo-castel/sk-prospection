@@ -7,7 +7,8 @@ import * as db from './db.js';
 import { generateJSON, aiInfo } from './ai/providers.js';
 import { suggestReply } from './ai/tasks.js';
 import { sendEmail, smtpConfigured, fromAddress } from './mailer.js';
-import { validate } from './pipeline.js';
+import { validate, signatureAJour } from './pipeline.js';
+import { resigner } from './rules.js';
 import * as gestion from './gestion.js';
 import * as projets from './projets.js';
 import { env } from './env.js';
@@ -89,12 +90,24 @@ Il est « sans risque » si : chaque affirmation sur l'entreprise est soutenue p
 - verdict "corriger" : une phrase pose problème (affirmation invérifiable, maladresse) : renvoie l'objet et le corps COMPLETS corrigés, en ne touchant qu'à ce qui pose problème, sans modifier la salutation, la signature ni la phrase de désinscription.
 - verdict "demander" : tu doutes de l'opportunité de l'envoi (entreprise atypique, sujet sensible, cible incertaine) : explique pourquoi dans la raison.`;
 
+// Le contrôle refuse le message : la question dit ce qui est possible. Un point de style se lève (« approuver quand
+// même ») ; une adresse douteuse, une signature ou une mention de désinscription manquante, non : il faut corriger.
+async function demanderMessageRefuse(p, cible, v) {
+  if (v.fermes?.length) {
+    return demander({ type: 'message', ref: p.id, titre: `Le message pour ${p.nom} ne peut pas partir tel quel`, detail: `${v.errors.join(' · ')}. Corrige la fiche dans « À valider » (adresse, texte), ou écarte-la.`, objet: cible.objet, texte: cible.message, options: [{ id: 'moi', label: "Je m'en occupe" }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+  }
+  return demander({ type: 'message', ref: p.id, titre: `Le message pour ${p.nom} ne passe toujours pas`, detail: v.errors.join(' · '), objet: cible.objet, texte: cible.message, options: [{ id: 'approuver', label: 'Approuver quand même', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+}
+
 async function revoirMessage(p, r) {
-  const v = p.validation || (await validate(p));
+  p = await signatureAJour(p);
+  // Contrôle refait à chaque relecture : celui gardé sur la fiche date de la rédaction (règles et réglages ont pu changer).
+  const v = await validate(p);
   const bloquants = (v.errors || []).filter((e) => !/Aucune adresse|opposition/i.test(e));
   if ((v.errors || []).some((e) => /Aucune adresse|opposition/i.test(e))) return 'ignore';
   if (!aiInfo().configured) {
-    await demander({ type: 'message', ref: p.id, titre: `Valider le message pour ${p.nom} ?`, detail: [...(v.errors || []), ...(v.warnings || [])].join(' · ') || 'À relire', objet: p.objet, texte: p.message, options: [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+    if (!v.ok) await demanderMessageRefuse(p, p, v);
+    else await demander({ type: 'message', ref: p.id, titre: `Valider le message pour ${p.nom} ?`, detail: (v.warnings || []).join(' · ') || 'À relire', objet: p.objet, texte: p.message, options: [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
     return 'question';
   }
   const out = await generateJSON({ tache: 'relecture',
@@ -116,7 +129,7 @@ async function revoirMessage(p, r) {
   }
   const v2 = await validate(cible);
   if (!v2.ok) {
-    await demander({ type: 'message', ref: p.id, titre: `Le message pour ${p.nom} ne passe toujours pas`, detail: v2.errors.join(' · '), objet: cible.objet, texte: cible.message, options: [{ id: 'approuver', label: 'Approuver quand même', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+    await demanderMessageRefuse(p, cible, v2);
     return 'question';
   }
   await db.updateProspect(p.id, { objet: cible.objet, message: cible.message, validation: v2, statut: 'approuve', date_approbation: now(), auto_approuve: true, approuve_par: 'Inès' }, out.verdict === 'corriger' ? `Corrigé et approuvé par Inès : ${out.raison}` : 'Approuvé par Inès');
@@ -124,14 +137,45 @@ async function revoirMessage(p, r) {
   return out.verdict;
 }
 
+// Questions sur un message devenues sans objet : la fiche a été approuvée, envoyée, écartée ou supprimée ailleurs ;
+// ou bien le contrôle qui refusait le message l'accepte maintenant (règle corrigée, nom renseigné dans Réglages).
+// Dans ce second cas la fiche repasse en relecture à la prochaine ronde.
+async function refermerQuestionsMessages() {
+  const st = await state();
+  const { sender } = await db.settings();
+  const fermer = new Map();
+  const relire = new Set();
+  for (const q of st.questions.filter((x) => x.statut === 'ouverte' && x.type === 'message')) {
+    const p = await db.getProspect(q.ref);
+    if (!p || p.statut !== 'a_valider') { fermer.set(q.id, 'Déjà réglé ailleurs'); continue; }
+    if (!/ne passe toujours pas|ne peut pas partir/.test(q.titre || '')) continue;
+    const v = await validate({ ...p, objet: q.objet ?? p.objet, message: resigner(q.texte ?? p.message, sender) });
+    if (v.ok) { fermer.set(q.id, 'Le contrôle accepte maintenant ce message : je le relis'); relire.add(q.key); }
+  }
+  if (!fermer.size) return;
+  const frais = await state();
+  const dejaPose = { ...frais.dejaPose };
+  for (const key of relire) delete dejaPose[key];
+  await save({ dejaPose, questions: frais.questions.map((q) => (fermer.has(q.id) ? { ...q, statut: 'traitee', reponse: { choix: 'auto', date: now(), resultat: fermer.get(q.id) } } : q)) });
+}
+
 export async function revoirMessages(limit) {
   const r = await reglages();
   if (!r.approuverMessages) return 0;
-  const list = await db.listProspects({ statut: 'a_valider', order: 'score', limit: limit ?? r.maxRevuesParRonde });
+  await refermerQuestionsMessages().catch((err) => db.activity('superviseur', `Tri des questions interrompu : ${err.message.slice(0, 100)}`, 'error'));
+  const max = limit ?? r.maxRevuesParRonde;
+  // On parcourt toute la file (meilleurs scores d'abord) : les fiches qui attendent déjà ta réponse ne doivent pas
+  // empêcher de relire les suivantes.
+  const list = await db.listProspects({ statut: 'a_valider', order: 'score', limit: 300 });
   const st = await state();
   let n = 0;
   for (const p of list) {
-    if (st.questions.some((q) => q.key === `message:${p.id}` && q.statut === 'ouverte')) continue;
+    if (n >= max) break;
+    const key = `message:${p.id}`;
+    if (st.questions.some((q) => q.key === key && q.statut === 'ouverte')) continue;
+    // Question déjà posée il y a moins de 3 jours (tu as répondu « je m'en occupe », ou elle ne serait pas reposée) :
+    // relire maintenant coûterait un appel à l'IA pour rien.
+    if (st.dejaPose[key] && Date.now() - st.dejaPose[key] < 3 * DAY) continue;
     try { await revoirMessage(p, r); n++; } catch (err) { await db.activity('superviseur', `Relecture impossible pour ${p.nom} (${err.message.slice(0, 80)})`, 'error'); }
   }
   return n;
@@ -278,10 +322,20 @@ export async function repondre(id, { choix, texte, objet, baseUrl }) {
   let resultat = '';
   if (q.type === 'message') {
     const p = await db.getProspect(q.ref);
-    if (choix === 'approuver') {
+    // Fiche traitée entre-temps (approuvée, envoyée, écartée ou supprimée ailleurs) : on ne la remet pas dans la file
+    // d'envoi, sinon le premier message partirait une seconde fois.
+    if (!p || p.statut !== 'a_valider') {
+      resultat = p ? `${p.nom} a déjà été traité ailleurs : rien à faire` : 'Fiche supprimée : rien à faire';
+    } else if (choix === 'approuver') {
       const cible = { ...p, objet: objet ?? q.objet ?? p.objet, message: texte ?? q.texte ?? p.message };
-      const v = await validate(cible);
-      await db.updateProspect(p.id, { objet: cible.objet, message: cible.message, validation: v, statut: 'approuve', date_approbation: now(), auto_approuve: false }, 'Approuvé (réponse à Inès)');
+      let v = await validate(cible);
+      if (!v.ok) {
+        if (v.fermes.length) throw fail(422, `Ce message ne peut pas partir : ${v.fermes.join(' ; ')}. Corrige la fiche dans « À valider », ou écarte-la.`);
+        // « Approuver quand même » : les points de style refusés sont levés pour cette fiche, l'envoi les respectera.
+        cible.derogations = [...new Set([...(p.derogations || []), ...v.derogeables])];
+        v = await validate(cible);
+      }
+      await db.updateProspect(p.id, { objet: cible.objet, message: cible.message, derogations: cible.derogations || p.derogations || [], validation: v, statut: 'approuve', date_approbation: now(), auto_approuve: false }, v.leves.length ? `Approuvé quand même (réponse à Inès) : ${v.leves.join(' ; ').slice(0, 140)}` : 'Approuvé (réponse à Inès)');
       resultat = `Message pour ${p.nom} approuvé`;
     } else if (choix === 'ecarter') {
       await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: 'Écarté sur conseil d\'Inès' }, 'Écarté (réponse à Inès)');

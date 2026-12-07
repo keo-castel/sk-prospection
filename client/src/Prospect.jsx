@@ -83,9 +83,11 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
   const [raisons, setRaisons] = useState([]);
   const [busy, setBusy] = useState(null);
   const [ecart, setEcart] = useState(false);
+  // Le validateur a refusé pour un point de style : on propose « Approuver quand même ».
+  const [forcable, setForcable] = useState(false);
 
   useEffect(() => {
-    setObjet(p.objet || ''); setMessage(p.message || ''); setSms(p.sms || ''); setEmail(p.email || ''); setSite(p.site || ''); setRaisons([]); setEcart(false);
+    setObjet(p.objet || ''); setMessage(p.message || ''); setSms(p.sms || ''); setEmail(p.email || ''); setSite(p.site || ''); setRaisons([]); setEcart(false); setForcable(false);
   }, [p.id, p.message, p.objet, p.sms, p.email, p.site]);
 
   const run = async (key, fn, ok) => {
@@ -103,6 +105,16 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
   };
 
   const edited = message !== (p.message_ia || p.message);
+  const approuver = async (forcer = false) => {
+    try {
+      const r = await api.post(`/prospects/${p.id}/approve`, { objet, message, sms, raisons, forcer });
+      setForcable(false);
+      return r;
+    } catch (err) {
+      setForcable(!!err.data?.forcable);
+      throw err;
+    }
+  };
   const saveField = (patch, ok) => run('save', () => api.patch(`/prospects/${p.id}`, patch), ok).then((r) => r && onChange?.(r));
 
   return (
@@ -161,11 +173,16 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
 
       {actions && (
         <div className="row" style={{ marginTop: 16 }}>
-          <button className="btn primary" disabled={!!busy} onClick={() => run('ok', () => api.post(`/prospects/${p.id}/approve`, { objet, message, sms, raisons }), 'Approuvé : l\'autopilote l\'enverra').then((r) => r && onDone?.(r))}>
+          <button className="btn primary" disabled={!!busy} onClick={() => run('ok', () => approuver(), 'Approuvé : l\'autopilote l\'enverra').then((r) => r && onDone?.(r))}>
             {busy === 'ok' ? <Spinner /> : '✓'} Approuver
           </button>
+          {forcable && (
+            <button className="btn" disabled={!!busy} title="Le validateur bloque sur un point de style : tu peux passer outre pour ce message" onClick={() => run('force', () => approuver(true), 'Approuvé quand même : l\'autopilote l\'enverra').then((r) => r && onDone?.(r))}>
+              {busy === 'force' ? <Spinner /> : '✓'} Approuver quand même
+            </button>
+          )}
           <button className="btn" disabled={!!busy} onClick={() => run('send', async () => {
-            await api.post(`/prospects/${p.id}/approve`, { objet, message, sms, raisons });
+            await approuver();
             return api.post(`/prospects/${p.id}/send`);
           }, 'Envoyé').then((r) => r && onDone?.(r))}>
             {busy === 'send' ? <Spinner /> : '➤'} Envoyer maintenant

@@ -2,6 +2,7 @@
 // Tout est déterministe (pas d'IA ici) : l'outil marche même sans clé IA.
 import { secteurById, OFFRES } from './sectors.js';
 import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL } from './adresses.js';
+import { dirigeantSur } from './sirene.js';
 
 // ---------- Besoins ----------
 // poids : importance dans le score. mention : le besoin peut servir d'accroche dans le premier message.
@@ -90,7 +91,7 @@ export const DEFAULT_SENDER = {
 };
 
 export function salutation(p) {
-  const d = p.dirigeant;
+  const d = dirigeantSur(p.dirigeant);
   return d?.prenom && d?.nom ? `Bonjour ${d.prenom} ${d.nom},` : 'Bonjour,';
 }
 
@@ -99,6 +100,17 @@ export function signature(sender = DEFAULT_SENDER) {
 }
 
 export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
+
+// Message pas encore parti dont la signature ne porte pas ton nom (écrit avant que tu le renseignes ou le changes dans
+// Réglages) : on remet le bloc de signature à jour, sans toucher au reste. Signature écrite à la main : laissée telle quelle.
+export function resigner(corps, sender = DEFAULT_SENDER) {
+  if (!sender.nom || typeof corps !== 'string' || corps.includes(sender.nom)) return corps;
+  const paras = corps.split(/\n\s*\n/);
+  const i = paras.findIndex((x) => x.startsWith('Bonne journée,'));
+  if (i < 1 || !paras[i + 1]?.startsWith(OPT_OUT.slice(0, 30))) return corps;
+  paras[i] = `Bonne journée,\n${signature(sender)}`;
+  return paras.join('\n\n');
+}
 
 // Phrases d'accroche par besoin : constats prudents (« je n'ai pas trouvé » plutôt que « vous n'avez pas »).
 const CONSTATS = {
@@ -175,7 +187,8 @@ export function doitStopper(p, now = new Date()) {
 export function callScript(p, sender = DEFAULT_SENDER) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
-  const qui = p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : 'le ou la responsable';
+  const d = dirigeantSur(p.dirigeant);
+  const qui = d ? `${d.prenom} ${d.nom}` : 'le ou la responsable';
   return [
     `1. Présentation (10 s)\n« Bonjour, ${sender.nom || '[ton prénom]'} de ${sender.societe}. Je souhaiterais parler à ${qui}, s'il vous plaît. »`,
     `2. Raison de l'appel\n« ${CONSTATS[b] ? CONSTATS[b](p, v).replace(/^J'ai consulté/, "J'ai regardé") : `J'accompagne des entreprises de ${v.metier} sur leur site et leur suivi client.`} Je vous appelle parce que c'est exactement ce que nous améliorons chez SK Automation. »`,
@@ -188,12 +201,39 @@ export function callScript(p, sender = DEFAULT_SENDER) {
 // ---------- Validateur ----------
 const SPAM_ERR = /cliquez ici|offre exceptionnelle|derni[èe]re chance|!!|100\s?%\s?garanti|argent facile|sans engagement et gratuit/i;
 const SPAM_WARN = /\bgratuit|\bpromo|urgent|garanti|incroyable|r[ée]volutionnaire|n[°o]\s?1\b|leader/i;
-const TUTOIEMENT = /\b(tu|toi|ton|ta|tes|t'as|t'es)\b/i;
+// Mots entiers seulement, lettres accentuées comprises : « vous êtes », « boîtes » ou « côtes » ne sont pas du tutoiement.
+// « ton » après un déterminant (« le ton », « votre ton ») est le nom commun, pas le possessif.
+const TUTOIEMENT = /(?<![\p{L}\p{N}])(?:tu|toi|ta|tes|t['’]as|t['’]es|(?<!(?:^|[^\p{L}])(?:le|un|ce|du|de|au|votre|notre|son|mon|leur|quel|bon|même)\s)ton)(?![\p{L}\p{N}])/iu;
 const PLACEHOLDER = /\{\{|\}\}|\[(?:pr[ée]nom|nom|entreprise|soci[ée]t[ée]|ville|secteur|lien)[^\]]*\]|XXX|lorem ipsum/i;
 const AFFIRMATION_ABSENCE = /vous n'avez (?:pas|aucun)(?: de)? site/i;
 
 const words = (t) => (t || '').split(/\s+/).filter(Boolean).length;
 const norm = (s) => (s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[’']/g, "'").replace(/\s+/g, ' ');
+
+// Mots trop courants pour prouver qu'un message parle bien de cette entreprise-là (formes juridiques, métiers, hébergeurs).
+const MOTS_COURANTS = new Set(('sarl sas sasu eurl sci scp selarl selas snc scop ste societe entreprise entreprises etablissement etablissements ets '
+  + 'groupe cabinet agence agences association compagnie cie holding france services service conseil conseils immobilier immobiliere travaux '
+  + 'batiment renovation expertise comptable comptables gestion etudes maison atelier garage centre and the les des aux pour par sur chez '
+  + 'asso gouv wixsite jimdofree jimdosite wordpress webnode business site sites google eatbu').split(' '));
+const motsDe = (s) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
+
+// Par quels mots un message peut-il nommer l'entreprise ? Son nom d'usage, sa raison sociale ou le nom de son site
+// (« SEREC » pour serec-experts.fr) : on cite souvent la marque, rarement la raison sociale entière.
+export function motsDuNom(p) {
+  let hote = p.audit?.domain || '';
+  if (!hote) { try { hote = new URL(p.site).hostname; } catch { /* pas de site */ } }
+  const parties = String(hote).replace(/^www\./, '').split('.');
+  const marque = parties.length >= 2 ? parties[parties.length - 2] : parties[0];
+  const mots = [...motsDe(p.nom), ...motsDe(p.raison_sociale), ...motsDe(marque).filter((m) => m.length >= 4)];
+  const utiles = [...new Set(mots.filter((m) => m.length >= 3 && !MOTS_COURANTS.has(m)))];
+  // Nom fait de mots courants ou d'un sigle (« A.n.i. ») : faute de mieux, le premier mot du nom tel quel.
+  return utiles.length ? utiles : [norm(p.nom).trim().split(' ')[0]].filter(Boolean);
+}
+const citeMot = (texte, mot) => new RegExp(`(?<![a-z0-9])${mot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(texte);
+
+// Contrôles que tu peux lever en approuvant « quand même » : ils portent sur le style. Les autres protègent l'envoi
+// lui-même (adresse, liste d'opposition, désinscription, champ oublié, signature) et ne se lèvent jamais.
+export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence']);
 
 // Le détail cité vient-il vraiment du site ? (au moins 60 % de ses mots significatifs s'y retrouvent)
 export function groundedIn(detail, text) {
@@ -231,7 +271,10 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   add('longueur', n >= 50 && n <= 170, `Longueur : ${n} mots (50 à 170)`);
   add('vouvoiement', !TUTOIEMENT.test(body), 'Vouvoiement');
   add('placeholder', !PLACEHOLDER.test(`${objet} ${body}`), 'Aucun champ à compléter oublié ([Prénom], {{…}})');
-  add('nom', norm(body).includes(norm(p.nom).split(' ')[0]) || (p.dirigeant && norm(body).includes(norm(p.dirigeant.nom))), "Le nom de l'entreprise ou du dirigeant est cité");
+  // Cité dans l'objet ou dans le corps, sous son nom, sa raison sociale ou sa marque (nom du site).
+  const texte = norm(`${objet || ''}\n${body}`);
+  const dir = dirigeantSur(p.dirigeant);
+  add('nom', motsDuNom(p).some((m) => citeMot(texte, m)) || (dir?.nom && texte.includes(norm(dir.nom))), "Le nom de l'entreprise ou du dirigeant est cité");
   add('signature', !!sender.nom && body.includes(sender.nom), sender.nom ? `Signature (${sender.nom})` : 'Signature : renseigne ton nom dans Réglages');
   add('optout', /stop|ne (?:plus )?(?:vous )?(?:recevoir|écrire|écrirai)|désinscri/i.test(body), 'Possibilité de ne plus être contacté (RGPD)');
   add('spam', !SPAM_ERR.test(`${objet} ${body}`), 'Aucune formule de spam (« cliquez ici », « !! »…)');
@@ -243,8 +286,20 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   if (p.accroche_detail) {
     add('ancrage', groundedIn(p.accroche_detail, p.audit?.excerpt), `Détail cité retrouvé sur le site : « ${p.accroche_detail.slice(0, 80)} »`, 'warning');
   }
-  const errors = checks.filter((c) => !c.ok && c.severity === 'error');
-  return { ok: errors.length === 0, checks, errors: errors.map((c) => c.label), warnings: checks.filter((c) => !c.ok && c.severity === 'warning').map((c) => c.label) };
+  // Points de style que tu as levés en approuvant « quand même » : ils restent affichés, mais ne bloquent plus l'envoi.
+  const leves = new Set((p.derogations || []).filter((id) => DEROGEABLES.has(id)));
+  const rates = checks.filter((c) => !c.ok && c.severity === 'error');
+  const errors = rates.filter((c) => !leves.has(c.id));
+  return {
+    ok: errors.length === 0,
+    checks,
+    errors: errors.map((c) => c.label),
+    warnings: checks.filter((c) => !c.ok && c.severity === 'warning').map((c) => c.label),
+    // Ce qui empêche l'envoi quoi qu'il arrive, ce qu'un « approuver quand même » peut lever, ce qui l'a déjà été.
+    fermes: errors.filter((c) => !DEROGEABLES.has(c.id)).map((c) => c.label),
+    derogeables: errors.filter((c) => DEROGEABLES.has(c.id)).map((c) => c.id),
+    leves: rates.filter((c) => leves.has(c.id)).map((c) => c.label),
+  };
 }
 
 // ---------- Retours de relecture ----------
@@ -287,7 +342,8 @@ export function buildSms(p, sender = DEFAULT_SENDER) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const offre = BESOINS[b]?.offre || 'site';
-  const qui = p.dirigeant?.prenom ? `Bonjour ${p.dirigeant.prenom} ${p.dirigeant.nom}` : 'Bonjour';
+  const d = dirigeantSur(p.dirigeant);
+  const qui = d?.prenom ? `Bonjour ${d.prenom} ${d.nom}` : 'Bonjour';
   const constat = {
     site: b === 'pas_de_site' ? `je n'ai pas trouvé de site pour ${p.nom}` : `j'ai vu le site de ${p.nom}`,
     automation: `j'ai vu le site de ${p.nom}`,
@@ -309,7 +365,7 @@ export function validateSms(text, p, { opposition = [] } = {}) {
   add('vouvoiement', !TUTOIEMENT.test(text || ''), 'Vouvoiement');
   add('placeholder', !PLACEHOLDER.test(text || ''), 'Aucun champ à compléter oublié');
   const errors = checks.filter((c) => !c.ok && c.severity === 'error');
-  return { ok: errors.length === 0, checks, errors: errors.map((c) => c.label), warnings: [] };
+  return { ok: errors.length === 0, checks, errors: errors.map((c) => c.label), warnings: [], fermes: errors.map((c) => c.label), derogeables: [], leves: [] };
 }
 
 // ---------- LinkedIn (semi-automatique : l'outil prépare, la personne clique) ----------
@@ -318,7 +374,7 @@ export const LINKEDIN_NOTE_MAX = 300;
 
 export function buildLinkedInNote(p, sender = DEFAULT_SENDER) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre secteur' };
-  const prenom = p.dirigeant?.prenom ? ` ${p.dirigeant.prenom}` : '';
+  const prenom = dirigeantSur(p.dirigeant)?.prenom ? ` ${p.dirigeant.prenom}` : '';
   return `Bonjour${prenom}, j'accompagne des entreprises de ${v.metier} ${p.ville ? `autour de ${p.ville} ` : ''}sur leur site et leur suivi client. Je serais ravi d'échanger avec vous et de suivre l'actualité de ${p.nom}. ${sender.nom || ''}`.replace(/\s+/g, ' ').trim().slice(0, LINKEDIN_NOTE_MAX);
 }
 
@@ -327,7 +383,7 @@ export function buildLinkedInMessage(p, sender = DEFAULT_SENDER) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const offre = BESOINS[b]?.offre || 'automation';
-  const prenom = p.dirigeant?.prenom ? ` ${p.dirigeant.prenom}` : '';
+  const prenom = dirigeantSur(p.dirigeant)?.prenom ? ` ${p.dirigeant.prenom}` : '';
   return [
     `Merci pour la connexion${prenom}.`,
     CONSTATS[b] ? CONSTATS[b](p, v) : CONSTATS.pas_crm(p, v),

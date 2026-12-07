@@ -18,7 +18,7 @@ import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './webs
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
-import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, callScript, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX } from './rules.js';
+import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -46,7 +46,7 @@ export async function handle({ method, path, query = {}, body = {}, meta = {} })
       return { status: 200, json: out ?? { ok: true } };
     } catch (err) {
       if (!err.status) console.error(err);
-      return { status: err.status || 500, json: { error: err.message } };
+      return { status: err.status || 500, json: { error: err.message, ...(err.extra || {}) } };
     }
   }
   return { status: 404, json: { error: 'Route inconnue' } };
@@ -140,17 +140,28 @@ route('POST', '/prospects/:id/approve', async ({ params, body }) => {
   if (message != null) patch.message = message;
   if (sms != null) patch.sms = sms;
   const merged = { ...p, ...patch };
-  const validation = await pipeline.validate(merged);
+  // Signature à jour (nom renseigné ou changé dans Réglages après la rédaction).
+  const { sender } = await db.settings();
+  if (merged.canal !== 'sms' && merged.message && resigner(merged.message, sender) !== merged.message) {
+    patch.message = resigner(merged.message, sender);
+    merged.message = patch.message;
+  }
+  let validation = await pipeline.validate(merged);
+  // « Approuver quand même » : seuls les points de style se lèvent (pas l'adresse, l'opposition, la désinscription…).
+  if (!validation.ok && body.forcer && !validation.fermes.length) {
+    patch.derogations = [...new Set([...(p.derogations || []), ...validation.derogeables])];
+    validation = await pipeline.validate({ ...merged, derogations: patch.derogations });
+  }
   if (!validation.ok) {
     await db.updateProspect(p.id, { ...patch, validation });
-    throw fail(422, `Le message ne passe pas le validateur : ${validation.errors.join(' ; ')}`);
+    throw Object.assign(fail(422, `Le message ne passe pas le validateur : ${validation.errors.join(' ; ')}`), { extra: { forcable: !validation.fermes.length } });
   }
   // Corrections gardées en exemple pour les prochains messages du même groupe de secteurs.
-  if (p.message_ia && merged.message !== p.message_ia) {
+  if (p.message_ia && merged.message !== resigner(p.message_ia, sender)) {
     const groupe = SECTEURS.find((s) => s.id === p.secteur)?.groupe || null;
     await db.addCorrection({ groupe, avant: p.message_ia, apres: merged.message, raisons });
   }
-  return db.updateProspect(p.id, { ...patch, validation, statut: 'approuve', date_approbation: new Date().toISOString(), auto_approuve: false }, 'Approuvé');
+  return db.updateProspect(p.id, { ...patch, validation, statut: 'approuve', date_approbation: new Date().toISOString(), auto_approuve: false }, validation.leves.length ? `Approuvé quand même : ${validation.leves.join(' ; ').slice(0, 140)}` : 'Approuvé');
 });
 
 route('POST', '/prospects/:id/ecarter', ({ params, body }) => db.updateProspect(params.id, { statut: 'ecarte', raison_ecart: body.raison || 'Autre' }, `Écarté : ${body.raison || 'Autre'}`));
