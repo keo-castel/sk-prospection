@@ -39,6 +39,7 @@ export function createMemoryStore(dataDir) {
     if (f.a_repondu != null && !!p.a_repondu !== f.a_repondu) return false;
     if (f.envoye != null && !!p.date_envoi !== f.envoye) return false;
     if (f.envoye_avant && (!p.date_envoi || new Date(p.date_envoi) > new Date(f.envoye_avant))) return false;
+    if (f.envoye_apres && (!p.date_envoi || new Date(p.date_envoi) < new Date(f.envoye_apres))) return false;
     if (f.siren && !asArr(f.siren).includes(p.siren)) return false;
     if (f.email && lc(p.email) !== lc(f.email)) return false;
     if (f.email_domain && !lc(p.email).endsWith(`@${lc(f.email_domain)}`)) return false;
@@ -65,7 +66,12 @@ export function createMemoryStore(dataDir) {
     async pList(f = {}) {
       let list = load().prospects.filter((p) => match(p, f));
       list = list.sort(ORDERS[f.order || 'recent']);
-      if (f.asc) list.reverse();
+      if (f.asc) {
+        // Comme la base en ligne : ordre croissant, fiches sans valeur à la fin.
+        const cle = { score: 'score', date_envoi: 'date_envoi', recent: 'date_ajout' }[f.order || 'recent'];
+        list.reverse();
+        list = [...list.filter((p) => p[cle] != null), ...list.filter((p) => p[cle] == null)];
+      }
       if (f.offset) list = list.slice(f.offset);
       if (f.limit) list = list.slice(0, f.limit);
       return list.map((p) => {

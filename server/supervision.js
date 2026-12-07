@@ -15,22 +15,22 @@ export async function checks(now = new Date()) {
   // Réponses de prospects sans suite depuis plus de 24 h
   const repondus = (await db.listProspects({ statut: 'repondu', light: true, limit: 200 }))
     .filter((p) => p.date_reponse && now - new Date(p.date_reponse) > 24 * 3600_000);
-  if (repondus.length) out.push({ level: 'error', msg: `${plural(repondus.length, 'prospect a répondu', 'prospects ont répondu')} il y a plus de 24 h sans suite : ${repondus.slice(0, 3).map((p) => p.nom).join(', ')}. Ils refroidissent !` });
-  if (stats.aValider >= 10) out.push({ level: 'warn', msg: `${stats.aValider} messages attendent ta relecture dans « À valider ».` });
-  if (stats.approuves > 0 && !ap.running && smtpConfigured()) out.push({ level: 'warn', msg: `${plural(stats.approuves, 'message approuvé attend', 'messages approuvés attendent')} : l'autopilote est arrêté.` });
-  if (ap.pausedReason) out.push({ level: 'error', msg: `Autopilote en pause : ${ap.pausedReason}` });
+  if (repondus.length) out.push({ cle: 'reponses', level: 'error', msg: `${plural(repondus.length, 'prospect a répondu', 'prospects ont répondu')} il y a plus de 24 h sans suite : ${repondus.slice(0, 3).map((p) => p.nom).join(', ')}. Ils refroidissent !` });
+  if (stats.aValider >= 10) out.push({ cle: 'relecture', level: 'warn', msg: `${stats.aValider} messages attendent ta relecture dans « À valider ».` });
+  if (stats.approuves > 0 && !ap.running && smtpConfigured()) out.push({ cle: 'arrete', level: 'warn', msg: `${plural(stats.approuves, 'message approuvé attend', 'messages approuvés attendent')} : l'autopilote est arrêté.` });
+  if (ap.pausedReason) out.push({ cle: 'pause', level: 'error', msg: `Autopilote en pause : ${ap.pausedReason}` });
   // L'IA a-t-elle échoué sur les dernières fiches ?
   const recents = await db.listProspects({ light: true, limit: 15 });
   const iaKo = recents.filter((p) => p.ia_erreur);
-  if (iaKo.length >= 3) out.push({ level: 'error', msg: `L'IA n'a pas répondu pour ${iaKo.length} des dernières fiches (${iaKo[0].ia_erreur.slice(0, 80)}) : messages écrits avec les modèles.` });
+  if (iaKo.length >= 3) out.push({ cle: 'ia', level: 'error', msg: `L'IA n'a pas répondu pour ${iaKo.length} des dernières fiches (${iaKo[0].ia_erreur.slice(0, 80)}) : messages écrits avec les modèles.` });
   const q = searchQuota();
-  if (q.limit && q.used / q.limit >= 0.9) out.push({ level: 'warn', msg: `Recherche web : ${q.used}/${q.limit} crédits Tavily utilisés ce mois-ci.` });
+  if (q.limit && q.used / q.limit >= 0.9) out.push({ cle: 'tavily', level: 'warn', msg: `Recherche web : ${q.used}/${q.limit} crédits Tavily utilisés ce mois-ci.` });
   // Gestion : factures en retard, devis sans réponse
   const docs = await gestion.listDocuments({});
   const retard = docs.filter((d) => gestion.statutAffiche(d) === 'en_retard');
-  if (retard.length) out.push({ level: 'error', msg: `${plural(retard.length, 'facture en retard', 'factures en retard')} (${gestion.euro(retard.reduce((t, f) => t + f.montant, 0))}) : ${retard.slice(0, 3).map((f) => f.numero).join(', ')}.` });
+  if (retard.length) out.push({ cle: 'factures', level: 'error', msg: `${plural(retard.length, 'facture en retard', 'factures en retard')} (${gestion.euro(retard.reduce((t, f) => t + f.montant, 0))}) : ${retard.slice(0, 3).map((f) => f.numero).join(', ')}.` });
   const devisFroids = docs.filter((d) => d.type === 'devis' && d.statut === 'envoye' && d.envoye_at && now - new Date(d.envoye_at) > 5 * 86400_000);
-  if (devisFroids.length) out.push({ level: 'warn', msg: `${plural(devisFroids.length, 'devis envoyé', 'devis envoyés')} il y a plus de 5 jours sans signature (${devisFroids.slice(0, 3).map((d) => d.numero).join(', ')}) : un petit appel ?` });
+  if (devisFroids.length) out.push({ cle: 'devis', level: 'warn', msg: `${plural(devisFroids.length, 'devis envoyé', 'devis envoyés')} il y a plus de 5 jours sans signature (${devisFroids.slice(0, 3).map((d) => d.numero).join(', ')}) : un petit appel ?` });
   return out;
 }
 
@@ -53,10 +53,17 @@ export async function bilan() {
 // ---------- E-mails à Kéo : alertes graves et résumé du soir ----------
 const destinataire = (settings) => (settings.alertes?.email || '').trim() || fromAddress();
 const lienQG = (baseUrl, page) => (baseUrl ? `\n\nOuvrir le QG : ${baseUrl}/#${page}` : '');
+const peutEcrire = (settings, quoi) => !!settings.alertes?.[quoi] && smtpConfigured() && !!destinataire(settings);
+// Une boîte d'envoi qui ne répond pas ne doit pas faire durer la ronde au-delà du temps laissé à la tâche planifiée.
+const avecDelai = (promesse, ms = 20_000) => {
+  let t;
+  const delai = new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`pas de réponse de la boîte d'envoi en ${ms / 1000} s`)), ms); });
+  return Promise.race([promesse, delai]).finally(() => clearTimeout(t));
+};
 
 export async function emailAlertes(alertes, { settings, baseUrl = '' }) {
   const graves = alertes.filter((a) => a.level === 'error');
-  if (!graves.length || !settings.alertes?.parEmail || !smtpConfigured() || !destinataire(settings)) return false;
+  if (!graves.length || !peutEcrire(settings, 'parEmail')) return false;
   await sendEmail({
     to: destinataire(settings),
     subject: `Le QG : ${plural(graves.length, 'alerte', 'alertes')} à regarder`,
@@ -68,7 +75,7 @@ export async function emailAlertes(alertes, { settings, baseUrl = '' }) {
 
 // Résumé du soir : le bilan, puis ce qui attend Kéo (relectures, réponses, questions d'Inès).
 export async function emailResume(texteBilan, { settings, baseUrl = '' }) {
-  if (!settings.alertes?.resume || !smtpConfigured() || !destinataire(settings)) return false;
+  if (!peutEcrire(settings, 'resume')) return false;
   const [stats, ap, questions, sansSuite] = await Promise.all([db.stats(), db.getState('autopilot'), ines.questionsOuvertes().catch(() => []), db.countProspects({ statut: 'repondu' })]);
   const aFaire = [
     sansSuite ? `${plural(sansSuite, 'réponse attend', 'réponses attendent')} ta suite (Suivi › Conversations)` : null,
@@ -86,7 +93,8 @@ export async function emailResume(texteBilan, { settings, baseUrl = '' }) {
   return true;
 }
 
-// Une ronde : alertes (sans répéter la même dans les 6 heures) et bilan du soir.
+// Une ronde : alertes (sans répéter la même dans les 6 heures ; par e-mail, au plus une fois par jour et par sujet,
+// même si les chiffres du message changent) et bilan du soir.
 export async function ronde({ local, settings, baseUrl = '' }) {
   // L'heure de la ronde est notée tout de suite : si elle est longue ou coupée en route, elle ne recommence pas
   // cinq minutes plus tard (relectures payées deux fois, alertes et bilan en double) mais à l'heure suivante.
@@ -94,21 +102,27 @@ export async function ronde({ local, settings, baseUrl = '' }) {
   const st = await db.getState('supervision');
   const now = Date.now();
   const deja = st.dejaDit || {};
-  const nouvelles = (await checks()).filter((c) => !deja[c.msg] || now - deja[c.msg] > 6 * 3600_000);
+  const actuelles = await checks();
+  const nouvelles = actuelles.filter((c) => !deja[c.msg] || now - deja[c.msg] > 6 * 3600_000);
   for (const c of nouvelles) {
     await db.activity('superviseur', c.msg, c.level === 'error' ? 'error' : 'info');
     deja[c.msg] = now;
   }
-  await emailAlertes(nouvelles, { settings, baseUrl }).catch((err) => db.log(`Alerte par e-mail impossible : ${err.message}`, 'error'));
   if (!nouvelles.length && Math.random() < 0.35) await db.activity('superviseur', 'Ronde terminée : tout tourne, rien à signaler 👌');
-  const patch = { derniereRonde: now, dejaDit: Object.fromEntries(Object.entries(deja).filter(([, t]) => now - t < 24 * 3600_000)) };
+  const recent = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, t]) => now - t < 24 * 3600_000));
+  const mailes = recent(st.dejaMaile);
+  const aMailer = peutEcrire(settings, 'parEmail') ? actuelles.filter((c) => c.level === 'error' && !mailes[c.cle || c.msg]) : [];
+  for (const c of aMailer) mailes[c.cle || c.msg] = now;
+  const patch = { derniereRonde: now, dejaDit: recent(deja), dejaMaile: mailes };
   const faireBilan = local.hour >= settings.activeTo - 0.5 && st.bilanDate !== local.ymd;
   if (faireBilan) patch.bilanDate = local.ymd;
+  // L'état est noté avant les e-mails : une boîte d'envoi bloquée ne fait ni répéter la ronde, ni renvoyer les alertes.
   await db.setState('supervision', patch);
+  await avecDelai(emailAlertes(aMailer, { settings, baseUrl })).catch((err) => db.log(`Alerte par e-mail impossible : ${err.message}`, 'error'));
   if (faireBilan) {
     const texte = await bilan();
     await db.activity('superviseur', texte);
-    await emailResume(texte, { settings, baseUrl }).catch((err) => db.log(`Résumé par e-mail impossible : ${err.message}`, 'error'));
+    await avecDelai(emailResume(texte, { settings, baseUrl })).catch((err) => db.log(`Résumé par e-mail impossible : ${err.message}`, 'error'));
   }
   // Le travail de relais ensuite (relire et valider ce qui est sans risque, poser les questions) : c'est la partie
   // longue ; si elle est coupée en route, les alertes et le bilan sont déjà passés.

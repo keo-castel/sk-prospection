@@ -157,6 +157,9 @@ route('POST', '/prospects/:id/remettre-en-file', async ({ params }) => {
   const remise = { erreur: null, essais_envoi: 0 };
   if (p.rebond_corrige) Object.assign(remise, { statut: 'approuve', date_envoi: null, relances: [], rebond_corrige: false });
   else remise.statut = p.date_envoi ? ((p.relances || []).length ? 'relance' : 'envoye') : 'approuve';
+  // Relance remise en route : une réponse a pu arriver pendant l'erreur. On laisse passer une relève du courrier
+  // (toutes les 15 minutes) avant que l'autopilote ne puisse relancer.
+  if (['envoye', 'relance'].includes(remise.statut)) remise.pas_avant = new Date(Date.now() + 20 * 60_000).toISOString();
   return db.updateProspect(p.id, remise, remise.date_envoi === null ? 'Adresse corrigée : remise en file pour un premier envoi' : 'Remise en file après une erreur');
 });
 
@@ -279,7 +282,11 @@ route('GET', '/activity', async ({ query }) => {
 });
 route('POST', '/autopilot/start', async () => { await autopilot.start(); await kick(); return autopilot.autopilotState(); });
 route('POST', '/autopilot/stop', async () => { await autopilot.stop(); return autopilot.autopilotState(); });
-route('POST', '/autopilot/inbox', () => autopilot.syncInbox());
+route('POST', '/autopilot/inbox', async () => {
+  // Même verrou que la relève automatique : une réponse n'est jamais traitée deux fois.
+  if (!(await db.lock('inbox', 600))) throw fail(409, 'La relève du courrier est déjà en cours : réessaie dans une minute');
+  try { return await autopilot.syncInbox(); } finally { await db.unlock('inbox'); }
+});
 // Vérifie chaque service depuis le serveur (les clés restent côté serveur, seules les erreurs remontent).
 route('POST', '/check', async () => {
   const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('pas de réponse (délai dépassé)')), ms))]);
@@ -369,7 +376,7 @@ route('POST', '/gestion/factures/:id/emit', ({ params, body }) => gestion.emitFa
 route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPaid(params.id, body.date));
 
 // ---------- Pages publiques du client (lien privé, sans connexion) ----------
-route('GET', '/public/sante', () => autopilot.sante());
+route('GET', '/public/sante', () => autopilot.sante().catch(() => ({ ok: false })));
 route('GET', '/public/doc/:token', ({ params }) => gestion.publicDocument(params.token));
 route('POST', '/public/doc/:token/sign', async ({ params, body, meta }) => {
   const out = await gestion.signDevis(params.token, { ...body, ip: meta.ip, userAgent: meta.userAgent });

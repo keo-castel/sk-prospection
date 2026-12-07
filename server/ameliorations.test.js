@@ -34,12 +34,14 @@ function fauxImap(messages) {
       if (q.or) return messages.filter((m) => /mailer-daemon|postmaster/i.test(m.from)).map((m) => m.uid);
       const depuis = new Date(q.since);
       depuis.setUTCHours(0, 0, 0, 0);
-      return messages.filter((m) => new Date(m.date) >= depuis).map((m) => m.uid);
+      return messages.filter((m) => new Date(m.recu || m.date) >= depuis).map((m) => m.uid);
     },
     async *fetch(uids, query) {
       for (const m of messages) {
         if (!uids.includes(m.uid)) continue;
-        yield query.envelope ? { uid: m.uid, envelope: { from: [{ address: m.from }], date: new Date(m.date) } } : { uid: m.uid, source: Buffer.from(m.source) };
+        yield query.envelope
+          ? { uid: m.uid, envelope: { from: [{ address: m.from }], date: new Date(m.date) }, ...(query.internalDate && m.recu ? { internalDate: new Date(m.recu) } : {}) }
+          : { uid: m.uid, source: Buffer.from(m.source) };
       }
     },
     async fetchOne(uid) {
@@ -266,6 +268,110 @@ test('test de délivrabilité : le vrai message part à l\'adresse de test, la f
   const restants = await db.listProspects({ statut: ['approuve', 'a_valider', 'envoye', 'relance'] });
   if (!restants.some((x) => x.objet && x.message)) {
     await assert.rejects(call('POST', '/autopilot/test-email', { exemple: true, to: 'test@srv1.mail-tester.com' }), (e) => e.status === 409);
+  }
+});
+
+// ---------- Après contre-relecture ----------
+test('relève : deux fiches avec la même adresse voient la réponse ; date d\'arrivée du serveur plutôt que celle de l\'expéditeur', async () => {
+  const prospects = [
+    { id: 'a', email: 'atelier.exemple@gmail.com', date_envoi: jours(5) },
+    { id: 'b', email: 'Atelier.Exemple@gmail.com ', date_envoi: jours(3) },
+    { id: 'c', email: 'contact@horloge-exemple.fr', date_envoi: jours(4) },
+  ];
+  const client = fauxImap([
+    { uid: 7, from: 'atelier.exemple@gmail.com', date: jours(1), source: mail('atelier.exemple@gmail.com', 'Re: Vos chantiers', 'Bonjour, rappelez-moi.') },
+    // Horloge de l'expéditeur fausse (un mois de retard) : le message est bien arrivé hier.
+    { uid: 8, from: 'contact@horloge-exemple.fr', date: jours(35), recu: jours(1), source: mail('contact@horloge-exemple.fr', 'Re: Vos chantiers', 'Oui, intéressé.') },
+  ]);
+  const { replies } = await mailer.checkInbox(prospects, { client });
+  assert.deepEqual(replies.map((r) => r.id).sort(), ['a', 'b', 'c']);
+  assert.equal(client.appels.fetchOne, 2, 'le message partagé n\'est lu qu\'une fois');
+});
+
+test('relève : réponse tardive après la fin de séquence ou pendant une erreur ; rien ne change pour un Stop demandé', async () => {
+  const fin = await db.addProspect({ nom: 'Renovim Tardif', email: 'contact@renovim-tardif.fr', canal: 'email', statut: 'stop', fin_sequence: true, date_envoi: jours(20), relances: [{ date: jours(16) }, { date: jours(10) }] });
+  const err = await db.addProspect({ nom: 'Renovim Erreur', email: 'contact@renovim-erreur.fr', canal: 'email', statut: 'erreur', erreur: 'Délai dépassé', date_envoi: jours(6) });
+  const stop = await db.addProspect({ nom: 'Renovim Stop', email: 'contact@renovim-stop2.fr', canal: 'email', statut: 'stop', date_envoi: jours(8) });
+  const finRevenu = await db.addProspect({ nom: 'Renovim Revenu', email: 'contact@renovim-revenu.fr', canal: 'email', statut: 'stop', fin_sequence: true, date_envoi: jours(19), relances: [{ date: jours(15) }, { date: jours(9) }] });
+  const vieux = await db.addProspect({ nom: 'Renovim Vieux', email: 'contact@renovim-vieux.fr', canal: 'email', statut: 'envoye', date_envoi: jours(70) });
+  const rep = (from, uid) => ({ uid, from, date: jours(0.5), source: mail(from, 'Re: Vos chantiers', 'Bonjour, finalement ça m\'intéresse.') });
+  const client = fauxImap([
+    rep('contact@renovim-tardif.fr', 1), rep('contact@renovim-erreur.fr', 2), rep('contact@renovim-stop2.fr', 3), rep('contact@renovim-vieux.fr', 4),
+    { uid: 5, from: 'mailer-daemon@googlemail.com', date: jours(0.5), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification', 'Address not found: contact@renovim-revenu.fr') },
+  ]);
+  await autopilot.syncInbox({ client });
+  assert.equal((await db.getProspect(fin.id)).statut, 'repondu');
+  const e = await db.getProspect(err.id);
+  assert.equal(e.statut, 'repondu');
+  assert.ok(!e.erreur);
+  assert.equal((await db.getProspect(stop.id)).statut, 'stop', 'Stop demandé à la main : la fiche ne bouge pas');
+  assert.equal((await db.getProspect(finRevenu.id)).statut, 'stop', 'conversation terminée : une erreur de distribution n\'y change rien');
+  assert.equal((await db.getProspect(vieux.id)).statut, 'envoye', 'au-delà de 60 jours, la conversation n\'est plus relue');
+  for (const p of [fin, err, stop, finRevenu, vieux]) await db.deleteProspect(p.id);
+});
+
+test('remettre en file : une relance reprise attend une relève du courrier avant de partir', async () => {
+  const p = await db.addProspect({ nom: 'Valoris Pause', email: 'contact@valoris-pause.fr', canal: 'email', statut: 'erreur', erreur: 'Délai dépassé', date_envoi: jours(6) });
+  const r = await call('POST', `/prospects/${p.id}/remettre-en-file`);
+  assert.equal(r.statut, 'envoye');
+  assert.ok(new Date(r.pas_avant) > Date.now());
+  assert.notEqual((await autopilot.nextAction())?.p?.id, p.id);
+  await db.updateProspect(p.id, { pas_avant: jours(0.01) });
+  assert.equal((await autopilot.nextAction())?.p?.id, p.id);
+  await db.deleteProspect(p.id);
+});
+
+test('alertes par e-mail : une seule fois par jour et par sujet, même quand les chiffres changent', async () => {
+  await db.updateSettings({ alertes: { email: 'alertes@exemple.fr', parEmail: true, resume: false } });
+  await db.setState('supervision', { dejaDit: {}, dejaMaile: {} });
+  const ids = [];
+  for (let i = 0; i < 3; i += 1) ids.push((await db.addProspect({ nom: `Kinagest IA ${i}`, ia_erreur: 'quota dépassé' })).id);
+  const settings = await db.settings();
+  const local = { hour: 9, ymd: '2026-12-07' };
+  mailer.sentForTests.length = 0;
+  await supervision.ronde({ local, settings });
+  ids.push((await db.addProspect({ nom: 'Kinagest IA 3', ia_erreur: 'quota dépassé' })).id);
+  await supervision.ronde({ local, settings });
+  const alertes = mailer.sentForTests.filter((m) => /alerte/.test(m.subject));
+  assert.equal(alertes.length, 1);
+  assert.match(alertes[0].text, /L'IA n'a pas répondu pour 3 /);
+  assert.ok((await db.getState('supervision')).dejaMaile.ia);
+  for (const id of ids) await db.deleteProspect(id);
+  await db.updateSettings({ alertes: { email: '', resume: true } });
+});
+
+test('relève à la main : jamais deux en même temps ; liste en mémoire : valeurs vides à la fin en ordre croissant', async () => {
+  assert.ok(await db.lock('inbox', 60));
+  await assert.rejects(call('POST', '/autopilot/inbox'), (e) => e.status === 409);
+  await db.unlock('inbox');
+  assert.deepEqual(await call('POST', '/autopilot/inbox'), { replies: 0, bounces: 0 });
+  const ids = [];
+  for (const score of [40, null, 90]) ids.push((await db.addProspect({ nom: `Solario Tri ${score}`, statut: 'nouveau', score, siren: `tri-${score}` })).id);
+  const l = (await db.listProspects({ siren: ['tri-40', 'tri-null', 'tri-90'], order: 'score', asc: true })).map((p) => p.score ?? null);
+  assert.deepEqual(l, [40, 90, null]);
+  for (const id of ids) await db.deleteProspect(id);
+});
+
+test('base en ligne : la liste d\'opposition est lue en entier au-delà de 1 000 adresses', async () => {
+  const { createSupabaseStore } = await import('./store/supabase.js');
+  const valeurs = Array.from({ length: 2300 }, (_, i) => ({ value: `stop${i}@exemple-opposition.fr` }));
+  const requetes = [];
+  const avant = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = new URL(String(url));
+    requetes.push(u);
+    const offset = +(u.searchParams.get('offset') || 0);
+    const limit = Math.min(+(u.searchParams.get('limit') || 1000), 1000);
+    return new Response(JSON.stringify(valeurs.slice(offset, offset + limit)), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const store = createSupabaseStore({ url: 'https://base-exemple.supabase.co', key: 'cle-de-test' });
+    const l = await store.oppList();
+    assert.equal(l.length, 2300);
+    assert.equal(l.at(-1), 'stop2299@exemple-opposition.fr', 'la plus récente est bien lue');
+    assert.equal(requetes.length, 3);
+  } finally {
+    globalThis.fetch = avant;
   }
 });
 

@@ -53,6 +53,7 @@ export function createSupabaseStore({ url, key }) {
     if (f.envoye === true) query = query.not('date_envoi', 'is', null);
     if (f.envoye === false) query = query.is('date_envoi', null);
     if (f.envoye_avant) query = query.lte('date_envoi', f.envoye_avant);
+    if (f.envoye_apres) query = query.gte('date_envoi', f.envoye_apres);
     if (f.siren) query = query.in('siren', arr(f.siren));
     if (f.email) query = query.eq('email', f.email.toLowerCase());
     if (f.email_domain) query = query.ilike('email', `%@${clean(f.email_domain)}`);
@@ -112,7 +113,15 @@ export function createSupabaseStore({ url, key }) {
     async kvGet(key) { return check(await sb.from('kv').select('value').eq('key', key).maybeSingle())?.value ?? null; },
     async kvSet(key, value) { check(await sb.from('kv').upsert({ key, value, updated_at: new Date().toISOString() })); },
 
-    async oppList() { return check(await sb.from('opposition').select('value').order('created_at')).map((r) => r.value); },
+    // Paginée : au-delà de 1 000 adresses, la base ne renverrait que les 1 000 premières (les plus anciennes).
+    async oppList() {
+      const out = [];
+      for (let de = 0; ; de += PAGE) {
+        const page = check(await sb.from('opposition').select('value').order('created_at').order('value').range(de, de + PAGE - 1));
+        out.push(...page.map((r) => r.value));
+        if (page.length < PAGE) return out;
+      }
+    },
     async oppAdd(v) { check(await sb.from('opposition').upsert({ value: v }, { ignoreDuplicates: true })); },
     async oppRemove(v) { check(await sb.from('opposition').delete().eq('value', v)); },
 

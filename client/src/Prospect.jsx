@@ -198,7 +198,7 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
           {rules.RAISONS_ECART.map((r) => (
             <button key={r} className="chip" onClick={() => run('ec', () => api.post(`/prospects/${p.id}/ecarter`, { raison: r })).then((x) => {
               if (!x) return;
-              notify(`Écarté : ${r}`, false, annulerStatut(x, notify, () => onDone?.(x)));
+              notify(`Écarté : ${r}`, false, annulerStatut(x, notify, (fiche) => onDone?.(fiche)));
               onDone?.(x);
             })}>{r}</button>
           ))}

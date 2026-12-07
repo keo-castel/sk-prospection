@@ -212,6 +212,10 @@ const recentlyTested = (p) => p.test_at && Date.now() - new Date(p.test_at) < 20
 
 // Date d'il y a n jours (ISO), pour ne lire en base que les conversations concernées.
 const ilYa = (jours, now = new Date()) => new Date(now - jours * 86400_000).toISOString();
+// Conversations relues (réponses, fin de séquence) pendant 60 jours après le premier e-mail : au-delà, la relève
+// et les tours ne les lisent plus, pour ne pas grossir sans fin (relances coupées dans les réglages, SMS).
+export const SUIVI_JOURS = 60;
+const enPause = (p) => p.pas_avant && new Date(p.pas_avant) > Date.now();
 
 // Prochaine action : relances dues d'abord (elles ont plus de chances d'aboutir), puis premiers e-mails, puis SMS.
 export async function nextAction() {
@@ -219,7 +223,7 @@ export async function nextAction() {
   const emailRoom = (await db.sentToday('email')) < (await emailCap(s));
   if (emailRoom && s.autoRelance) {
     const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(RELANCE_JOURS[0]), light: true, order: 'date_envoi', asc: true, limit: 10000 });
-    const r = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p));
+    const r = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p) && !enPause(p));
     if (r) return { type: 'relance', p: r };
   }
   // Les meilleurs scores partent en premier.
@@ -238,7 +242,14 @@ export async function nextAction() {
 // ---------- Boîte de réception ----------
 export async function syncInbox({ client = null } = {}) {
   if (!client && !imapConfigured()) return { replies: 0, bounces: 0 };
-  const watched = (await db.listProspects({ statut: ['envoye', 'relance'], envoye: true, light: true, order: 'date_envoi', limit: 10000 }))
+  // Suivies : les conversations en cours, et aussi celles arrêtées en route sans réponse, pour ne pas manquer une réponse
+  // tardive : fin de séquence (17 jours sans réponse) ou erreur d'envoi d'une relance.
+  const suivi = { envoye_apres: ilYa(SUIVI_JOURS), light: true, order: 'date_envoi', limit: 10000 };
+  const [enCours, arretees] = await Promise.all([
+    db.listProspects({ ...suivi, statut: ['envoye', 'relance'] }),
+    db.listProspects({ ...suivi, statut: ['stop', 'erreur'], a_repondu: false }),
+  ]);
+  const watched = [...enCours, ...arretees.filter((p) => (p.statut === 'stop' ? p.fin_sequence : !p.bounce))]
     .filter((p) => p.email && p.canal !== 'sms');
   if (watched.length) await db.activity('standardiste', `Je relève le courrier (${watched.length} conversations en cours)…`);
   const { replies, bounces } = await checkInbox(watched, { client });
@@ -249,12 +260,14 @@ export async function syncInbox({ client = null } = {}) {
       await db.addOpposition(p.email);
       await db.updateProspect(r.id, { statut: 'stop', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait }, 'A demandé à ne plus être contacté');
     } else {
-      await db.updateProspect(r.id, { statut: 'repondu', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait }, 'A répondu');
+      await db.updateProspect(r.id, { statut: 'repondu', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait, ...(p.statut === 'erreur' ? { erreur: null } : {}) }, 'A répondu');
     }
     await db.log(`Réponse de ${p.nom}${r.stop ? ' (stop)' : ''}`);
     await db.activity('standardiste', r.stop ? `${p.nom} demande à ne plus être contacté, c'est noté` : `🔥 ${p.nom} a répondu !`);
   }
   for (const id of bounces) {
+    // Une conversation déjà terminée (fin de séquence) n'a plus rien à envoyer : l'erreur n'y change rien.
+    if (watched.find((x) => x.id === id)?.statut === 'stop') continue;
     await db.updateProspect(id, { statut: 'erreur', erreur: 'E-mail non distribué (adresse invalide)', bounce: true }, 'E-mail revenu en erreur');
     await db.activity('standardiste', 'Un e-mail est revenu (adresse invalide), je retire la fiche', 'error');
   }
@@ -304,7 +317,12 @@ async function sendStep(s, now) {
         const essais = (action.p.essais_envoi || 0) + 1;
         if (essais >= 3) await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message, essais_envoi: essais }, `Erreur d'envoi après ${essais} essais : ${err.message}`);
         else await db.updateProspect(action.p.id, { essais_envoi: essais });
-      } else if (genre === 'refus') await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message }, `Erreur d'envoi : ${err.message}`);
+      } else if (genre === 'refus') {
+        // Destinataire refusé par le serveur (adresse inconnue) : comme un e-mail revenu, il faudra corriger l'adresse
+        // avant de pouvoir remettre la fiche en file.
+        const adresseRefusee = err.code === 'EENVELOPE' || /RCPT/i.test(err.command || '');
+        await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message, ...(adresseRefusee ? { bounce: true } : {}) }, `Erreur d'envoi : ${err.message}`);
+      }
     }
     await db.setState('autopilot', { nextAt: Date.now() + rand(s.minDelayMin, s.maxDelayMin) * 60_000 });
   } finally {
@@ -395,13 +413,14 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
     });
   }
 
-  // Fin de séquence : plus de réponse après la dernière relance.
-  const finies = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(STOP_APRES_JOURS, now), light: true, order: 'date_envoi', asc: true, limit: 10000 });
-  for (const p of finies) if (doitStopper(p, now)) await db.updateProspect(p.id, { statut: 'stop' }, 'Sans réponse après 2 relances');
-
+  // Le courrier d'abord : une réponse arrivée juste avant la fin de séquence est vue avant l'arrêt.
   if (imapConfigured() && (!st.lastInbox || Date.now() - new Date(st.lastInbox) > INBOX_EVERY_MS) && (await db.lock('inbox', 600))) {
     try { await syncInbox(); } catch (err) { await db.log(`Lecture des réponses impossible : ${err.message}`, 'error'); } finally { await db.unlock('inbox'); }
   }
+
+  // Fin de séquence : plus de réponse après la dernière relance. La conversation reste suivie (réponse tardive).
+  const finies = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(STOP_APRES_JOURS, now), envoye_apres: ilYa(SUIVI_JOURS, now), light: true, order: 'date_envoi', asc: true, limit: 10000 });
+  for (const p of finies) if (doitStopper(p, now)) await db.updateProspect(p.id, { statut: 'stop', fin_sequence: true }, 'Sans réponse après 2 relances');
 
   await sendStep(s, now);
   if (jobs) await processJobs({ deadline });

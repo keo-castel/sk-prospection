@@ -135,16 +135,22 @@ export const choisirReponse = (lus) => lus.find((r) => r.stop) || lus.find((r) =
 // Messages de la boîte qui viennent d'un prospect : même adresse d'expéditeur (exacte, pas une partie d'adresse),
 // reçus après son premier e-mail (un jour de marge, comme la recherche IMAP « depuis le » qui compte en jours).
 // enveloppes : [{ uid, from, date }] dans l'ordre de la boîte. Retourne Map id du prospect -> [uid…].
+// Deux fiches peuvent partager une adresse (deux entreprises du même artisan, une adresse Gmail) : chacune voit la réponse.
 export function associerMessages(enveloppes, prospects) {
   const parAdresse = new Map();
-  for (const p of prospects) if (p.email) parAdresse.set(p.email.trim().toLowerCase(), p);
+  for (const p of prospects) {
+    if (!p.email) continue;
+    const a = p.email.trim().toLowerCase();
+    if (!parAdresse.has(a)) parAdresse.set(a, []);
+    parAdresse.get(a).push(p);
+  }
   const out = new Map();
   for (const m of enveloppes) {
-    const p = parAdresse.get(String(m.from || '').trim().toLowerCase());
-    if (!p) continue;
-    if (m.date && p.date_envoi && new Date(m.date) < new Date(new Date(p.date_envoi) - 86400_000)) continue;
-    if (!out.has(p.id)) out.set(p.id, []);
-    out.get(p.id).push(m.uid);
+    for (const p of parAdresse.get(String(m.from || '').trim().toLowerCase()) || []) {
+      if (m.date && p.date_envoi && new Date(m.date) < new Date(new Date(p.date_envoi) - 86400_000)) continue;
+      if (!out.has(p.id)) out.set(p.id, []);
+      out.get(p.id).push(m.uid);
+    }
   }
   return out;
 }
@@ -174,18 +180,23 @@ export async function checkInbox(prospects, { client = null } = {}) {
     // Les en-têtes d'abord (rien d'autre ne doit passer pendant cette lecture), puis les messages retenus.
     const enveloppes = [];
     if (uids.length) {
-      for await (const msg of client.fetch(uids, { envelope: true }, { uid: true })) {
-        enveloppes.push({ uid: msg.uid, from: msg.envelope?.from?.[0]?.address || '', date: msg.envelope?.date || null });
+      // Date d'arrivée dans la boîte (celle du serveur) plutôt que la date écrite par l'expéditeur, parfois fausse.
+      for await (const msg of client.fetch(uids, { envelope: true, internalDate: true }, { uid: true })) {
+        enveloppes.push({ uid: msg.uid, from: msg.envelope?.from?.[0]?.address || '', date: msg.internalDate || msg.envelope?.date || null });
       }
     }
     const parProspect = associerMessages(enveloppes, prospects);
+    const dejaLus = new Map();
     for (const p of prospects) {
       // Les trois derniers messages, du plus récent au plus ancien : une demande d'arrêt dans l'un d'eux compte
       // toujours ; une réponse automatique (absence) n'est pas une réponse, les relances continuent.
       const lus = [];
       for (const uid of (parProspect.get(p.id) || []).sort((a, b) => a - b).slice(-3).reverse()) {
-        const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
-        if (msg?.source) lus.push(lireReponse(msg.source));
+        if (!dejaLus.has(uid)) {
+          const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
+          dejaLus.set(uid, msg?.source ? lireReponse(msg.source) : null);
+        }
+        if (dejaLus.get(uid)) lus.push(dejaLus.get(uid));
       }
       const r = choisirReponse(lus);
       if (r) replies.push({ id: p.id, extrait: r.extrait || r.sujet || '', stop: r.stop });
