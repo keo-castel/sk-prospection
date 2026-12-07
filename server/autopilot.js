@@ -5,7 +5,7 @@
 import * as db from './db.js';
 import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress } from './mailer.js';
 import { sendSms, smsConfigured } from './sms.js';
-import { relanceDue, relanceText, doitStopper, mobileOf, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
+import { relanceDue, relanceText, doitStopper, mobileOf, resigner, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
 import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
@@ -145,6 +145,23 @@ async function premierEnvoi(p, { force = false } = {}) {
   await db.log(`E-mail envoyé à ${p.nom} (${p.email})`);
   await db.activity('facteur', `E-mail envoyé à ${p.nom} ✉️`);
   return r;
+}
+
+// Test de délivrabilité : le vrai premier message d'une fiche (objet, texte, signature à jour, nom d'expéditeur)
+// envoyé à une adresse de ton choix, par exemple celle que donne mail-tester.com. La fiche n'est pas modifiée
+// et le prospect ne reçoit rien. On prend en priorité le prochain message de la file.
+export async function envoyerExemple(to) {
+  const s = await db.settings();
+  let exemple = null;
+  for (const statut of ['approuve', 'a_valider', 'envoye', 'relance']) {
+    const fiches = await db.listProspects({ statut, order: 'score', limit: 50 });
+    exemple = fiches.find((p) => p.canal !== 'sms' && p.objet && p.message);
+    if (exemple) break;
+  }
+  if (!exemple) throw Object.assign(new Error("Aucun message rédigé à prendre en exemple : lance d'abord une chasse"), { status: 409 });
+  await sendEmail({ to, subject: exemple.objet, text: resigner(exemple.message, s.sender), senderName: senderName(s) });
+  await db.log(`Test de délivrabilité : le message de ${exemple.nom} envoyé en exemple à ${to} (la fiche n'a pas bougé)`);
+  return { ok: true, to, objet: exemple.objet, nom: exemple.nom };
 }
 
 export async function sendRelance(p) {

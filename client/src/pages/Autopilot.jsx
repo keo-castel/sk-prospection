@@ -6,14 +6,15 @@ import { Stat, Spinner } from '../ui.jsx';
 export default function Autopilot({ notify, refresh, go }) {
   const [st, setSt] = useState(null);
   const [busy, setBusy] = useState(null);
+  const [testTo, setTestTo] = useState('');
 
   const load = useCallback(() => api.get('/autopilot').then(setSt), []);
   useRafraichir(load, 10000);
 
-  const act = async (key, url, ok) => {
+  const act = async (key, url, ok, body) => {
     setBusy(key);
     try {
-      const r = await api.post(url);
+      const r = await api.post(url, body);
       notify(typeof ok === 'function' ? ok(r) : ok);
       load();
       refresh();
@@ -72,6 +73,21 @@ export default function Autopilot({ notify, refresh, go }) {
         <Stat label="Dernier envoi" value={st.lastAction ? st.lastAction.nom : '—'} />
       </div>
       <p className="small">Plafond progressif (montée en charge) : 10 e-mails le premier jour, +5 chaque jour d'envoi, jusqu'au plafond réglé. Une boîte neuve qui envoie d'un coup 50 e-mails finit en spam. <a href="#settings" onClick={(e) => { e.preventDefault(); go('settings'); }}>Réglages</a></p>
+
+      {st.smtp && (
+        <div className="card">
+          <p className="eyebrow">Tes e-mails arrivent-ils bien ?</p>
+          <ol className="small" style={{ paddingLeft: 20, margin: '0 0 12px' }}>
+            <li>Ouvre <a href="https://www.mail-tester.com" target="_blank" rel="noreferrer">mail-tester.com</a> et copie l'adresse qu'il affiche.</li>
+            <li>Colle-la ici et envoie : le QG y envoie un vrai message de prospection (le prochain de la file, avec ta signature). La fiche ne bouge pas et le prospect ne reçoit rien.</li>
+            <li>Reviens sur le site et demande ton score. Vise 9/10 ou plus ; en dessous, le site explique ce qui coince.</li>
+          </ol>
+          <div className="row">
+            <input type="email" placeholder="Adresse donnée par mail-tester.com" value={testTo} onChange={(e) => setTestTo(e.target.value)} aria-label="Adresse de test" style={{ flex: '1 1 240px' }} />
+            <button className="btn" disabled={!!busy || !testTo.includes('@')} onClick={() => act('exemple', '/autopilot/test-email', (r) => `Message de « ${r.nom} » envoyé en exemple à ${r.to}`, { to: testTo.trim(), exemple: true })}>{busy === 'exemple' ? <Spinner /> : null}Envoyer un vrai message</button>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <p className="eyebrow">Journal</p>

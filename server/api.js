@@ -309,8 +309,13 @@ route('POST', '/check', async () => {
   ]);
 });
 
-route('POST', '/autopilot/test-email', async () => {
+route('POST', '/autopilot/test-email', async ({ body }) => {
   await verifySmtp();
+  if (body.exemple) {
+    const to = String(body.to || '').trim();
+    if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,}$/i.test(to)) throw fail(400, "Adresse de test invalide : colle l'adresse donnée par mail-tester.com");
+    return autopilot.envoyerExemple(to);
+  }
   await sendEmail({ to: fromAddress(), subject: 'Test · SK Automation : Le QG', text: "Si tu lis ceci, la boîte d'envoi est bien configurée." });
   return { ok: true, to: fromAddress() };
 });

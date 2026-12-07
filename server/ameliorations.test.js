@@ -1,5 +1,5 @@
 // Améliorations : relève du courrier sur toutes les conversations, listes au-delà de 1 000 fiches, remise en file,
-// « Annuler » après Stop / Refusé / Écarté, alertes et résumé par e-mail, veilleur externe.
+// « Annuler » après Stop / Refusé / Écarté, alertes et résumé par e-mail, veilleur externe, test de délivrabilité.
 // Sans réseau : fausse boîte IMAP, boîte d'envoi factice, stockage en mémoire, pas d'IA. Tous les noms sont inventés.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -231,6 +231,42 @@ test('résumé du soir : le bilan et ce qui attend, envoyé à la boîte d\'envo
   assert.equal(await supervision.emailResume(texte, { settings: await db.updateSettings({ alertes: { resume: false } }) }), false);
   await db.updateSettings({ alertes: { resume: true } });
   await db.deleteProspect(p.id);
+});
+
+// ---------- Délivrabilité ----------
+test('test de délivrabilité : le vrai message part à l\'adresse de test, la fiche et le prospect ne bougent pas', async () => {
+  const OPT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
+  const senderAvant = (await db.settings()).sender;
+  await db.updateSettings({ sender: { nom: 'Alex Martin', societe: 'SK Automation' } });
+  const p = await db.addProspect({
+    nom: 'Synexa Exemple', email: 'contact@synexa-exemple.fr', canal: 'email', statut: 'approuve', score: 99,
+    objet: 'Une question sur votre site', message: `Bonjour,\n\nUne question rapide.\n\nBonne journée,\nSK Automation\n\n${OPT}`,
+  });
+  mailer.sentForTests.length = 0;
+  await assert.rejects(call('POST', '/autopilot/test-email', { exemple: true, to: 'pas-une-adresse' }), (e) => e.status === 400);
+  assert.equal(mailer.sentForTests.length, 0);
+  const r = await call('POST', '/autopilot/test-email', { exemple: true, to: ' test-abc123@srv1.mail-tester.com ' });
+  assert.equal(r.nom, 'Synexa Exemple');
+  assert.equal(mailer.sentForTests.length, 1);
+  const m = mailer.sentForTests[0];
+  assert.match(JSON.stringify(m.to), /test-abc123@srv1\.mail-tester\.com/);
+  assert.doesNotMatch(JSON.stringify(m.to), /synexa/);
+  assert.equal(m.subject, 'Une question sur votre site', 'le vrai objet, sans mention de test');
+  assert.match(m.text, /Bonne journée,\nAlex Martin/, 'signature à jour');
+  assert.match(JSON.stringify(m.from), /Alex Martin · SK Automation/);
+  const apres = await db.getProspect(p.id);
+  assert.equal(apres.statut, 'approuve');
+  assert.ok(!apres.date_envoi);
+  assert.doesNotMatch(apres.message, /Alex Martin/, 'la fiche n\'est pas modifiée');
+  // Sans paramètre : l'ancien test de la boîte, vers la boîte d'envoi elle-même.
+  assert.equal((await call('POST', '/autopilot/test-email')).to, 'contact@sk-automation.fr');
+  await db.deleteProspect(p.id);
+  await db.updateSettings({ sender: senderAvant });
+  // Aucun message rédigé : on le dit.
+  const restants = await db.listProspects({ statut: ['approuve', 'a_valider', 'envoye', 'relance'] });
+  if (!restants.some((x) => x.objet && x.message)) {
+    await assert.rejects(call('POST', '/autopilot/test-email', { exemple: true, to: 'test@srv1.mail-tester.com' }), (e) => e.status === 409);
+  }
 });
 
 // ---------- Veilleur ----------
