@@ -337,6 +337,8 @@ export async function processJobs({ deadline, concurrency = 3 } = {}) {
         await db.jobDone(job.id);
       } catch (err) {
         await db.jobDone(job.id, err.message);
+        // Une tâche qui échoue laisse une trace dans le journal (elle disparaissait sans rien dire).
+        await db.log(`Tâche « ${job.type} » en échec : ${String(err.message).slice(0, 200)}`, 'error').catch(() => {});
       }
       done++;
     }

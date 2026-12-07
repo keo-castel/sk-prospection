@@ -257,7 +257,15 @@ export async function runAnalyseAppel(id, { audio = null } = {}) {
   const d = await dossier(appel);
   // Les longues réunions : on garde le début et la fin (où se disent souvent les accords).
   const t = appel.texte.length > 60_000 ? `${appel.texte.slice(0, 40_000)}\n[…]\n${appel.texte.slice(-20_000)}` : appel.texte;
-  const analyse = await generateJSON({ tache: 'analyse-appel', system: SYSTEM_ANALYSE, schema: ANALYSE, prompt: `Ce qu'on savait avant l'appel :\n${faitsDossier({ ...d, appels: [] })}\n\nTranscription :\n"""${t}"""\n\nAnalyse l'appel.` });
+  let analyse;
+  try {
+    analyse = await generateJSON({ tache: 'analyse-appel', system: SYSTEM_ANALYSE, schema: ANALYSE, prompt: `Ce qu'on savait avant l'appel :\n${faitsDossier({ ...d, appels: [] })}\n\nTranscription :\n"""${t}"""\n\nAnalyse l'appel.` });
+  } catch (err) {
+    // Sans cela, l'appel restait « en cours d'analyse » pour toujours (et « Réanalyser » restait caché).
+    await majAppel(id, { statut: 'erreur', erreur: `L'analyse n'a pas abouti (${err.message.slice(0, 200)}). Clique sur « Réanalyser » pour réessayer.` });
+    await db.activity('scribe', `Je n'ai pas réussi à analyser l'appel avec ${appel.nom}, il faudra relancer l'analyse`, 'error');
+    throw err;
+  }
   const out = await majAppel(id, { analyse, statut: 'analyse', modele: aiInfo().label });
   await db.activity('scribe', `Appel avec ${appel.nom} retranscrit : ${analyse.decisions.length} décision${analyse.decisions.length > 1 ? 's' : ''}${analyse.accord.accepte ? `, accord sur ${analyse.accord.offre.slice(0, 80)}` : ', pas encore d\'accord ferme'}`);
   if (d.prospect && analyse.accord.accepte && ['repondu', 'rdv', 'a_appeler', 'envoye', 'relance'].includes(d.prospect.statut)) {
