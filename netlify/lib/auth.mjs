@@ -9,13 +9,18 @@ const supabase = () => (client ||= createClient(process.env.SUPABASE_URL || proc
 
 const allowed = () => (process.env.ALLOWED_EMAILS || '').split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
 
+// Compte autorisé : adresse dans la liste ET adresse confirmée par e-mail (sinon, quelqu'un pourrait créer un compte
+// au nom d'une adresse autorisée qui n'a pas encore le sien).
+export const compteAutorise = (user, liste = allowed()) => !!user?.email && !!(user.email_confirmed_at || user.confirmed_at)
+  && liste.includes(user.email.toLowerCase());
+
 export async function requireUser(req) {
   if (!allowed().length) throw Object.assign(new Error("ALLOWED_EMAILS n'est pas réglé sur Netlify : ajoute ton adresse e-mail dans les variables d'environnement."), { status: 503 });
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (!token) throw Object.assign(new Error("Tu n'es pas connecté"), { status: 401 });
   const { data, error } = await supabase().auth.getUser(token);
   if (error || !data?.user) throw Object.assign(new Error('Session expirée, reconnecte-toi'), { status: 401 });
-  if (!allowed().includes((data.user.email || '').toLowerCase())) throw Object.assign(new Error("Ce compte n'a pas accès à l'outil"), { status: 403 });
+  if (!compteAutorise(data.user)) throw Object.assign(new Error("Ce compte n'a pas accès à l'outil"), { status: 403 });
   return data.user;
 }
 
