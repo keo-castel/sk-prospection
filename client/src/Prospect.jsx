@@ -5,8 +5,18 @@ import { Pill, StatutPill, ScorePill, Checks, Field, Spinner, copy, googleUrl, l
 
 const yesNo = (v) => (v ? 'oui' : 'non');
 
-export function CompanyCard({ p, rules }) {
+export function CompanyCard({ p, rules, notify, onChange }) {
   const secteur = rules.SECTEURS.find((s) => s.id === p.secteur);
+  const [confirme, setConfirme] = useState(false);
+  // « C'est bien son site » : tu as vérifié, le doute est levé (le message peut partir, les relances reprennent).
+  const confirmerSite = async () => {
+    setConfirme(true);
+    try {
+      const r = await api.post(`/prospects/${p.id}/site-ok`);
+      notify?.(p.relance_suspendue ? 'Site confirmé : les relances reprennent' : 'Site confirmé');
+      onChange?.(r);
+    } catch (e) { notify?.(e.message, true); } finally { setConfirme(false); }
+  };
   return (
     <div className="card">
       <div className="row between">
@@ -34,8 +44,14 @@ export function CompanyCard({ p, rules }) {
       </div>
       {p.site_douteux && (
         <div className="notice" style={{ marginTop: 10 }}>
-          Ce site n'est sans doute pas celui de cette entreprise : l'adresse, l'audit et le script d'appel viennent peut-être d'une autre société.{' '}
-          <a href={googleUrl(`${p.nom} ${p.ville || ''}`)} target="_blank" rel="noreferrer">Vérifie sur Google</a>, puis corrige le site ou écarte la fiche (« Mauvais site associé »).
+          Ce site n'est sans doute pas celui de cette entreprise : l'adresse, l'audit et le script d'appel viennent peut-être d'une autre société.
+          {p.relance_suspendue ? ' Les relances sont suspendues en attendant ta réponse.' : ''}{' '}
+          <a href={googleUrl(`${p.nom} ${p.ville || ''}`)} target="_blank" rel="noreferrer">Vérifie sur Google</a>, puis confirme, corrige le site ou écarte la fiche (« Mauvais site associé »).
+          {onChange && (
+            <div className="row" style={{ marginTop: 8 }}>
+              <button className="btn sm" disabled={confirme} onClick={confirmerSite}>{confirme ? <Spinner /> : '✓'} C'est bien son site</button>
+            </div>
+          )}
         </div>
       )}
       {!p.site && (
@@ -186,7 +202,7 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
             {busy === 'ok' ? <Spinner /> : '✓'} Approuver
           </button>
           {forcable && (
-            <button className="btn" disabled={!!busy} title="Le validateur bloque sur un point de style : tu peux passer outre pour ce message" onClick={() => run('force', () => approuver(true), 'Approuvé quand même : l\'autopilote l\'enverra').then((r) => r && onDone?.(r))}>
+            <button className="btn quand-meme" disabled={!!busy} title="Le validateur bloque sur un point de style : tu peux passer outre pour ce message" onClick={() => run('force', () => approuver(true), 'Approuvé quand même : l\'autopilote l\'enverra').then((r) => r && onDone?.(r))}>
               {busy === 'force' ? <Spinner /> : '✓'} Approuver quand même
             </button>
           )}

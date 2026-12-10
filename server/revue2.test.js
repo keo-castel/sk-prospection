@@ -58,10 +58,11 @@ before(async () => {
 const page = (domain, title, extra = {}) => ({ domain, title, h1: '', excerpt: '', sirens: [], ...extra });
 
 test('site : un mot contenu dans un autre ne suffit pas (« format » n\'est pas « information »)', () => {
-  const p = { nom: 'Format Toiture', ville: 'Lyon', code_postal: '69003', siren: '123456789' };
+  // Un seul mot propre dans le nom : l'ancienne règle le retrouvait dans « information » et acceptait le site.
+  const p = { nom: 'Format SARL', ville: 'Lyon', code_postal: '69003', siren: '123456789' };
   const autre = page('plateforme-recherche.com', 'Search information for developers');
-  assert.ok(corr.matchScore(p, autre) < corr.SEUIL_SITE, 'site étranger refusé');
-  const sien = page('format-toiture.fr', 'Format Toiture, couvreur à Lyon', { excerpt: 'Couverture et zinguerie à Lyon 69003.' });
+  assert.equal(corr.matchScore(p, autre), 0, 'site étranger refusé');
+  const sien = page('format-lyon.fr', 'Format, imprimeur à Lyon', { excerpt: 'Impression grand format à Lyon 69003.' });
   assert.ok(corr.matchScore(p, sien) >= corr.SEUIL_SITE, 'son propre site accepté');
 });
 
@@ -103,27 +104,93 @@ const douteuse = (extra = {}) => ({
   objet: 'Le site de Format Toiture', message: msg('Format Toiture'), ...extra,
 });
 
-test('validateur : un site douteux bloque le message, sauf site saisi à la main ou dérogation', async () => {
+test('validateur : un site douteux bloque le message ; « approuver quand même » ne le lève pas', async () => {
   const s = await db.settings();
   const v = rules.validateMessage({ objet: 'Le site de Format Toiture', corps: msg('Format Toiture') }, douteuse(), { sender: s.sender });
   assert.equal(v.ok, false);
   assert.ok(v.errors.some((e) => /n'est sans doute pas celui de cette entreprise/.test(e)), 'le doute est expliqué');
-  assert.ok(rules.DEROGEABLES.has('site'), '« approuver quand même » peut lever le doute');
+  assert.ok(v.fermes.some((e) => /sans doute pas celui/.test(e)) && !v.derogeables.includes('site'), 'ce n\'est pas un point de style');
+  assert.equal(rules.DEROGEABLES.has('site'), false);
   const manuel = rules.validateMessage({ objet: 'Le site de Format Toiture', corps: msg('Format Toiture') }, douteuse({ site_source: 'manuel' }), { sender: s.sender });
   assert.ok(!manuel.errors.some((e) => /sans doute pas celui/.test(e)));
   assert.equal(corr.siteDouteux(douteuse()), true);
-  assert.equal(corr.siteDouteux(douteuse({ derogations: ['site'] })), false);
   assert.equal(corr.siteDouteux(douteuse({ site_source: 'manuel' })), false);
+  assert.equal(corr.siteDouteux(douteuse({ derogations: ['site'] })), true, 'une dérogation de style ne confirme pas un site');
+
+  // Par l'écran : ni « Approuver quand même », ni Inès ne font partir le message.
+  const p = await db.addProspect(douteuse({ statut: 'a_valider', siren: '123456782' }));
+  await assert.rejects(call('POST', `/prospects/${p.id}/approve`, { forcer: true }), /sans doute pas celui/);
+  await call('POST', '/ines/ronde');
+  const q = (await call('GET', '/ines')).questions.find((x) => x.type === 'message' && x.ref === p.id);
+  assert.ok(q && /C'est bien son site/.test(q.detail), 'Inès explique quoi faire');
+  assert.ok(!q.options.some((o) => o.id === 'approuver'), 'Inès ne propose pas d\'approuver');
+  await assert.rejects(call('POST', '/ines/questions/' + q.id, { choix: 'approuver' }));
+  let apres = await db.getProspect(p.id);
+  assert.equal(apres.statut, 'a_valider');
+  assert.ok(!(apres.derogations || []).includes('site'));
+  // « C'est bien son site » : le doute est levé, le message s'approuve normalement.
+  const confirme = await call('POST', `/prospects/${p.id}/site-ok`);
+  assert.equal(confirme.site_douteux, false);
+  assert.equal(confirme.site_source, 'manuel');
+  await call('POST', `/prospects/${p.id}/approve`, {});
+  apres = await db.getProspect(p.id);
+  assert.equal(apres.statut, 'approuve');
+  await db.deleteProspect(p.id);
 });
 
-test('relance : pas de relance vers un site qui n\'était pas celui de l\'entreprise', async () => {
+test('relance : site douteux → relances suspendues, conversation toujours suivie, à toi de trancher', async () => {
   const avant = mailer.sentForTests.length;
-  const p = await db.addProspect(douteuse({ statut: 'envoye', date_envoi: jours(5), message_id: '<m1@sk>' }));
+  const p = await db.addProspect(douteuse({ statut: 'envoye', date_envoi: jours(5), message_id: '<m1@sk>', email_source: 'site' }));
+  assert.equal(rules.relanceDue(await db.getProspect(p.id)), 1, 'une relance était due');
   assert.equal(await autopilot.sendRelance(p), null);
   assert.equal(mailer.sentForTests.length, avant, 'aucun e-mail parti');
-  const apres = await db.getProspect(p.id);
-  assert.equal(apres.statut, 'ecarte');
-  assert.equal(apres.raison_ecart, 'Mauvais site associé');
+  let f = await db.getProspect(p.id);
+  assert.equal(f.statut, 'envoye', 'la fiche n\'est pas écartée : une réponse sera encore lue');
+  assert.equal(f.relance_suspendue, 'site');
+  assert.equal(rules.relanceDue(f), 0, 'elle ne revient plus dans les relances à envoyer');
+  const alerte = (await supervision.checks()).find((c) => c.cle === 'sites_douteux');
+  assert.ok(alerte && alerte.level === 'warn' && /Format Toiture/.test(alerte.msg), 'tu es prévenu');
+  // Bouton « Envoyer la relance maintenant » : refus expliqué, pas un silence.
+  await db.updateProspect(p.id, { date_envoi: jours(6) });
+  await assert.rejects(call('POST', `/prospects/${p.id}/relance`), /sans doute pas celui/);
+  assert.equal(mailer.sentForTests.length, avant);
+  // « C'est bien son site » : les relances reprennent.
+  const ok = await call('POST', `/prospects/${p.id}/site-ok`);
+  assert.equal(ok.relance_suspendue, null);
+  assert.equal(ok.site_douteux, false);
+  assert.equal(ok.relance_due, 1);
+  assert.ok(await autopilot.sendRelance(ok));
+  assert.equal(mailer.sentForTests.length, avant + 1);
+  f = await db.getProspect(p.id);
+  assert.equal(f.statut, 'relance');
+  assert.ok(!(await supervision.checks()).some((c) => c.cle === 'sites_douteux'));
+  await db.deleteProspect(p.id);
+});
+
+test('relance : adresse saisie à la main ou site reconnu → la relance part normalement', async () => {
+  const avant = mailer.sentForTests.length;
+  const main = await db.addProspect(douteuse({ statut: 'envoye', date_envoi: jours(5), message_id: '<m2@sk>', siren: '123456783', email: 'gerant@format-toiture-exemple.fr', email_source: 'manuel' }));
+  assert.ok(await autopilot.sendRelance(main), 'adresse donnée par toi : le destinataire est le bon');
+  const sain = await db.addProspect({ nom: 'Durand Toiture', ville: 'Rouen', code_postal: '76000', siren: '123456784', canal: 'email', email: 'contact@durand-toiture-exemple.fr', email_source: 'site',
+    site: 'https://durand-toiture-exemple.fr', site_source: 'recherche', audit: { domain: 'durand-toiture-exemple.fr', title: 'Durand Toiture, couvreur à Rouen', h1: '', excerpt: '', sirens: [] },
+    objet: 'Le site de Durand Toiture', message: msg('Durand Toiture'), statut: 'envoye', date_envoi: jours(5), message_id: '<m3@sk>' });
+  assert.ok(await autopilot.sendRelance(sain));
+  assert.equal(mailer.sentForTests.length, avant + 2);
+  assert.equal((await db.getProspect(sain.id)).relance_suspendue, undefined);
+  await db.deleteProspect(main.id); await db.deleteProspect(sain.id);
+});
+
+test('fiche : un site corrigé à la main n\'est plus « trouvé par la recherche »', async () => {
+  const p = await db.addProspect(douteuse({ statut: 'a_valider', siren: '123456785', relance_suspendue: 'site' }));
+  // Même site réécrit autrement : rien ne change.
+  let f = await call('PATCH', `/prospects/${p.id}`, { site: 'http://www.plateforme-recherche.com/' });
+  assert.equal(f.site_source, 'recherche');
+  // Nouveau site tapé par toi (le réseau est coupé dans les tests : l'analyse échoue, la fiche garde ton site).
+  f = await call('PATCH', `/prospects/${p.id}`, { site: 'https://format-toiture-exemple.fr' });
+  assert.equal(f.site_source, 'manuel');
+  assert.equal(f.site_douteux, false);
+  assert.equal(f.relance_suspendue, null);
+  await db.deleteProspect(p.id);
 });
 
 test('fiche : un site sans doute mal attribué est signalé à l\'écran', async () => {
@@ -174,6 +241,18 @@ test('chasse : assez d\'entreprises demandées → tous les couples comme avant'
   await db.cancelJobs('enrich');
 });
 
+test('chasse : une entreprise dont l\'analyse a échoué deux fois ne bloque plus son secteur', async () => {
+  await pipeline.startHunt({ secteurs: ['plomberie'], zones: ['31'], max: 3 });
+  const sirens = [];
+  for (let job = await db.claimJob(); job; job = await db.claimJob()) { sirens.push(job.payload.company.siren); await db.jobDone(job.id); }
+  assert.equal(sirens.length, 3);
+  await db.setState('hunt', { echecs: { [sirens[0]]: 2, [sirens[1]]: 1 } });
+  await pipeline.startHunt({ secteurs: ['plomberie'], zones: ['31'], max: 3 });
+  const encore = [];
+  for (let job = await db.claimJob(); job; job = await db.claimJob()) { encore.push(job.payload.company.siren); await db.jobDone(job.id); }
+  assert.deepEqual(encore.sort(), [sirens[1], sirens[2]].sort(), 'deux échecs : sautée ; un seul : retentée');
+});
+
 // ---------- Chasse adaptée à la file d'attente ----------
 test('chasse adaptée : pleine taille si la file est vide, réduite puis sautée quand elle se remplit', async () => {
   for (const p of await db.listProspects({ statut: 'approuve', limit: 1000 })) await db.deleteProspect(p.id);
@@ -190,6 +269,7 @@ test('chasse adaptée : pleine taille si la file est vide, réduite puis sautée
   assert.equal((await call('GET', '/autopilot')).file.enAttente, 40, "l'écran Autopilote reçoit la file");
   s = await db.updateSettings({ dailyHunt: { adaptee: false } });
   assert.equal(await autopilot.tailleChasse(s), 40, 'case décochée : taille réglée, quoi qu\'il arrive');
+  assert.equal(await autopilot.tailleChasse({ ...s, hunt: { ...s.hunt, max: 0 } }), 1, 'taille vidée dans l\'onglet Chasse : une chasse minimale, pas « file pleine »');
   assert.equal((await autopilot.fileAttente(s)).pleine, false);
   await db.updateSettings({ dailyHunt: { adaptee: true } });
   for (const p of await db.listProspects({ statut: 'approuve', limit: 1000 })) await db.deleteProspect(p.id);
@@ -229,6 +309,20 @@ test('réponse : « Pas intéressé » classe la fiche, « Je m\'en occupe » fa
   c = (await supervision.checks(new Date(Date.now() + 3 * 86400_000))).map((x) => x.cle);
   assert.ok(c.includes('reponses'));
   await db.updateProspect(b.id, { statut: 'refuse' });
+
+  // Réponse notée à la main dans Suivi (pas de date de réponse) : après « envoyer », le résumé du soir ne la compte plus.
+  const c3 = await db.addProspect({ nom: 'Paysages Morel', email: 'contact@paysages-morel-exemple.fr', canal: 'email', statut: 'repondu', a_repondu: true, objet: 'Le site de Paysages Morel', message_id: '<c@sk>', reponse_extrait: 'Bonjour, pouvez-vous me rappeler la semaine prochaine pour en parler ?' });
+  const reglages = { ...(await db.settings()), alertes: { resume: true, parEmail: false, email: 'keo@sk-automation.fr' } };
+  await supervision.emailResume('Bilan du jour : test.', { settings: reglages });
+  assert.match(mailer.sentForTests.at(-1).text, /1 réponse attend ta suite/);
+  await call('POST', '/ines/ronde');
+  const q3 = (await call('GET', '/ines')).questions.find((x) => x.type === 'reponse' && x.ref === c3.id);
+  assert.ok(q3);
+  await call('POST', '/ines/questions/' + q3.id, { choix: 'envoyer', texte: 'Bonjour, avec plaisir : mardi 10 h ou jeudi 14 h ?\n\nKéo' });
+  assert.ok((await db.getProspect(c3.id)).suite_le, 'la réponse envoyée compte comme une suite donnée');
+  await supervision.emailResume('Bilan du jour : test.', { settings: reglages });
+  assert.doesNotMatch(mailer.sentForTests.at(-1).text, /attend ta suite/);
+  await db.updateProspect(c3.id, { statut: 'rdv' });
 });
 
 // ---------- Ménage ----------

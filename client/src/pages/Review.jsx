@@ -45,7 +45,7 @@ export default function Review({ rules, notify, refresh }) {
           </div>
           {sel && (
             <div className="stack" ref={fiche} style={{ scrollMarginTop: 12 }}>
-              <CompanyCard p={sel} rules={rules} />
+              <CompanyCard p={sel} rules={rules} notify={notify} onChange={setSel} />
               <MessageEditor p={sel} rules={rules} notify={notify} onChange={setSel} onDone={done} />
               <AuditCard p={sel} rules={rules} />
             </div>

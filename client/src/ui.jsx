@@ -22,12 +22,15 @@ export function Field({ label, children, hint }) {
 export const Spinner = () => <span className="spin" />;
 
 // « Copié » ne s'affiche que si le navigateur a vraiment copié (il refuse parfois, surtout sur téléphone).
+// Renvoie true si la copie a réussi.
 export async function copy(text, notify, msg = 'Copié') {
   try {
     await navigator.clipboard.writeText(text);
     notify?.(msg);
+    return true;
   } catch {
     notify?.("Le navigateur a refusé de copier : sélectionne le texte à la main", true);
+    return false;
   }
 }
 

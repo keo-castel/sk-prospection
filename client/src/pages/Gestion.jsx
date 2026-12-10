@@ -248,7 +248,7 @@ function DocDetail({ id, notify, onClose, open }) {
   useEffect(() => { load(); }, [load]);
   const act = async (key, fn, ok) => {
     setBusy(key);
-    try { const r = await fn(); if (ok) notify(typeof ok === 'function' ? ok(r) : ok); await load(); return r; } catch (e) { notify(e.message, true); return null; } finally { setBusy(null); }
+    try { const r = await fn(); if (ok) notify(typeof ok === 'function' ? await ok(r) : ok); await load(); return r; } catch (e) { notify(e.message, true); return null; } finally { setBusy(null); }
   };
   if (!d) return <Spinner />;
   const baseUrl = location.origin;
@@ -260,9 +260,9 @@ function DocDetail({ id, notify, onClose, open }) {
         <div className="row">
           <StatutDoc s={d.statut_affiche} />
           {d.type === 'devis' && d.statut === 'brouillon' && (
-            <button className="btn primary" disabled={!!busy} onClick={() => act('send', () => api.post(`/gestion/devis/${d.id}/send`, { baseUrl }), (r) => { copy(r.lien); return r.envoye ? `Devis envoyé à ${d.client?.email} (lien copié)` : "Lien de signature copié : envoie-le au client"; })}>{busy === 'send' ? <Spinner /> : '✍️'} Envoyer pour signature</button>
+            <button className="btn primary" disabled={!!busy} onClick={() => act('send', () => api.post(`/gestion/devis/${d.id}/send`, { baseUrl }), async (r) => { const copie = await copy(r.lien); return r.envoye ? `Devis envoyé à ${d.client?.email}${copie ? ' (lien copié)' : ''}` : copie ? 'Lien de signature copié : envoie-le au client' : 'Devis prêt : touche « Lien client » pour copier le lien de signature, puis envoie-le au client'; })}>{busy === 'send' ? <Spinner /> : '✍️'} Envoyer pour signature</button>
           )}
-          {d.type === 'devis' && d.statut === 'envoye' && <button className="btn" onClick={() => act('send', () => api.post(`/gestion/devis/${d.id}/send`, { baseUrl }), (r) => { copy(r.lien); return r.envoye ? 'Devis renvoyé (lien copié)' : 'Lien copié'; })}>Renvoyer / copier le lien</button>}
+          {d.type === 'devis' && d.statut === 'envoye' && <button className="btn" onClick={() => act('send', () => api.post(`/gestion/devis/${d.id}/send`, { baseUrl }), async (r) => { const copie = await copy(r.lien); return r.envoye ? `Devis renvoyé${copie ? ' (lien copié)' : ''}` : copie ? 'Lien copié' : 'Le navigateur a refusé de copier : touche « Lien client » pour réessayer'; })}>Renvoyer / copier le lien</button>}
           {d.type === 'devis' && ['envoye', 'brouillon'].includes(d.statut) && <button className="btn ghost danger" onClick={() => act('refuse', () => api.post(`/gestion/devis/${d.id}/refuse`), 'Devis marqué refusé')}>Refusé</button>}
           {d.type === 'devis' && <button className="btn ghost" onClick={() => act('dup', () => api.post(`/gestion/devis/${d.id}/duplicate`), 'Copie créée').then((r) => r && open(r.id))}>Dupliquer</button>}
           {d.type === 'devis' && d.statut === 'signe' && d.total_unique > 0 && !d.liees.some((x) => x.kind === 'solde') && <button className="btn" onClick={() => act('solde', () => api.post(`/gestion/devis/${d.id}/solde`), 'Facture de solde préparée').then((r) => r && open(r.id))}>Facture de solde (livraison)</button>}

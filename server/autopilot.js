@@ -52,10 +52,11 @@ export async function fileAttente(s) {
 // Taille de la chasse du jour : de quoi garder environ une semaine d'envois d'avance, pas plus (à peu près une
 // entreprise chassée sur trois donne un message à envoyer). 0 : la file est pleine, on ne chasse pas aujourd'hui.
 export async function tailleChasse(s) {
-  if (s.dailyHunt.adaptee === false) return s.hunt.max;
+  const regle = Math.max(1, +s.hunt.max || 1);
+  if (s.dailyHunt.adaptee === false) return regle;
   const f = await fileAttente(s);
   const manque = f.parJour * JOURS_DE_FILE - f.enAttente;
-  return manque <= 0 ? 0 : Math.min(s.hunt.max, Math.max(10, manque * 3));
+  return manque <= 0 ? 0 : Math.min(regle, Math.max(10, manque * 3));
 }
 
 export async function autopilotState() {
@@ -196,10 +197,14 @@ async function relancer(p) {
   if (!p || p.a_repondu || !['envoye', 'relance'].includes(p.statut)) return null;
   const derniere = (p.relances || []).at(-1)?.date;
   if (derniere && Date.now() - new Date(derniere) < 3600_000) return null;
-  // Premier message parti à l'adresse d'un site qui n'était pas celui de l'entreprise : on n'insiste pas.
-  if (siteDouteux(p)) {
-    await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: 'Mauvais site associé' }, `Écarté avant relance : le site trouvé (${p.audit.domain}) n'était pas celui de l'entreprise`);
-    await db.log(`${p.nom} : pas de relance, le site trouvé (${p.audit.domain}) n'était pas le sien`);
+  // Premier message parti à l'adresse d'un site qui n'était sans doute pas celui de l'entreprise : on n'insiste pas,
+  // mais on ne tranche pas non plus à ta place. La conversation reste ouverte (une réponse sera lue) et la fiche
+  // te demande de confirmer le site ou de l'écarter. Adresse saisie à la main ou notée à l'appel : le destinataire
+  // est le bon quel que soit le site, la relance part.
+  if (p.relance_suspendue) return null;
+  if (siteDouteux(p) && !['manuel', 'appel'].includes(p.email_source)) {
+    await db.updateProspect(p.id, { relance_suspendue: 'site' }, `Relances suspendues : le site trouvé (${p.audit.domain}) n'est sans doute pas celui de l'entreprise`);
+    await db.log(`${p.nom} : relances suspendues, le site trouvé (${p.audit.domain}) n'est sans doute pas le sien. Ouvre la fiche pour confirmer le site ou l'écarter.`);
     return null;
   }
   const n = relanceDue(p) || (p.relances || []).length + 1;
@@ -325,7 +330,8 @@ async function sendStep(s, now) {
       return;
     }
     try {
-      if (action.type === 'relance') await sendRelance(action.p);
+      // Relance finalement non envoyée (réponse arrivée entre-temps, relances suspendues) : ce tour ne compte pas.
+      if (action.type === 'relance') { if (!(await sendRelance(action.p))) { await db.setState('autopilot', { nextAt: Date.now() }); return; } }
       else await sendFirst(action.p);
       await db.setState('autopilot', { lastAction: { date: new Date().toISOString(), type: action.type, nom: action.p.nom }, pannes: 0 });
     } catch (err) {
@@ -437,12 +443,14 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday)) && (await db.lock('daily-hunt', 300))) {
     await db.setState('autopilot', { lastHuntDate: local.ymd });
-    const max = await tailleChasse(s);
-    if (!max) {
-      const f = await fileAttente(s);
-      await db.activity('chasseur', `Pas de chasse aujourd'hui : ${f.enAttente} messages attendent déjà leur tour (environ ${f.jours} jours d'envoi)`);
-      await db.log(`Chasse du jour sautée : file d'attente pleine (${f.enAttente} messages, environ ${f.jours} jours d'envoi)`);
-    } else await startHunt({ max }).catch(async (err) => {
+    // Taille impossible à calculer (base injoignable un instant) : on chasse à la taille réglée, comme avant.
+    const max = await tailleChasse(s).catch(() => null);
+    if (max === 0) {
+      const f = await fileAttente(s).catch(() => null);
+      const detail = f ? `${f.enAttente} messages attendent déjà leur tour (environ ${f.jours} jours d'envoi)` : "assez de messages attendent déjà leur tour";
+      await db.activity('chasseur', `Pas de chasse aujourd'hui : ${detail}`);
+      await db.log(`Chasse du jour sautée : file d'attente pleine (${detail})`);
+    } else await startHunt(max ? { max } : {}).catch(async (err) => {
       await db.log(`Chasse quotidienne : ${err.message}`, 'error');
       const essais = st.huntEssais?.jour === local.ymd ? st.huntEssais.n : 0;
       if ((!err.status || err.status >= 500) && essais < 2) await db.setState('autopilot', { lastHuntDate: null, huntEssais: { jour: local.ymd, n: essais + 1 } });

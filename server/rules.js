@@ -182,7 +182,8 @@ function joursDepuisDerniereRelance(p, now) {
 }
 
 export function relanceDue(p, now = new Date()) {
-  if (!['envoye', 'relance'].includes(p.statut) || !p.date_envoi || p.a_repondu) return 0;
+  // relance_suspendue : le site trouvé n'était sans doute pas celui de l'entreprise, tu dois trancher sur la fiche.
+  if (!['envoye', 'relance'].includes(p.statut) || !p.date_envoi || p.a_repondu || p.relance_suspendue) return 0;
   const n = (p.relances || []).length;
   if (n >= RELANCE_JOURS.length) return 0;
   const jours = (now - new Date(p.date_envoi)) / 86400000;
@@ -249,7 +250,7 @@ const citeMot = (texte, mot) => new RegExp(`(?<![a-z0-9])${mot.replace(/[.*+?^${
 
 // Contrôles que tu peux lever en approuvant « quand même » : ils portent sur le style. Les autres protègent l'envoi
 // lui-même (adresse, liste d'opposition, désinscription, champ oublié, signature) et ne se lèvent jamais.
-export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence', 'site']);
+export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence']);
 
 // Le détail cité vient-il vraiment du site ? (au moins 60 % de ses mots significatifs s'y retrouvent)
 export function groundedIn(detail, text) {
@@ -284,11 +285,11 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
     }
   }
   // Site attribué par la recherche : si ce n'est pas celui de cette entreprise, l'adresse et le message visent quelqu'un
-  // d'autre. « Approuver quand même » après vérification lève ce point.
+  // d'autre. « Approuver quand même » ne lève pas ce point : il faut confirmer le site sur la fiche, ou le corriger.
   if (p.site && p.audit && !p.audit.error && p.site_source !== 'manuel') {
-    const douteux = siteDouteux({ ...p, derogations: [] });
+    const douteux = siteDouteux(p);
     add('site', !douteux, douteux
-      ? `Le site trouvé (${p.audit.domain}) n'est sans doute pas celui de cette entreprise : vérifie le site et l'adresse, ou écarte la fiche (« Mauvais site associé »)`
+      ? `Le site trouvé (${p.audit.domain}) n'est sans doute pas celui de cette entreprise : sur la fiche, confirme « C'est bien son site », corrige le site, ou écarte la fiche (« Mauvais site associé »)`
       : `Site reconnu comme celui de l'entreprise (${p.audit.domain})`);
   }
   add('objet_absent', !!String(objet || '').trim(), 'Objet présent');

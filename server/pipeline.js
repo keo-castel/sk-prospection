@@ -253,6 +253,7 @@ export async function startHunt(params = {}) {
   // Chaque couple secteur × zone reprend à la page où la chasse précédente s'était arrêtée : repartir chaque jour
   // de la première page épuisait la chasse après les 250 premières entreprises, alors que l'annuaire en liste d'autres.
   const curseurs = { ...(await db.getState('huntCurseurs')) };
+  const echecs = (await db.getState('hunt')).echecs || {};
   // Répartition équitable : chaque couple secteur × zone fournit sa part. S'il y a plus de couples que d'entreprises
   // demandées, la chasse les sert à tour de rôle, une entreprise chacun (tous les secteurs d'une zone, puis la zone
   // suivante), et la chasse d'après reprend où celle-ci s'est arrêtée : sinon les premiers secteurs de la liste
@@ -287,7 +288,7 @@ export async function startHunt(params = {}) {
       for (const c of fresh) {
         seen.add(c.siren);
         // Entreprise en liquidation : ce n'est plus un prospect (ni analyse, ni message à payer).
-        if (known.has(c.siren) || c.en_liquidation || got >= perPair) continue;
+        if (known.has(c.siren) || c.en_liquidation || echecs[c.siren] >= 2 || got >= perPair) continue;
         queue.push({ ...c, secteur: sec.id });
         premiereEnFile ??= page;
         got++;
@@ -332,7 +333,13 @@ async function runEnrichJob(job) {
       log: [...(st.log || []), logLine(`${c.nom} (${c.ville}) · ${p.site ? 'site trouvé' : 'pas de site'} · ${p.email ? 'e-mail' : p.canal === 'sms' ? 'SMS' : 'sans e-mail'} · score ${p.score} → ${dest}`)].slice(-200),
     }));
   } catch (err) {
-    await huntUpdate((st) => ({ ...st, examined: (st.examined || 0) + 1, log: [...(st.log || []), logLine(`${c.nom} : erreur (${err.message})`)].slice(-200) }));
+    // echecs : la chasse suivante retrouverait cette entreprise en tête de page ; après deux échecs, elle la saute.
+    await huntUpdate((st) => ({
+      ...st,
+      examined: (st.examined || 0) + 1,
+      echecs: Object.fromEntries(Object.entries({ ...st.echecs, [c.siren]: (st.echecs?.[c.siren] || 0) + 1 }).slice(-300)),
+      log: [...(st.log || []), logLine(`${c.nom} : erreur (${err.message})`)].slice(-200),
+    }));
     throw err;
   }
 }

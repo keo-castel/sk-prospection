@@ -193,11 +193,12 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
   .btn.sm, .chip, .subnav button { min-height: 38px; }
 
   /* Approuver et Écarter restent sous le pouce pendant qu'on relit le message. */
-  .actions-fiche { position: sticky; bottom: 0; z-index: 5; background: var(--surface); border-top: 1px solid var(--line); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .actions-fiche { position: sticky; bottom: 0; z-index: 5; background: inherit; border-top: 1px solid var(--line); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .actions-fiche::-webkit-scrollbar { display: none; }
-  .actions-fiche > * { order: 2; flex: none; }
+  .actions-fiche > * { order: 3; flex: none; }
   .actions-fiche > .primary { order: 0; }
-  .actions-fiche > .danger { order: 1; }
+  .actions-fiche > .quand-meme { order: 1; }
+  .actions-fiche > .danger { order: 2; }
 }
 
 /* ---------- Validateur ---------- */
@@ -236,7 +237,8 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 .toast-action { flex-shrink: 0; }
 /* Sur téléphone : sur toute la largeur, au lieu d'une colonne étroite de treize lignes. */
 @media (max-width: 640px) {
-  .toast { left: 12px; right: 12px; transform: none; max-width: none; }
+  /* En haut de l'écran : en bas, il recouvrait les boutons Approuver / Écarter restés sous le pouce. */
+  .toast { left: 12px; right: 12px; top: 12px; bottom: auto; transform: none; max-width: none; }
   .toast:has(.toast-action) { white-space: normal; }
 }
 

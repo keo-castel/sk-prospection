@@ -62,7 +62,7 @@ export default function Calls({ rules, notify, refresh }) {
           </div>
           {sel && (
             <div className="stack" ref={fiche} style={{ scrollMarginTop: 12 }}>
-              <CompanyCard p={sel} rules={rules} />
+              <CompanyCard p={sel} rules={rules} notify={notify} onChange={setSel} />
               <div className="card raised">
                 <div className="row between">
                   <p className="eyebrow" style={{ margin: 0 }}>Script d'appel</p>

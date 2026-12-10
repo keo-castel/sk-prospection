@@ -58,7 +58,8 @@ export function matchScore(company, page) {
   return s;
 }
 
-// Fiche dont le site, attribué automatiquement, ne correspond pas à l'entreprise (fiches d'avant la règle renforcée,
-// ou site changé depuis). Un site saisi à la main, ou confirmé par « approuver quand même », n'est jamais douteux.
+// Fiche dont le site, attribué automatiquement, ne correspond sans doute pas à l'entreprise (fiches d'avant la règle
+// renforcée, ou page changée depuis). Un site saisi à la main ou confirmé sur la fiche (« C'est bien son site »)
+// porte site_source « manuel » : il n'est jamais douteux.
 export const siteDouteux = (p) => !!(p?.site && p.audit && !p.audit.error && p.site_source !== 'manuel'
-  && !(p.derogations || []).includes('site') && matchScore(p, p.audit) < SEUIL_SITE);
+  && matchScore(p, p.audit) < SEUIL_SITE);

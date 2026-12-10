@@ -28,12 +28,12 @@ export default function Tracker({ rules, notify, refresh, go }) {
     } catch (e) { notify(e.message, true); }
   };
 
-  const open = async (id) => {
+  const open = async (id, { haut = false } = {}) => {
     const p = await api.get(`/prospects/${id}`);
     setSel(p);
     setReponse(p.reponse_extrait || '');
     setSugg(null);
-    window.scrollTo(0, 0); // la fiche remplace la liste : sans ça, on arrivait en bas de page
+    if (haut) window.scrollTo(0, 0); // la fiche remplace la liste : sans ça, on arrivait en bas de page
   };
 
   const patch = async (body, ok) => {
@@ -91,7 +91,7 @@ export default function Tracker({ rules, notify, refresh, go }) {
       {sel ? (
         <div className="stack">
           <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setSel(null)}>← Retour à la liste</button>
-          <CompanyCard p={sel} rules={rules} />
+          <CompanyCard p={sel} rules={rules} notify={notify} onChange={setSel} />
           <div className="split">
             <div className="stack">
               <div className="card">
@@ -166,7 +166,7 @@ export default function Tracker({ rules, notify, refresh, go }) {
             <thead><tr><th>Entreprise</th><th className="tel-cache">Secteur</th><th className="tel-cache">Contact</th><th className="tel-cache">Score</th><th>Statut</th><th className="tel-cache">Envoi</th><th className="tel-cache">Relances</th></tr></thead>
             <tbody>
               {list.map((p) => (
-                <tr key={p.id} className="click" onClick={() => open(p.id)}>
+                <tr key={p.id} className="click" onClick={() => open(p.id, { haut: true })}>
                   <td><b>{p.nom}</b><div className="small">{p.ville}</div></td>
                   <td className="small tel-cache">{rules.SECTEURS.find((s) => s.id === p.secteur)?.label || '—'}</td>
                   <td className="small tel-cache">{p.email || p.telephone || '—'}<div className="faint">{CANAL_LABELS[p.canal]}</div></td>

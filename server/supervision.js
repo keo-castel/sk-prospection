@@ -10,7 +10,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const plural = (n, un, plusieurs) => `${n} ${n > 1 ? plusieurs : un}`;
 
 // Une réponse est « suivie » quand tu as donné suite après elle (réponse envoyée ou « je m'en occupe »).
-const suivie = (p) => !!(p.suite_le && p.date_reponse && new Date(p.suite_le) >= new Date(p.date_reponse));
+const suivie = (p) => !!(p.suite_le && (!p.date_reponse || new Date(p.suite_le) >= new Date(p.date_reponse)));
 
 export async function checks(now = new Date()) {
   const out = [];
@@ -22,6 +22,9 @@ export async function checks(now = new Date()) {
   const aSuivre = enAttente.filter((p) => suivie(p) && now - new Date(p.suite_le) > 3 * 86400_000);
   if (aSuivre.length) out.push({ cle: 'reponses_suivi', level: 'warn', msg: `Où en es-tu avec ${aSuivre.slice(0, 3).map((p) => p.nom).join(', ')} ? Tu t'en occupes depuis plus de 3 jours : note « RDV », « Refusé » ou la suite dans Suivi.` });
   if (repondus.length) out.push({ cle: 'reponses', level: 'error', msg: `${plural(repondus.length, 'prospect a répondu', 'prospects ont répondu')} il y a plus de 24 h sans suite : ${repondus.slice(0, 3).map((p) => p.nom).join(', ')}. Ils refroidissent !` });
+  // Relances suspendues : le site trouvé n'était sans doute pas celui de l'entreprise, à toi de trancher.
+  const suspendues = (await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, light: true, limit: 2000 })).filter((p) => p.relance_suspendue);
+  if (suspendues.length) out.push({ cle: 'sites_douteux', level: 'warn', msg: `Relances suspendues pour ${suspendues.slice(0, 3).map((p) => p.nom).join(', ')}${suspendues.length > 3 ? ` et ${suspendues.length - 3} autres` : ''} : le site trouvé n'est sans doute pas le leur. Ouvre la fiche dans Suivi et confirme « C'est bien son site », ou écarte-la.` });
   if (stats.aValider >= 10) out.push({ cle: 'relecture', level: 'warn', msg: `${stats.aValider} messages attendent ta relecture dans « À valider ».` });
   if (stats.approuves > 0 && !ap.running && smtpConfigured()) out.push({ cle: 'arrete', level: 'warn', msg: `${plural(stats.approuves, 'message approuvé attend', 'messages approuvés attendent')} : l'autopilote est arrêté.` });
   if (ap.pausedReason) out.push({ cle: 'pause', level: 'error', msg: `Autopilote en pause : ${ap.pausedReason}` });

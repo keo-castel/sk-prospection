@@ -116,10 +116,21 @@ route('GET', '/prospects', async ({ query }) => {
 
 route('GET', '/prospects/:id', async ({ params }) => {
   const p = await mustGet(params.id);
-  return { ...p, relance_due: relanceDue(p), site_douteux: siteDouteux(p) };
+  return fiche(p);
 });
 
 route('POST', '/prospects', ({ body }) => pipeline.addManual(body));
+
+const memeSite = (u) => String(u || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+const fiche = (p) => ({ ...p, relance_due: relanceDue(p), site_douteux: siteDouteux(p) });
+
+// « C'est bien son site » : tu as vérifié, le doute est levé pour de bon (message, relances, script d'appel).
+route('POST', '/prospects/:id/site-ok', async ({ params }) => {
+  const p = await mustGet(params.id);
+  if (!p.site) throw fail(400, "Cette fiche n'a pas de site");
+  await db.updateProspect(p.id, { site_source: 'manuel', relance_suspendue: null }, 'Site confirmé à la main');
+  return fiche(await pipeline.refresh(p.id));
+});
 
 // Modification libre (statut, notes, e-mail, message…). L'approbation passe par /approve.
 route('PATCH', '/prospects/:id', async ({ params, body }) => {
@@ -131,12 +142,14 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   let oppositionAjoutee = false;
   if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
   if ('email' in patch) patch.email_source = patch.email ? 'manuel' : null;
+  // Site tapé ou corrigé à la main : c'est toi qui l'as choisi, il n'est plus « trouvé par la recherche ».
+  if ('site' in patch && memeSite(patch.site) !== memeSite(p.site)) Object.assign(patch, { site_source: patch.site ? 'manuel' : null, relance_suspendue: null });
   // Nouvelle adresse après un rebond : le premier e-mail n'est jamais arrivé, il pourra repartir (« Remettre en file »).
   if ('email' in patch && (patch.email || '').toLowerCase() !== (p.email || '').toLowerCase()) Object.assign(patch, { bounce: false, ...(p.bounce ? { rebond_corrige: true } : {}) });
   const touched = ['email', 'site', 'objet', 'message', 'sms', 'canal', 'telephone', 'linkedin_url'].some((k) => k in patch);
   await db.updateProspect(p.id, patch, statut ? `Statut → ${statut}` : touched ? 'Fiche modifiée' : null);
   const apres = touched ? await pipeline.refresh(p.id, { reaudit: 'site' in patch }) : await db.getProspect(p.id);
-  return statut ? { ...apres, statut_avant: p.statut, opposition_ajoutee: oppositionAjoutee } : apres;
+  return statut ? { ...fiche(apres), statut_avant: p.statut, opposition_ajoutee: oppositionAjoutee } : fiche(apres);
 });
 
 // « Annuler » juste après Stop, Refusé ou Écarté : la fiche reprend son statut d'avant (et l'adresse sort de la liste
@@ -222,8 +235,10 @@ route('POST', '/prospects/:id/relance', async ({ params }) => {
   if (!['envoye', 'relance'].includes(p.statut) || p.a_repondu) throw fail(409, 'Cette conversation est terminée ou a reçu une réponse : pas de relance');
   const dernier = Math.max(new Date(p.date_envoi).getTime(), ...(p.relances || []).map((r) => new Date(r.date).getTime()));
   if (Date.now() - dernier < 24 * 3600_000) throw fail(409, 'Un message est déjà parti il y a moins de 24 heures');
-  await autopilot.sendRelance(p);
-  return db.getProspect(p.id);
+  const r = await autopilot.sendRelance(p);
+  const apres = await db.getProspect(p.id);
+  if (!r && apres.relance_suspendue) throw fail(409, "Relance non envoyée : le site trouvé n'est sans doute pas celui de cette entreprise. Sur la fiche, confirme « C'est bien son site » ou écarte-la.");
+  return fiche(apres);
 });
 
 route('POST', '/prospects/:id/suggest', async ({ params, body }) => {
