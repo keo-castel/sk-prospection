@@ -51,6 +51,7 @@ export async function fetchPage(url, { timeout = 12000 } = {}) {
 // ---------- Coordonnées ----------
 
 const EMAIL_RE = /[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9.-]+\.[a-z]{2,}/gi;
+const EMAIL_SEULE = /^[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const BAD_EMAIL = /\.(png|jpe?g|gif|webp|svg|css|js)$|@(\d+x|sentry|wixpress|example|exemple|domain|domaine|email|votre-?site|monsite)\.|^(nom|prenom|votre|your|name|user|test)@|u003e/i;
 const PHONE_RE = /(?:(?:\+|00)33[\s.-]?(?:\(0\)[\s.-]?)?|\b0)[1-9](?:[\s.-]?\d{2}){4}\b/g;
 
@@ -64,9 +65,12 @@ export function extractContacts(html, text) {
   const deobf = (text || '').replace(/\s*[[(]\s*(?:at|arobase)\s*[\])]\s*/gi, '@').replace(/\s*[[(]\s*(?:dot|point)\s*[\])]\s*/gi, '.');
   const emails = new Set();
   const $ = cheerio.load(html || '');
+  // Un lien « mailto: » peut être vide, mal écrit (« mailto:contact ») ou lister plusieurs adresses : on ne garde que de
+  // vraies adresses (une fausse faisait échouer toute l'analyse de l'entreprise).
   $('a[href^="mailto:"]').each((_, a) => {
-    const e = decodeURIComponent(($(a).attr('href') || '').slice(7).split('?')[0]).trim().toLowerCase();
-    if (e) emails.add(e);
+    let brut = ($(a).attr('href') || '').slice(7).split('?')[0];
+    try { brut = decodeURIComponent(brut); } catch { /* « % » isolé : on garde le texte tel quel */ }
+    for (const e of brut.toLowerCase().split(/[,;\s]+/)) if (EMAIL_SEULE.test(e)) emails.add(e);
   });
   for (const m of deobf.matchAll(EMAIL_RE)) emails.add(m[0].toLowerCase());
   const phones = new Set();
@@ -101,14 +105,14 @@ export function rankEmails(emails, domain, dirigeant) {
   const score = (e) => {
     if (NO_PROSPECT.test(e) || estPrestataire(e)) return -10;
     let s = 0;
-    const host = e.split('@')[1];
+    const host = e.split('@')[1] || '';
     if (domain && (host === domain || host.endsWith(`.${domain}`))) s += 10;
     else if (FREE_MAIL.test(e)) s += 3;
     if (nomDir && e.split('@')[0].includes(nomDir)) s += 4;
     if (GENERIC_LOCAL.test(e)) s += 2;
     return s;
   };
-  return [...new Set(emails)].map((e) => ({ email: e, score: score(e) })).filter((x) => x.score >= 0).sort((a, b) => b.score - a.score).map((x) => x.email);
+  return [...new Set((emails || []).filter((e) => typeof e === 'string' && EMAIL_SEULE.test(e)))].map((e) => ({ email: e, score: score(e) })).filter((x) => x.score >= 0).sort((a, b) => b.score - a.score).map((x) => x.email);
 }
 
 // ---------- Audit ----------
@@ -253,16 +257,4 @@ export async function auditSite(rawUrl) {
   };
 }
 
-// Proximité entre une entreprise et une page : sert à confirmer qu'un résultat de recherche est bien son site.
-export function matchScore(company, page) {
-  const hay = `${page.title || ''} ${page.h1 || ''} ${page.domain || ''} ${page.excerpt || page.text || ''}`.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
-  let s = 0;
-  if (company.siren && (page.sirens || []).includes(company.siren)) s += 100;
-  const stop = new Set(['sarl', 'sas', 'sasu', 'eurl', 'sa', 'sci', 'et', 'de', 'des', 'du', 'la', 'le', 'les', 'l', 'd', 'entreprise', 'societe', 'ets', 'etablissements', 'groupe', 'france', 'immobilier', 'agence', 'batiment']);
-  const tokens = (company.nom || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').split(/[^a-z0-9]+/).filter((t) => t.length > 2 && !stop.has(t));
-  const hits = tokens.filter((t) => hay.includes(t)).length;
-  if (tokens.length) s += Math.round((hits / tokens.length) * 50);
-  if (company.ville && hay.includes(company.ville.toLowerCase().normalize('NFD').replace(/\p{M}/gu, ''))) s += 15;
-  if (company.code_postal && hay.includes(company.code_postal)) s += 15;
-  return s;
-}
+export { matchScore } from './correspondance.js';

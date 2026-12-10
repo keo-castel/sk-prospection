@@ -3,7 +3,8 @@
 // (fonction Netlify en arrière-plan, ou boucle locale), 3 entreprises à la fois.
 import * as db from './db.js';
 import { searchCompanies, resolveZone, getCompany } from './sirene.js';
-import { auditSite, matchScore, rankEmails, normalizeUrl, domainOf } from './site.js';
+import { auditSite, rankEmails, normalizeUrl, domainOf } from './site.js';
+import { matchScore, SEUIL_SITE } from './correspondance.js';
 import { searchConfigured, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
 import { secteurById, secteurFromNaf } from './sectors.js';
@@ -38,7 +39,7 @@ async function findWebsiteInner(company, log) {
   if (searchConfigured() && !searchQuota().empty) {
     try {
       for (const c of await findWebsiteCandidates(company)) {
-        const found = await tryUrl(c.url, 45, 'recherche');
+        const found = await tryUrl(c.url, SEUIL_SITE, 'recherche');
         if (found) return found;
       }
     } catch (err) {
@@ -48,7 +49,7 @@ async function findWebsiteInner(company, log) {
   try {
     const url = await findWebsiteAI(company);
     if (url) {
-      const found = await tryUrl(url, 30, 'ia');
+      const found = await tryUrl(url, SEUIL_SITE, 'ia');
       if (found) return found;
     }
   } catch (err) {
@@ -249,15 +250,28 @@ export async function startHunt(params = {}) {
   for (const z of zones) {
     try { resolved.push(await resolveZone(z)); } catch (err) { log.push(logLine(err.message)); }
   }
-  // Répartition équitable : chaque couple secteur × zone fournit sa part.
-  const pairs = secteurs.flatMap((sec) => resolved.map((zone) => ({ sec, zone })));
-  const perPair = Math.ceil(max / Math.max(1, pairs.length));
-  const queue = [];
-  const seen = new Set();
   // Chaque couple secteur × zone reprend à la page où la chasse précédente s'était arrêtée : repartir chaque jour
   // de la première page épuisait la chasse après les 250 premières entreprises, alors que l'annuaire en liste d'autres.
   const curseurs = { ...(await db.getState('huntCurseurs')) };
+  // Répartition équitable : chaque couple secteur × zone fournit sa part. S'il y a plus de couples que d'entreprises
+  // demandées, la chasse les sert à tour de rôle, une entreprise chacun (tous les secteurs d'une zone, puis la zone
+  // suivante), et la chasse d'après reprend où celle-ci s'est arrêtée : sinon les premiers secteurs de la liste
+  // prenaient toute la part, les autres n'étaient jamais chassés, et l'annuaire était interrogé pour rien.
+  let pairs = secteurs.flatMap((sec) => resolved.map((zone) => ({ sec, zone })));
+  const tournant = pairs.length > max;
+  const debut = tournant ? (+curseurs.__tour || 0) % pairs.length : 0;
+  if (tournant) {
+    const tous = resolved.flatMap((zone) => secteurs.map((sec) => ({ sec, zone })));
+    pairs = tous.map((_, i) => tous[(debut + i) % tous.length]);
+  }
+  const perPair = Math.ceil(max / Math.max(1, pairs.length));
+  const queue = [];
+  const seen = new Set();
+  let servis = 0;
   for (const { sec, zone } of pairs) {
+    // Un couple qui ne donne rien (annuaire épuisé) laisse sa place au suivant ; on s'arrête dès que le compte y est.
+    if (tournant && queue.length >= max) break;
+    servis++;
     const cle = `${sec.id}|${JSON.stringify(zone.params)}|${(tranches || []).join(',')}`;
     let page = Math.max(1, +curseurs[cle] || 1);
     let got = 0;
@@ -293,6 +307,7 @@ export async function startHunt(params = {}) {
     // la prochaine chasse doit les retrouver. Elle repart donc de leur page (celles déjà enregistrées sont sautées).
     if (premiereEnFile != null) curseurs[cle] = premiereEnFile;
   }
+  if (tournant) curseurs.__tour = (debut + servis) % pairs.length;
   await db.setState('huntCurseurs', curseurs);
   const work = queue.slice(0, max);
   log.push(logLine(`${work.length} nouvelles entreprises à analyser`));

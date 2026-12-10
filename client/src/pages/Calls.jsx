@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { Empty, ScorePill, Field, copy } from '../ui.jsx';
+import { Empty, ScorePill, Field, copy, versFiche } from '../ui.jsx';
 import { CompanyCard, AuditCard } from '../Prospect.jsx';
 
 const RESULTATS = [
@@ -26,7 +26,8 @@ export default function Calls({ rules, notify, refresh }) {
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const open = async (id) => { setSel(await api.get(`/prospects/${id}`)); setNotes(''); setEmail(''); };
+  const fiche = useRef(null);
+  const open = async (id) => { setSel(await api.get(`/prospects/${id}`)); setNotes(''); setEmail(''); versFiche(fiche); };
 
   const report = async (resultat) => {
     if (resultat === 'email' && !email) return notify("Note l'adresse e-mail donnée au téléphone", true);
@@ -49,7 +50,7 @@ export default function Calls({ rules, notify, refresh }) {
         <p className="subtitle">Beaucoup d'artisans n'affichent qu'un téléphone. Le script reprend ce que l'audit a trouvé ; s'ils préfèrent un e-mail, note l'adresse et l'e-mail part tout seul.</p>
       </div>
       {!list.length ? <Empty>Aucun appel en attente.</Empty> : (
-        <div className="split" style={{ gridTemplateColumns: 'minmax(0, 0.7fr) minmax(0, 1.6fr)' }}>
+        <div className="split liste-detail">
           <div className="list">
             {list.map((p) => (
               <div key={p.id} className={`item ${sel?.id === p.id ? 'on' : ''}`} onClick={() => open(p.id)}>
@@ -60,7 +61,7 @@ export default function Calls({ rules, notify, refresh }) {
             ))}
           </div>
           {sel && (
-            <div className="stack">
+            <div className="stack" ref={fiche} style={{ scrollMarginTop: 12 }}>
               <CompanyCard p={sel} rules={rules} />
               <div className="card raised">
                 <div className="row between">

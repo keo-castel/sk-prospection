@@ -133,6 +133,7 @@ export function createSupabaseStore({ url, key }) {
     },
 
     async logAdd(msg, level, agent = null) { check(await sb.from('journal').insert({ msg, level, agent })); },
+    async logPrune(avant) { check(await sb.from('journal').delete().lt('created_at', avant)); },
     // after : seulement les lignes plus récentes que cet identifiant (fil d'activité en direct).
     async logList(limit, { after = 0, agents = false } = {}) {
       let q = sb.from('journal').select('*').gt('id', after).order('id', { ascending: false }).limit(limit);

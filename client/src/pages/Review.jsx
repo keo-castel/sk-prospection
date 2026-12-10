@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { ScorePill, Empty, Pill } from '../ui.jsx';
+import { ScorePill, Empty, Pill, versFiche } from '../ui.jsx';
 import { CompanyCard, AuditCard, MessageEditor } from '../Prospect.jsx';
 
 export default function Review({ rules, notify, refresh }) {
@@ -17,7 +17,8 @@ export default function Review({ rules, notify, refresh }) {
 
   useEffect(() => { load(); }, [load]);
 
-  const open = async (id) => setSel(await api.get(`/prospects/${id}`));
+  const fiche = useRef(null);
+  const open = async (id) => { setSel(await api.get(`/prospects/${id}`)); versFiche(fiche); };
   const done = () => { refresh(); load(); };
 
   if (!list) return null;
@@ -31,7 +32,7 @@ export default function Review({ rules, notify, refresh }) {
         </p>
       </div>
       {!list.length ? <Empty>Rien à valider. Lance une chasse ou attends la prochaine chasse automatique.</Empty> : (
-        <div className="split" style={{ gridTemplateColumns: 'minmax(0, 0.7fr) minmax(0, 1.6fr)' }}>
+        <div className="split liste-detail">
           <div className="list">
             {list.map((p) => (
               <div key={p.id} className={`item ${sel?.id === p.id ? 'on' : ''}`} onClick={() => open(p.id)}>
@@ -43,7 +44,7 @@ export default function Review({ rules, notify, refresh }) {
             ))}
           </div>
           {sel && (
-            <div className="stack">
+            <div className="stack" ref={fiche} style={{ scrollMarginTop: 12 }}>
               <CompanyCard p={sel} rules={rules} />
               <MessageEditor p={sel} rules={rules} notify={notify} onChange={setSel} onDone={done} />
               <AuditCard p={sel} rules={rules} />

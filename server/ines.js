@@ -48,6 +48,13 @@ async function journal(action, detail = '') {
   await db.activity('superviseur', `${action}${detail ? ` : ${detail}` : ''}`.slice(0, 220));
 }
 
+// Les questions ouvertes restent toutes ; des questions traitées, on garde les 60 dernières (chacune porte le texte
+// d'un message : sans élagage, l'état d'Inès grossissait à chaque question et se relisait en entier à chaque ronde).
+export const elaguer = (questions) => {
+  let traitees = 0;
+  return questions.filter((q) => q.statut === 'ouverte' || ++traitees <= 60).slice(0, 200);
+};
+
 // Une question pour vous, sans doublon (même sujet ouvert, ou posé il y a moins de 3 jours).
 async function demander(q) {
   const st = await state();
@@ -55,7 +62,7 @@ async function demander(q) {
   if (st.questions.some((x) => x.key === key && x.statut === 'ouverte')) return null;
   if (st.dejaPose[key] && Date.now() - st.dejaPose[key] < 3 * DAY) return null;
   const question = { id: crypto.randomUUID(), key, statut: 'ouverte', urgence: 'normale', created_at: now(), ...q };
-  await save({ questions: [question, ...st.questions].slice(0, 200), dejaPose: { ...st.dejaPose, [key]: Date.now() } });
+  await save({ questions: elaguer([question, ...st.questions]), dejaPose: { ...st.dejaPose, [key]: Date.now() } });
   await db.activity('superviseur', `J'ai une question pour toi : ${q.titre}`);
   if (question.urgence === 'haute') await notifier(`Inès : ${q.titre}`, `${q.detail || ''}\n\nRéponds-moi dans Le QG, onglet Inès.`).catch(() => {});
   return question;
@@ -216,6 +223,7 @@ export async function traiterReponses() {
       options: [
         ...(p.email ? [{ id: 'envoyer', label: 'Envoyer cette réponse', tone: 'primary' }] : []),
         { id: 'rdv', label: 'RDV pris', tone: 'green' },
+        { id: 'refus', label: 'Pas intéressé' },
         { id: 'moi', label: 'Je m\'en occupe' },
       ],
     });
@@ -348,11 +356,17 @@ export async function repondre(id, { choix, texte, objet, baseUrl }) {
       if (!corps) throw fail(400, 'La réponse est vide');
       if (!smtpConfigured()) throw fail(400, "La boîte d'envoi n'est pas configurée");
       await sendEmail({ to: p.email, subject: objet || q.objet || `Re: ${p.objet}`, text: corps, inReplyTo: p.message_id || null, senderName: [(await db.settings()).sender.nom, 'SK Automation'].filter(Boolean).join(' · ') });
-      await db.updateProspect(p.id, { derniere_reponse: { date: now(), texte: corps } }, 'Réponse envoyée (validée via Inès)');
+      // suite_le : tu as donné suite ; Inès ne signale plus cette réponse « sans suite » pendant quelques jours.
+      await db.updateProspect(p.id, { derniere_reponse: { date: now(), texte: corps }, suite_le: now() }, 'Réponse envoyée (validée via Inès)');
       resultat = `Réponse envoyée à ${p.nom}`;
     } else if (choix === 'rdv') {
       await db.updateProspect(p.id, { statut: 'rdv', a_repondu: true }, 'RDV pris');
       resultat = `RDV noté avec ${p.nom}`;
+    } else if (choix === 'refus' && p) {
+      await db.updateProspect(p.id, { statut: 'refuse', a_repondu: true }, 'Pas intéressé (réponse à Inès)');
+      resultat = `${p.nom} classé « pas intéressé »`;
+    } else if (choix === 'moi' && p) {
+      await db.updateProspect(p.id, { suite_le: now() }, "Tu t'en occupes (réponse à Inès)");
     }
   } else if (q.type === 'devis') {
     if (choix === 'relancer') { await gestion.relancerDevis(q.ref, { baseUrl }); resultat = 'Devis relancé'; }

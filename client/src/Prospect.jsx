@@ -1,5 +1,5 @@
 // Fiche entreprise complète : identité, audit du site, besoins, coordonnées, message et validateur.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, CANAL_LABELS, fmtDate, fmtTime, annulerStatut } from './api.js';
 import { Pill, StatutPill, ScorePill, Checks, Field, Spinner, copy, googleUrl, linkedinSearchUrl } from './ui.jsx';
 
@@ -83,6 +83,9 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
   const [raisons, setRaisons] = useState([]);
   const [busy, setBusy] = useState(null);
   const [ecart, setEcart] = useState(false);
+  // Les raisons d'écart s'affichent sous les boutons : on les amène à l'écran (sur téléphone, elles seraient cachées).
+  const raisonsEcart = useRef(null);
+  useEffect(() => { if (ecart) raisonsEcart.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, [ecart]);
   // Le validateur a refusé pour un point de style : on propose « Approuver quand même ».
   const [forcable, setForcable] = useState(false);
 
@@ -172,7 +175,7 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
       <Checks validation={p.validation} />
 
       {actions && (
-        <div className="row" style={{ marginTop: 16 }}>
+        <div className="row actions-fiche" style={{ marginTop: 16 }}>
           <button className="btn primary" disabled={!!busy} onClick={() => run('ok', () => approuver(), 'Approuvé : l\'autopilote l\'enverra').then((r) => r && onDone?.(r))}>
             {busy === 'ok' ? <Spinner /> : '✓'} Approuver
           </button>
@@ -194,7 +197,7 @@ export function MessageEditor({ p, rules, notify, onChange, onDone, actions = tr
         </div>
       )}
       {ecart && (
-        <div className="chips" style={{ marginTop: 10 }}>
+        <div className="chips" ref={raisonsEcart} style={{ marginTop: 10 }}>
           {rules.RAISONS_ECART.map((r) => (
             <button key={r} className="chip" onClick={() => run('ec', () => api.post(`/prospects/${p.id}/ecarter`, { raison: r })).then((x) => {
               if (!x) return;

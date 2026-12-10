@@ -3,6 +3,7 @@
 import { secteurById, OFFRES } from './sectors.js';
 import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL } from './adresses.js';
 import { dirigeantSur } from './sirene.js';
+import { siteDouteux } from './correspondance.js';
 
 // ---------- Besoins ----------
 // poids : importance dans le score. mention : le besoin peut servir d'accroche dans le premier message.
@@ -95,8 +96,14 @@ export function salutation(p) {
   return d?.prenom && d?.nom ? `Bonjour ${d.prenom} ${d.nom},` : 'Bonjour,';
 }
 
+// « 0612345678 » → « 06 12 34 56 78 » : plus lisible, et plus humain qu'une suite de chiffres collés.
+export const telLisible = (tel) => {
+  const d = String(tel || '').replace(/[\s.-]/g, '');
+  return /^0\d{9}$/.test(d) ? d.replace(/(\d{2})(?=\d)/g, '$1 ') : String(tel || '').trim();
+};
+
 export function signature(sender = DEFAULT_SENDER) {
-  return [sender.nom, [sender.fonction, sender.societe].filter(Boolean).join(' · '), sender.telephone, sender.site].filter(Boolean).join('\n');
+  return [sender.nom, [sender.fonction, sender.societe].filter(Boolean).join(' · '), telLisible(sender.telephone), sender.site].filter(Boolean).join('\n');
 }
 
 export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
@@ -227,7 +234,7 @@ const MOTS_COURANTS = new Set(('sarl sas sasu eurl sci scp selarl selas snc scop
 const motsDe = (s) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 
 // Par quels mots un message peut-il nommer l'entreprise ? Son nom d'usage, sa raison sociale ou le nom de son site
-// (« SEREC » pour serec-experts.fr) : on cite souvent la marque, rarement la raison sociale entière.
+// (« BETA » pour beta-ingenierie.fr) : on cite souvent la marque, rarement la raison sociale entière.
 export function motsDuNom(p) {
   let hote = p.audit?.domain || '';
   if (!hote) { try { hote = new URL(p.site).hostname; } catch { /* pas de site */ } }
@@ -242,7 +249,7 @@ const citeMot = (texte, mot) => new RegExp(`(?<![a-z0-9])${mot.replace(/[.*+?^${
 
 // Contrôles que tu peux lever en approuvant « quand même » : ils portent sur le style. Les autres protègent l'envoi
 // lui-même (adresse, liste d'opposition, désinscription, champ oublié, signature) et ne se lèvent jamais.
-export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence']);
+export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence', 'site']);
 
 // Le détail cité vient-il vraiment du site ? (au moins 60 % de ses mots significatifs s'y retrouvent)
 export function groundedIn(detail, text) {
@@ -275,6 +282,14 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
         ? `Adresse sur le domaine du site (${siteDomaine})`
         : `Adresse hors du site de l'entreprise (${domaineEmail(p.email)} ≠ ${siteDomaine}) : vérifier que c'est bien la sienne`, 'warning');
     }
+  }
+  // Site attribué par la recherche : si ce n'est pas celui de cette entreprise, l'adresse et le message visent quelqu'un
+  // d'autre. « Approuver quand même » après vérification lève ce point.
+  if (p.site && p.audit && !p.audit.error && p.site_source !== 'manuel') {
+    const douteux = siteDouteux({ ...p, derogations: [] });
+    add('site', !douteux, douteux
+      ? `Le site trouvé (${p.audit.domain}) n'est sans doute pas celui de cette entreprise : vérifie le site et l'adresse, ou écarte la fiche (« Mauvais site associé »)`
+      : `Site reconnu comme celui de l'entreprise (${p.audit.domain})`);
   }
   add('objet_absent', !!String(objet || '').trim(), 'Objet présent');
   if (String(objet || '').trim()) add('objet', objet.length <= 70 && objet !== objet.toUpperCase(), 'Objet court (70 caractères max), pas en majuscules');

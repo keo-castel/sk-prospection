@@ -95,7 +95,8 @@ test('statistiques de l\'accueil', async () => {
 });
 
 test('autopilote : un tour en heures de bureau envoie le message approuvé, puis attend le délai', async () => {
-  await db.updateSettings({ joursOuvres: false, activeFrom: 0, activeTo: 24 });
+  // Sans les e-mails du QG lui-même (alertes, résumé du soir) : le test ne dépend pas de l'heure où il tourne.
+  await db.updateSettings({ joursOuvres: false, activeFrom: 0, activeTo: 24, alertes: { parEmail: false, resume: false } });
   await call('POST', '/autopilot/start');
   await autopilot.tick();
   const p = (await db.listProspects({ siren: '222222222' }))[0];

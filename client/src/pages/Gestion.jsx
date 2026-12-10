@@ -104,7 +104,7 @@ function Clients({ notify, choose, startDevis }) {
       <div className="card">
         <div className="row between"><p className="eyebrow" style={{ margin: 0 }}>Clients ({list.length})</p><button className="btn sm" onClick={() => setEdit({ ...EMPTY_CLIENT })}>+ Nouveau client</button></div>
         {!list.length ? <p className="small" style={{ marginTop: 10 }}>Aucun client. Depuis l'onglet Suivi, un prospect intéressé devient client en un clic (« Créer le client et un devis »).</p> : (
-          <table className="t" style={{ marginTop: 8 }}><tbody>{list.map((c) => (
+          <table className="t cartes-tel" style={{ marginTop: 8 }}><tbody>{list.map((c) => (
             <tr key={c.id} className="click" onClick={() => setEdit(c)}><td><b>{c.nom}</b><div className="small">{c.contact}</div></td><td className="small">{c.email}</td>
               <td><button className="btn sm" onClick={(e) => { e.stopPropagation(); devis(c); }}>Devis</button></td></tr>
           ))}</tbody></table>
@@ -221,16 +221,16 @@ function Documents({ type, notify, open, onNew }) {
         </div>
       )}
       {!list.length ? <Empty>{type === 'devis' ? 'Aucun devis pour l\'instant.' : type === 'facture' ? "Les factures d'acompte se créent seules à la signature d'un devis." : 'Les contrats se créent seuls à la signature d\'un devis.'}</Empty> : (
-        <table className="t" style={{ marginTop: 8 }}>
+        <table className="t cartes-tel" style={{ marginTop: 8 }}>
           <thead><tr><th>N°</th><th>Client</th><th>{type === 'facture' ? 'Type' : 'Objet'}</th><th>Montant</th><th>Date</th><th>Statut</th></tr></thead>
           <tbody>{list.map((x) => (
             <tr key={x.id} className="click" onClick={() => open(x.id)}>
               <td><b>{x.numero || 'Brouillon'}</b></td>
               <td>{x.client?.nom}</td>
               <td className="small">{type === 'facture' ? `${KINDS[x.kind] || 'Facture'}${x.periode ? ` · ${x.periode}` : ''}` : x.objet || x.devis_numero}</td>
-              <td>{euro(x.montant)}{x.total_mensuel ? <div className="small">+ {euro(x.total_mensuel)}/mois</div> : null}</td>
-              <td className="small">{dateFr(x.date_doc)}</td>
-              <td><StatutDoc s={x.statut_affiche} /></td>
+              <td className="court">{euro(x.montant)}{x.total_mensuel ? <div className="small">+ {euro(x.total_mensuel)}/mois</div> : null}</td>
+              <td className="small court">{dateFr(x.date_doc)}</td>
+              <td className="court"><StatutDoc s={x.statut_affiche} /></td>
             </tr>
           ))}</tbody>
         </table>

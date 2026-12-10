@@ -38,7 +38,7 @@ export const DEFAULT_SETTINGS = {
   // Chasse
   minScore: 30,
   hunt: { secteurs: ['maconnerie', 'electricite', 'plomberie', 'agence_immo'], zones: ['76'], tranches: TRANCHES_DEFAUT, max: 25 },
-  dailyHunt: { enabled: true, hour: 8 },
+  dailyHunt: { enabled: true, hour: 8, adaptee: true },
   // Prix affichés dans Closing (laissés vides tant que SK Automation ne les a pas fixés).
   prix: { site: '', crm: '', automation: '' },
   // Alertes graves et résumé du soir par e-mail (adresse vide : la boîte d'envoi elle-même).
@@ -189,6 +189,7 @@ export async function log(msg, level = 'info') {
   try { await store().logAdd(msg, level); } catch (err) { console.error('journal :', err.message); }
 }
 export const journal = (limit = 150) => store().logList(limit);
+export const pruneJournal = (jours = 90) => store().logPrune(new Date(Date.now() - jours * 86400_000).toISOString());
 
 // Fil d'activité du « Bureau » : chaque agent raconte ce qu'il fait. Ne bloque jamais le travail en cas d'erreur.
 export async function activity(agent, msg, level = 'info') {

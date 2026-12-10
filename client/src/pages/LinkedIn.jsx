@@ -46,7 +46,7 @@ export default function LinkedIn({ rules, notify, refresh }) {
       <div className="card">
         <p className="eyebrow">À inviter ({data.aInviter.length})</p>
         {!data.aInviter.length ? <Empty>Aucun profil en attente. Les profils sont cherchés pendant la chasse (avec TAVILY_API_KEY) ; tu peux aussi en coller plus bas.</Empty> : (
-          <table className="t">
+          <table className="t cartes-tel">
             <thead><tr><th>Dirigeant</th><th>Entreprise</th><th>Note d'invitation</th><th /></tr></thead>
             <tbody>
               {data.aInviter.slice(0, Math.max(left, 5)).map((p) => (
@@ -97,7 +97,7 @@ export default function LinkedIn({ rules, notify, refresh }) {
       <div className="card">
         <p className="eyebrow">Dirigeants sans profil trouvé ({data.sansProfil.length})</p>
         <p className="small">Recherche à la main, colle l'adresse du profil : il passe dans la file « À inviter ».</p>
-        <table className="t" style={{ marginTop: 8 }}>
+        <table className="t cartes-tel" style={{ marginTop: 8 }}>
           <tbody>
             {data.sansProfil.slice(0, 20).map((p) => (
               <tr key={p.id}>

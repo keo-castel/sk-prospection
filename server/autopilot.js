@@ -13,6 +13,7 @@ import { traiterReponses } from './ines.js';
 import { demanderEtude } from './marche.js';
 import { aiInfo } from './ai/providers.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
+import { siteDouteux } from './correspondance.js';
 
 const INBOX_EVERY_MS = 15 * 60_000;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -39,10 +40,29 @@ export async function emailCap(s) {
   return s.warmup ? Math.min(s.dailyCap, 10 + 5 * (await db.sendingDays())) : s.dailyCap;
 }
 
+// File d'attente des premiers e-mails : combien de jours d'envoi représente-t-elle ? Les relances partent en priorité
+// (2 par conversation) : en régime normal, un tiers du plafond va aux nouveaux messages.
+export const JOURS_DE_FILE = 5;
+export async function fileAttente(s) {
+  const [enAttente, cap] = await Promise.all([db.countProspects({ statut: 'approuve' }), emailCap(s)]);
+  const parJour = Math.max(1, Math.round(s.autoRelance ? cap / (1 + RELANCE_JOURS.length) : cap));
+  return { enAttente, parJour, jours: Math.ceil(enAttente / parJour), pleine: s.dailyHunt.adaptee !== false && enAttente >= parJour * JOURS_DE_FILE };
+}
+
+// Taille de la chasse du jour : de quoi garder environ une semaine d'envois d'avance, pas plus (à peu près une
+// entreprise chassée sur trois donne un message à envoyer). 0 : la file est pleine, on ne chasse pas aujourd'hui.
+export async function tailleChasse(s) {
+  if (s.dailyHunt.adaptee === false) return s.hunt.max;
+  const f = await fileAttente(s);
+  const manque = f.parJour * JOURS_DE_FILE - f.enAttente;
+  return manque <= 0 ? 0 : Math.min(s.hunt.max, Math.max(10, manque * 3));
+}
+
 export async function autopilotState() {
   const s = await db.settings();
-  const [st, cap, sentToday, smsToday] = await Promise.all([db.getState('autopilot'), emailCap(s), db.sentToday('email'), db.sentToday('sms')]);
+  const [st, cap, sentToday, smsToday, file] = await Promise.all([db.getState('autopilot'), emailCap(s), db.sentToday('email'), db.sentToday('sms'), fileAttente(s)]);
   return {
+    file,
     running: !!st.running,
     nextAt: st.nextAt || null,
     pausedReason: st.pausedReason || null,
@@ -176,6 +196,12 @@ async function relancer(p) {
   if (!p || p.a_repondu || !['envoye', 'relance'].includes(p.statut)) return null;
   const derniere = (p.relances || []).at(-1)?.date;
   if (derniere && Date.now() - new Date(derniere) < 3600_000) return null;
+  // Premier message parti à l'adresse d'un site qui n'était pas celui de l'entreprise : on n'insiste pas.
+  if (siteDouteux(p)) {
+    await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: 'Mauvais site associé' }, `Écarté avant relance : le site trouvé (${p.audit.domain}) n'était pas celui de l'entreprise`);
+    await db.log(`${p.nom} : pas de relance, le site trouvé (${p.audit.domain}) n'était pas le sien`);
+    return null;
+  }
   const n = relanceDue(p) || (p.relances || []).length + 1;
   const text = relanceText(p, n, s.sender);
   if (await db.isOpposed(p.email)) {
@@ -341,6 +367,11 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
     const f = await facturationMensuelle({ baseUrl, now }).catch((err) => { db.log(`Facturation des abonnements : ${err.message}`, 'error'); return []; });
     if (f.length) await db.activity('facteur', `${f.length} facture${f.length > 1 ? 's' : ''} d'abonnement du mois préparée${f.length > 1 ? 's' : ''} 🧾`);
   }
+  // Ménage : le fil d'activité de plus de 90 jours ne sert plus à rien et grossit de quelques centaines de lignes par jour.
+  if (ap.lastMenage !== local.ymd && local.hour >= 7) {
+    await db.setState('autopilot', { lastMenage: local.ymd });
+    await db.pruneJournal(90).catch((err) => db.log(`Ménage du journal : ${err.message}`, 'error'));
+  }
   // Étude de marché de Malik : une fois par mois (quelques centimes d'IA).
   const marche = await db.getState('marche');
   if (aiInfo().configured && local.hour >= 9 && (!marche.date || Date.now() - new Date(marche.date) > 30 * 86400_000) && ap.lastEtudeAsk !== local.ymd) {
@@ -406,7 +437,12 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday)) && (await db.lock('daily-hunt', 300))) {
     await db.setState('autopilot', { lastHuntDate: local.ymd });
-    await startHunt({}).catch(async (err) => {
+    const max = await tailleChasse(s);
+    if (!max) {
+      const f = await fileAttente(s);
+      await db.activity('chasseur', `Pas de chasse aujourd'hui : ${f.enAttente} messages attendent déjà leur tour (environ ${f.jours} jours d'envoi)`);
+      await db.log(`Chasse du jour sautée : file d'attente pleine (${f.enAttente} messages, environ ${f.jours} jours d'envoi)`);
+    } else await startHunt({ max }).catch(async (err) => {
       await db.log(`Chasse quotidienne : ${err.message}`, 'error');
       const essais = st.huntEssais?.jour === local.ymd ? st.huntEssais.n : 0;
       if ((!err.status || err.status >= 500) && essais < 2) await db.setState('autopilot', { lastHuntDate: null, huntEssais: { jour: local.ymd, n: essais + 1 } });

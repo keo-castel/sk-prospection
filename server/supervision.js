@@ -9,12 +9,18 @@ import * as ines from './ines.js';
 const today = () => new Date().toISOString().slice(0, 10);
 const plural = (n, un, plusieurs) => `${n} ${n > 1 ? plusieurs : un}`;
 
+// Une réponse est « suivie » quand tu as donné suite après elle (réponse envoyée ou « je m'en occupe »).
+const suivie = (p) => !!(p.suite_le && p.date_reponse && new Date(p.suite_le) >= new Date(p.date_reponse));
+
 export async function checks(now = new Date()) {
   const out = [];
   const [stats, ap] = await Promise.all([db.stats(), db.getState('autopilot')]);
-  // Réponses de prospects sans suite depuis plus de 24 h
-  const repondus = (await db.listProspects({ statut: 'repondu', light: true, limit: 200 }))
-    .filter((p) => p.date_reponse && now - new Date(p.date_reponse) > 24 * 3600_000);
+  // Réponses de prospects sans suite depuis plus de 24 h. Si tu as donné suite depuis (réponse envoyée, « je m'en
+  // occupe »), Inès attend 3 jours avant de redemander où tu en es, sans alerte grave.
+  const enAttente = (await db.listProspects({ statut: 'repondu', light: true, limit: 200 })).filter((p) => p.date_reponse);
+  const repondus = enAttente.filter((p) => !suivie(p) && now - new Date(p.date_reponse) > 24 * 3600_000);
+  const aSuivre = enAttente.filter((p) => suivie(p) && now - new Date(p.suite_le) > 3 * 86400_000);
+  if (aSuivre.length) out.push({ cle: 'reponses_suivi', level: 'warn', msg: `Où en es-tu avec ${aSuivre.slice(0, 3).map((p) => p.nom).join(', ')} ? Tu t'en occupes depuis plus de 3 jours : note « RDV », « Refusé » ou la suite dans Suivi.` });
   if (repondus.length) out.push({ cle: 'reponses', level: 'error', msg: `${plural(repondus.length, 'prospect a répondu', 'prospects ont répondu')} il y a plus de 24 h sans suite : ${repondus.slice(0, 3).map((p) => p.nom).join(', ')}. Ils refroidissent !` });
   if (stats.aValider >= 10) out.push({ cle: 'relecture', level: 'warn', msg: `${stats.aValider} messages attendent ta relecture dans « À valider ».` });
   if (stats.approuves > 0 && !ap.running && smtpConfigured()) out.push({ cle: 'arrete', level: 'warn', msg: `${plural(stats.approuves, 'message approuvé attend', 'messages approuvés attendent')} : l'autopilote est arrêté.` });
@@ -76,7 +82,7 @@ export async function emailAlertes(alertes, { settings, baseUrl = '' }) {
 // Résumé du soir : le bilan, puis ce qui attend Kéo (relectures, réponses, questions d'Inès).
 export async function emailResume(texteBilan, { settings, baseUrl = '' }) {
   if (!peutEcrire(settings, 'resume')) return false;
-  const [stats, ap, questions, sansSuite] = await Promise.all([db.stats(), db.getState('autopilot'), ines.questionsOuvertes().catch(() => []), db.countProspects({ statut: 'repondu' })]);
+  const [stats, ap, questions, sansSuite] = await Promise.all([db.stats(), db.getState('autopilot'), ines.questionsOuvertes().catch(() => []), db.listProspects({ statut: 'repondu', light: true, limit: 200 }).then((l) => l.filter((p) => !suivie(p)).length)]);
   const aFaire = [
     sansSuite ? `${plural(sansSuite, 'réponse attend', 'réponses attendent')} ta suite (Suivi › Conversations)` : null,
     stats.aValider ? `${plural(stats.aValider, 'message attend', 'messages attendent')} ta relecture (À valider)` : null,

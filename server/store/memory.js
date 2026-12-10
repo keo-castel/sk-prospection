@@ -135,6 +135,7 @@ export function createMemoryStore(dataDir) {
       save();
     },
     // after : seulement les lignes plus récentes que cet identifiant (fil d'activité en direct).
+    async logPrune(avant) { const st = load(); st.journal = st.journal.filter((j) => j.date >= avant); save(); },
     async logList(limit, { after = 0, agents = false } = {}) {
       return clone(load().journal.filter((j) => (j.id || 0) > after && (!agents || j.agent)).slice(0, limit));
     },

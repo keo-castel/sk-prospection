@@ -32,11 +32,18 @@ export const NOT_OFFICIAL = [
   'corporama.com', 'score3.fr', 'dirigeant.societe.com', 'bodacc.fr', 'qualibat.com', 'rge.ademe.fr', 'france-renov.gouv.fr', 'doctrine.fr',
   'net-entreprises.fr', 'wikipedia.org', 'indeed.com', 'hellowork.com', 'welcometothejungle.com', 'trustpilot.com', 'avis-verifies.com',
   'ootravaux.fr', 'artisans-du-batiment.com', 'lesbonsartisans.fr', 'annuaire-mairie.fr', 'justacote.com', '118712.fr', 'local.fr',
+  // Vus en production comme « site de l'entreprise » : annuaires, presse, registres et le moteur de recherche lui-même.
+  'compteo.fr', 'e-pro.fr', 'leguichetdesformalites.fr', 'zoominfo.com', 'annuairefrancais.fr', 'lagazettefrance.fr', 'repreneurs.com',
+  'travaux-rge.com', 'lemonde.fr', 'tavily.com', 'pple.fr', 'entreprises.gouv.fr', 'data.gouv.fr', 'dnb.com', 'rubypayeur.com', 'northdata.com',
+  'northdata.fr', 'bilansgratuits.fr', 'lagazette.fr', 'leparisien.fr', 'bfmtv.com', 'lesechos.fr', 'gowork.fr', 'glassdoor.fr', 'malt.fr',
+  'apple.com', 'play.google.com', 'waze.com', 'pagespro.com', 'telephone.city', 'annuaire.com', 'tel.fr', 'allovoisins.com',
 ];
 
 export const isOfficialCandidate = (url) => {
   try {
     const host = new URL(url).hostname.replace(/^www\./, '');
+    // Un nom de domaine qui se dit lui-même annuaire n'est jamais le site d'une entreprise.
+    if (/annuaire/.test(host)) return false;
     return !NOT_OFFICIAL.some((d) => host === d || host.endsWith(`.${d}`));
   } catch {
     return false;

@@ -78,12 +78,12 @@ export default function Marche({ notify, go }) {
           {m.resume && <div className="notice info">{m.resume}</div>}
           <div className="card">
             <p className="eyebrow">Prix pratiqués en France</p>
-            <table className="t">
+            <table className="t cartes-tel">
               <thead><tr><th>Offre</th><th>Bas</th><th>Médian</th><th>Haut</th><th>À retenir</th></tr></thead>
               <tbody>{(m.offres || []).map((o) => (
                 <tr key={o.offre}>
                   <td><b>{o.offre}</b><div className="small">{o.mode === 'mensuel' ? 'par mois' : 'une fois'}</div></td>
-                  <td>{euro(o.bas)}</td><td><b>{euro(o.median)}</b></td><td>{euro(o.haut)}</td>
+                  <td className="court" data-label="Bas">{euro(o.bas)}</td><td className="court" data-label="Médian"><b>{euro(o.median)}</b></td><td className="court" data-label="Haut">{euro(o.haut)}</td>
                   <td className="small">{o.commentaire}{o.sources?.length ? <div style={{ marginTop: 4 }}>{o.sources.slice(0, 3).map((u) => <a key={u} href={u} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>{host(u)}</a>)}</div> : null}</td>
                 </tr>
               ))}</tbody>

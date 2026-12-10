@@ -21,9 +21,20 @@ export function Field({ label, children, hint }) {
 
 export const Spinner = () => <span className="spin" />;
 
-export function copy(text, notify, msg = 'Copié') {
-  navigator.clipboard.writeText(text);
-  notify?.(msg);
+// « Copié » ne s'affiche que si le navigateur a vraiment copié (il refuse parfois, surtout sur téléphone).
+export async function copy(text, notify, msg = 'Copié') {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify?.(msg);
+  } catch {
+    notify?.("Le navigateur a refusé de copier : sélectionne le texte à la main", true);
+  }
+}
+
+// Sur un écran étroit, la fiche s'affiche sous la liste : on y amène l'écran quand on choisit une ligne.
+export function versFiche(ref) {
+  if (!window.matchMedia?.('(max-width: 900px)').matches) return;
+  setTimeout(() => ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
 }
 
 export function Checks({ validation }) {

@@ -33,6 +33,7 @@ export default function Tracker({ rules, notify, refresh, go }) {
     setSel(p);
     setReponse(p.reponse_extrait || '');
     setSugg(null);
+    window.scrollTo(0, 0); // la fiche remplace la liste : sans ça, on arrivait en bas de page
   };
 
   const patch = async (body, ok) => {
@@ -135,6 +136,17 @@ export default function Tracker({ rules, notify, refresh, go }) {
               ) : (
                 <div className="card">
                   <p className="eyebrow">Envoyé le {fmtDate(sel.date_envoi)} · {CANAL_LABELS[sel.canal]}</p>
+                  {sel.erreur && <div className="notice" style={{ marginBottom: 10 }}>{sel.erreur}</div>}
+                  {sel.statut === 'erreur' && sel.bounce && (
+                    <Field label="L'adresse est revenue en erreur : corrige-la, puis remets en file">
+                      <input type="email" defaultValue={sel.email || ''} onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== (sel.email || '') && patch({ email: e.target.value.trim() }, 'Adresse corrigée')} />
+                    </Field>
+                  )}
+                  {sel.statut === 'erreur' && (
+                    <div className="row" style={{ margin: '10px 0 14px' }}>
+                      <button className="btn primary" onClick={remettreEnFile}>Remettre en file</button>
+                    </div>
+                  )}
                   <div className="mail">
                     {sel.canal === 'sms' ? <div className="pre">{sel.sms}</div> : <><div className="subject">{sel.objet}</div><div className="pre">{sel.message}</div></>}
                   </div>
@@ -142,17 +154,6 @@ export default function Tracker({ rules, notify, refresh, go }) {
                     <div key={i} className="mail" style={{ marginTop: 10 }}><div className="subject">Relance {i + 1} · {fmtDate(r.date)}</div><div className="pre small">{r.texte}</div></div>
                   ))}
                   {sel.relance_due > 0 && <button className="btn" style={{ marginTop: 10 }} onClick={async () => { await api.post(`/prospects/${sel.id}/relance`).catch((e) => notify(e.message, true)); open(sel.id); }}>Envoyer la relance {sel.relance_due} maintenant</button>}
-                  {sel.erreur && <div className="notice" style={{ marginTop: 10 }}>{sel.erreur}</div>}
-                  {sel.statut === 'erreur' && (
-                    <div className="row" style={{ marginTop: 10 }}>
-                      <button className="btn primary" onClick={remettreEnFile}>Remettre en file</button>
-                    </div>
-                  )}
-                  {sel.statut === 'erreur' && sel.bounce && (
-                    <Field label="L'adresse est revenue en erreur : corrige-la, puis remets en file">
-                      <input type="email" defaultValue={sel.email || ''} onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== (sel.email || '') && patch({ email: e.target.value.trim() }, 'Adresse corrigée')} />
-                    </Field>
-                  )}
                 </div>
               )}
               <AuditCard p={sel} rules={rules} />
@@ -162,17 +163,17 @@ export default function Tracker({ rules, notify, refresh, go }) {
       ) : !list ? null : !list.length ? <Empty>Aucune fiche pour ce filtre.</Empty> : (
         <div className="card" style={{ padding: 0, overflow: 'auto' }}>
           <table className="t">
-            <thead><tr><th>Entreprise</th><th>Secteur</th><th>Contact</th><th>Score</th><th>Statut</th><th>Envoi</th><th>Relances</th></tr></thead>
+            <thead><tr><th>Entreprise</th><th className="tel-cache">Secteur</th><th className="tel-cache">Contact</th><th className="tel-cache">Score</th><th>Statut</th><th className="tel-cache">Envoi</th><th className="tel-cache">Relances</th></tr></thead>
             <tbody>
               {list.map((p) => (
                 <tr key={p.id} className="click" onClick={() => open(p.id)}>
                   <td><b>{p.nom}</b><div className="small">{p.ville}</div></td>
-                  <td className="small">{rules.SECTEURS.find((s) => s.id === p.secteur)?.label || '—'}</td>
-                  <td className="small">{p.email || p.telephone || '—'}<div className="faint">{CANAL_LABELS[p.canal]}</div></td>
-                  <td><ScorePill score={p.score} temperature={p.temperature} /></td>
+                  <td className="small tel-cache">{rules.SECTEURS.find((s) => s.id === p.secteur)?.label || '—'}</td>
+                  <td className="small tel-cache">{p.email || p.telephone || '—'}<div className="faint">{CANAL_LABELS[p.canal]}</div></td>
+                  <td className="tel-cache"><ScorePill score={p.score} temperature={p.temperature} /></td>
                   <td><StatutPill statut={p.statut} />{p.relance_due > 0 && <div className="small" style={{ color: 'var(--amber)' }}>relance due</div>}</td>
-                  <td className="small">{fmtDate(p.date_envoi)}</td>
-                  <td className="small">{(p.relances || []).length}</td>
+                  <td className="small tel-cache">{fmtDate(p.date_envoi)}</td>
+                  <td className="small tel-cache">{(p.relances || []).length}</td>
                 </tr>
               ))}
             </tbody>

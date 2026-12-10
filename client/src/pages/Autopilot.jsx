@@ -72,6 +72,13 @@ export default function Autopilot({ notify, refresh, go }) {
         <Stat label="Réponses lues" value={st.imap ? (st.lastInbox ? fmtTime(st.lastInbox) : '…') : 'IMAP non branché'} />
         <Stat label="Dernier envoi" value={st.lastAction ? st.lastAction.nom : '—'} />
       </div>
+      {st.file && st.file.enAttente > 0 && (
+        <p className="small">
+          <b>File d'attente :</b> {st.file.enAttente} message{st.file.enAttente > 1 ? 's' : ''} prêt{st.file.enAttente > 1 ? 's' : ''} à partir, soit environ {st.file.jours} jour{st.file.jours > 1 ? 's' : ''} d'envoi
+          {st.file.parJour < st.emailCap ? ` (à peu près ${st.file.parJour} nouveaux messages par jour : le reste du plafond part en relances)` : ''}.
+          {st.file.pleine ? ' La chasse du jour attend que la file redescende sous une semaine.' : ''}
+        </p>
+      )}
       <p className="small">Plafond progressif (montée en charge) : 10 e-mails le premier jour, +5 chaque jour d'envoi, jusqu'au plafond réglé. Une boîte neuve qui envoie d'un coup 50 e-mails finit en spam. <a href="#settings" onClick={(e) => { e.preventDefault(); go('settings'); }}>Réglages</a></p>
 
       {st.smtp && (

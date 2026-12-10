@@ -74,6 +74,8 @@ export default function Settings({ status, notify, refresh }) {
             <p className="eyebrow" style={{ margin: 0 }}>Chasse automatique</p>
             <label className="check"><input type="checkbox" checked={s.dailyHunt.enabled} onChange={(e) => save({ dailyHunt: { enabled: e.target.checked } })} /> Chaque jour ouvré, chercher de nouvelles entreprises</label>
             <Field label="Heure"><input type="number" defaultValue={s.dailyHunt.hour} onBlur={(e) => save({ dailyHunt: { hour: +e.target.value } })} /></Field>
+            <label className="check"><input type="checkbox" checked={s.dailyHunt.adaptee !== false} onChange={(e) => save({ dailyHunt: { adaptee: e.target.checked } })} /> Adapter la chasse à la file d'attente</label>
+            <p className="small">Coché : la chasse garde environ une semaine de messages d'avance. Elle cherche moins d'entreprises, ou saute un jour, quand assez de messages attendent déjà. Décoché : elle cherche chaque jour le nombre réglé dans l'onglet Chasse.</p>
             <p className="small">Secteurs, zones et nombre : ceux du dernier lancement dans l'onglet Chasse.</p>
           </div>
           <div className="card stack">
