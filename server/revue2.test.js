@@ -126,6 +126,14 @@ test('relance : pas de relance vers un site qui n\'était pas celui de l\'entrep
   assert.equal(apres.raison_ecart, 'Mauvais site associé');
 });
 
+test('fiche : un site sans doute mal attribué est signalé à l\'écran', async () => {
+  const a = await db.addProspect(douteuse({ statut: 'a_appeler', canal: 'telephone', siren: '123456780' }));
+  const b = await db.addProspect(douteuse({ statut: 'a_appeler', canal: 'telephone', siren: '123456781', site_source: 'manuel' }));
+  assert.equal((await call('GET', '/prospects/' + a.id)).site_douteux, true);
+  assert.equal((await call('GET', '/prospects/' + b.id)).site_douteux, false);
+  await db.deleteProspect(a.id); await db.deleteProspect(b.id);
+});
+
 // ---------- Liens « mailto » abîmés ----------
 test('adresses : un lien mailto vide, sans arobase ou multiple ne casse plus l\'analyse', () => {
   const html = `<html><body>

@@ -32,6 +32,12 @@ export function CompanyCard({ p, rules }) {
         <div>Téléphone : <b>{(p.phones || []).join(' · ') || '—'}</b></div>
         <div>Ajouté : <b>{fmtDate(p.date_ajout)}</b>{p.source ? ` (${p.source})` : ''}</div>
       </div>
+      {p.site_douteux && (
+        <div className="notice" style={{ marginTop: 10 }}>
+          Ce site n'est sans doute pas celui de cette entreprise : l'adresse, l'audit et le script d'appel viennent peut-être d'une autre société.{' '}
+          <a href={googleUrl(`${p.nom} ${p.ville || ''}`)} target="_blank" rel="noreferrer">Vérifie sur Google</a>, puis corrige le site ou écarte la fiche (« Mauvais site associé »).
+        </div>
+      )}
       {!p.site && (
         <div className="row" style={{ marginTop: 10 }}>
           <a className="btn sm" href={googleUrl(`${p.nom} ${p.ville || ''}`)} target="_blank" rel="noreferrer">Vérifier sur Google</a>

@@ -18,6 +18,7 @@ import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './webs
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
+import { siteDouteux } from './correspondance.js';
 import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -115,7 +116,7 @@ route('GET', '/prospects', async ({ query }) => {
 
 route('GET', '/prospects/:id', async ({ params }) => {
   const p = await mustGet(params.id);
-  return { ...p, relance_due: relanceDue(p) };
+  return { ...p, relance_due: relanceDue(p), site_douteux: siteDouteux(p) };
 });
 
 route('POST', '/prospects', ({ body }) => pipeline.addManual(body));
