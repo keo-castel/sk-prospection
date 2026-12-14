@@ -200,18 +200,26 @@ export function doitStopper(p, now = new Date()) {
     && joursDepuisDerniereRelance(p, now) >= STOP_APRES_JOURS - RELANCE_JOURS.at(-1);
 }
 
-// ---------- Script d'appel (prospects sans e-mail) ----------
+// ---------- Script d'appel (prospects sans e-mail, ou restés sans réponse à nos e-mails) ----------
 export function callScript(p, sender = DEFAULT_SENDER) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const d = dirigeantSur(p.dirigeant);
   const qui = d ? `${d.prenom} ${d.nom}` : 'le ou la responsable';
+  const constat = CONSTATS[b] ? CONSTATS[b](p, v).replace(/^J'ai consulté/, "J'ai regardé") : `J'accompagne des entreprises de ${v.metier} sur leur site et leur suivi client.`;
+  // Rappel après trois e-mails sans réponse : on s'appuie sur ce premier contact, sans reproche, et on ne propose
+  // pas un e-mail de plus en sortie.
+  const suivi = !!p.fin_sequence;
   return [
     `1. Présentation (10 s)\n« Bonjour, ${sender.nom || '[ton prénom]'} de ${sender.societe}. Je souhaiterais parler à ${qui}, s'il vous plaît. »`,
-    `2. Raison de l'appel\n« ${CONSTATS[b] ? CONSTATS[b](p, v).replace(/^J'ai consulté/, "J'ai regardé") : `J'accompagne des entreprises de ${v.metier} sur leur site et leur suivi client.`} Je vous appelle parce que c'est exactement ce que nous améliorons chez SK Automation. »`,
+    suivi
+      ? `2. Raison de l'appel\n« Je vous ai envoyé un e-mail il y a quelques semaines${p.objet ? ` (« ${p.objet} »)` : ''} et je me permets de vous appeler pour en parler de vive voix. ${constat} »`
+      : `2. Raison de l'appel\n« ${constat} Je vous appelle parce que c'est exactement ce que nous améliorons chez ${sender.societe}. »`,
     `3. Questions de découverte\n• Aujourd'hui, comment vos nouveaux clients vous trouvent-ils ?\n• Comment suivez-vous vos devis et vos relances ?\n• Qu'est-ce qui vous prend le plus de temps chaque semaine, hors ${v.metier} ?`,
     `4. Proposition\n« Je vous propose 15 minutes en visio ou à votre bureau pour vous montrer ce que ça donnerait chez vous, sans engagement. Plutôt mardi ou jeudi ? »`,
-    `5. Si « pas le temps » / « pas intéressé »\n« Je comprends. Puis-je vous envoyer un e-mail de 5 lignes pour que vous le lisiez quand vous aurez un moment ? » → noter l'adresse e-mail.`,
+    suivi
+      ? `5. Si « pas le temps » / « pas intéressé »\n« Je comprends, je ne vous relancerai pas. Si le sujet revient plus tard, il vous suffit de répondre à mon e-mail. » → « Pas intéressé ».`
+      : `5. Si « pas le temps » / « pas intéressé »\n« Je comprends. Puis-je vous envoyer un e-mail de 5 lignes pour que vous le lisiez quand vous aurez un moment ? » → noter l'adresse e-mail.`,
   ].join('\n\n');
 }
 
@@ -332,6 +340,27 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
     derogeables: errors.filter((c) => DEROGEABLES.has(c.id)).map((c) => c.id),
     leves: rates.filter((c) => leves.has(c.id)).map((c) => c.label),
   };
+}
+
+// ---------- Réponse à un prospect envoyée par Inès ----------
+// Ce qu'Inès peut envoyer seule (après ton délai de veto) : court, vouvoyé, signé, sans champ oublié ni lien, sans prix
+// si tu n'en as pas fixé, et sans jour ni heure précis si tu n'as pas donné tes disponibilités (Réglages).
+// Retourne la liste des problèmes ; vide : envoyable.
+const JOUR_HEURE = /(?<![\p{L}])(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|demain)(?![\p{L}])|\b\d{1,2}\s?h(?:\s?\d{2})?\b|\b\d{1,2}:\d{2}\b/iu;
+const PRIX = /\d[\d\s.,]*\s?(?:€|euros?\b|eur\b|ht\b|ttc\b)|€/i;
+export function controleReponse(texte, { prix = {}, disponibilites = '', nom = '' } = {}) {
+  const t = String(texte || '');
+  const pb = [];
+  const n = words(t);
+  if (n < 20 || n > 140) pb.push(`longueur (${n} mots)`);
+  if (TUTOIEMENT.test(t)) pb.push('tutoiement');
+  if (PLACEHOLDER.test(t) || /\[[^\]\n]{2,40}\]/.test(t)) pb.push('champ à compléter');
+  if (/https?:\/\/|www\./i.test(t)) pb.push('lien');
+  if (SPAM_ERR.test(t)) pb.push('formule commerciale');
+  if (PRIX.test(t) && !Object.values(prix || {}).some(Boolean)) pb.push('prix');
+  if (!String(disponibilites || '').trim() && JOUR_HEURE.test(t)) pb.push('créneau précis');
+  if (nom && !t.includes(nom.split(' ')[0])) pb.push('signature');
+  return pb;
 }
 
 // ---------- Retours de relecture ----------

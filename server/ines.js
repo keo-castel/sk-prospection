@@ -6,9 +6,9 @@ import crypto from 'node:crypto';
 import * as db from './db.js';
 import { generateJSON, aiInfo } from './ai/providers.js';
 import { suggestReply } from './ai/tasks.js';
-import { sendEmail, smtpConfigured, fromAddress } from './mailer.js';
+import { sendEmail, smtpConfigured, imapConfigured, fromAddress, dejaEcrit } from './mailer.js';
 import { validate, signatureAJour } from './pipeline.js';
-import { resigner } from './rules.js';
+import { resigner, controleReponse } from './rules.js';
 import * as gestion from './gestion.js';
 import * as projets from './projets.js';
 import { env } from './env.js';
@@ -23,8 +23,15 @@ export const DEFAULT_REGLAGES = {
   classerRefus: true, // « stop » → liste d'opposition ; « pas intéressé » → classé, sans réponse
   notifierEmail: true, // e-mail quand un prospect est intéressé ou qu'une question est urgente
   lancerProjets: false, // lance Karim seule quand le cahier des charges est prêt et l'acompte payé
+  repondreSansMoi: true, // prospect intéressé ou qui pose une question : sa réponse part seule si tu n'as rien dit en 2 h
+  telephoneSiAdresse: true, // adresse qui n'est pas celle de l'entreprise et téléphone connu : la fiche passe dans « À appeler »
+  relancerDevis: true, // première relance d'un devis resté 5 jours sans signature
+  rappelerPaiements: true, // premier rappel d'une facture en retard
+  monterPlafond: true, // ajuste chaque semaine le plafond d'e-mails (+5 jusqu'à 50 si presque rien ne revient en erreur)
   maxRevuesParRonde: 8,
 };
+// Délai laissé pour dire non avant qu'Inès envoie seule une réponse à un prospect.
+export const DELAI_REPONSE_AUTO = 2 * 3600_000;
 
 async function state() {
   const st = await db.getState('ines');
@@ -97,13 +104,23 @@ Il est « sans risque » si : chaque affirmation sur l'entreprise est soutenue p
 - verdict "corriger" : une phrase pose problème (affirmation invérifiable, maladresse) : renvoie l'objet et le corps COMPLETS corrigés, en ne touchant qu'à ce qui pose problème, sans modifier la salutation, la signature ni la phrase de désinscription.
 - verdict "demander" : tu doutes de l'opportunité de l'envoi (entreprise atypique, sujet sensible, cible incertaine) : explique pourquoi dans la raison.`;
 
+const telephoneDe = (p) => p.telephone || (p.phones || [])[0] || null;
+const avecTelephone = (p, options) => (telephoneDe(p) ? [...options.slice(0, -1), { id: 'appeler', label: 'Passer au téléphone' }, options.at(-1)] : options);
+// Adresse qui ne peut pas être celle de l'entreprise (exemple, médiateur, service, faute de frappe, prestataire du site).
+const adresseImpossible = (v) => (v.checks || []).some((c) => !c.ok && ['adresse', 'prestataire'].includes(c.id));
+
+async function versLeTelephone(p, motif) {
+  const { versLeTelephone: bascule } = await import('./autopilot.js');
+  await bascule(p, motif);
+}
+
 // Le contrôle refuse le message : la question dit ce qui est possible. Un point de style se lève (« approuver quand
 // même ») ; une adresse douteuse, une signature ou une mention de désinscription manquante, non : il faut corriger.
 async function demanderMessageRefuse(p, cible, v) {
   if (v.fermes?.length) {
-    return demander({ type: 'message', ref: p.id, titre: `Le message pour ${p.nom} ne peut pas partir tel quel`, detail: `${v.errors.join(' · ')}. Corrige la fiche dans « À valider » (adresse, texte), ou écarte-la.`, objet: cible.objet, texte: cible.message, options: [{ id: 'moi', label: "Je m'en occupe" }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+    return demander({ type: 'message', ref: p.id, titre: `Le message pour ${p.nom} ne peut pas partir tel quel`, detail: `${v.errors.join(' · ')}. Corrige la fiche dans « À valider » (adresse, texte), ou écarte-la.`, objet: cible.objet, texte: cible.message, options: avecTelephone(p, [{ id: 'moi', label: "Je m'en occupe" }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }]) });
   }
-  return demander({ type: 'message', ref: p.id, titre: `Le message pour ${p.nom} ne passe toujours pas`, detail: v.errors.join(' · '), objet: cible.objet, texte: cible.message, options: [{ id: 'approuver', label: 'Approuver quand même', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+  return demander({ type: 'message', ref: p.id, titre: `Le message pour ${p.nom} ne passe toujours pas`, detail: v.errors.join(' · '), objet: cible.objet, texte: cible.message, options: avecTelephone(p, [{ id: 'approuver', label: 'Approuver quand même', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }]) });
 }
 
 async function revoirMessage(p, r) {
@@ -112,6 +129,12 @@ async function revoirMessage(p, r) {
   const v = await validate(p);
   const bloquants = (v.errors || []).filter((e) => !/Aucune adresse|opposition/i.test(e));
   if ((v.errors || []).some((e) => /Aucune adresse|opposition/i.test(e))) return 'ignore';
+  // L'adresse ne peut pas être celle de l'entreprise : inutile de relire le texte, on passe au téléphone si l'on peut.
+  if (r.telephoneSiAdresse && adresseImpossible(v) && telephoneDe(p)) {
+    await versLeTelephone(p, `Adresse inutilisable (${p.email})`);
+    await journal(`J'ai passé ${p.nom} dans « À appeler »`, `${p.email} n'est pas l'adresse de l'entreprise`);
+    return 'telephone';
+  }
   if (!aiInfo().configured) {
     if (!v.ok) await demanderMessageRefuse(p, p, v);
     else await demander({ type: 'message', ref: p.id, titre: `Valider le message pour ${p.nom} ?`, detail: (v.warnings || []).join(' · ') || 'À relire', objet: p.objet, texte: p.message, options: [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
@@ -123,7 +146,7 @@ async function revoirMessage(p, r) {
     prompt: `Entreprise : ${p.nom} (${p.ville || ''}), secteur ${p.secteur || 'inconnu'}, ${p.effectif_label || ''}.\nPoints relevés par le validateur automatique : ${[...bloquants, ...(v.warnings || [])].join(' ; ') || 'aucun'}.\nExtrait du site :\n"""${(p.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nObjet : ${p.objet}\n\n${p.message}`,
   });
   if (out.verdict === 'demander') {
-    await demander({ type: 'message', ref: p.id, titre: `J'hésite pour ${p.nom}`, detail: out.raison, objet: p.objet, texte: p.message, options: [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
+    await demander({ type: 'message', ref: p.id, titre: `J'hésite pour ${p.nom}`, detail: out.raison, objet: p.objet, texte: p.message, options: avecTelephone(p, [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }]) });
     return 'question';
   }
   let cible = p;
@@ -152,9 +175,16 @@ async function refermerQuestionsMessages() {
   const { sender } = await db.settings();
   const fermer = new Map();
   const relire = new Set();
+  const { telephoneSiAdresse } = st.reglages;
   for (const q of st.questions.filter((x) => x.statut === 'ouverte' && x.type === 'message')) {
     const p = await db.getProspect(q.ref);
     if (!p || p.statut !== 'a_valider') { fermer.set(q.id, 'Déjà réglé ailleurs'); continue; }
+    if (telephoneSiAdresse && telephoneDe(p) && adresseImpossible(await validate(p))) {
+      await versLeTelephone(p, `Adresse inutilisable (${p.email})`);
+      await journal(`J'ai passé ${p.nom} dans « À appeler »`, `${p.email} n'est pas l'adresse de l'entreprise`);
+      fermer.set(q.id, 'Adresse inutilisable : fiche passée dans « À appeler »');
+      continue;
+    }
     if (!/ne passe toujours pas|ne peut pas partir/.test(q.titre || '')) continue;
     const v = await validate({ ...p, objet: q.objet ?? p.objet, message: resigner(q.texte ?? p.message, sender) });
     if (v.ok) { fermer.set(q.id, 'Le contrôle accepte maintenant ce message : je le relis'); relire.add(q.key); }
@@ -214,10 +244,17 @@ export async function traiterReponses() {
       continue;
     }
     const chaud = intention === 'interesse';
+    // Intéressé ou simple question, réponse proposée sans risque : elle partira seule après le délai, sauf avis contraire
+    // de ta part (ou si tu lui as déjà répondu depuis ta boîte). Objection, demande ambiguë : toujours à toi.
+    const s = await db.settings();
+    const auto = r.repondreSansMoi && !!p.email && smtpConfigured() && imapConfigured() && ['interesse', 'question'].includes(intention)
+      && !!proposition && !controleReponse(proposition, { prix: s.prix, disponibilites: s.disponibilites, nom: s.sender.nom }).length;
+    const autoAt = auto ? new Date(Date.now() + DELAI_REPONSE_AUTO).toISOString() : null;
+    const heure = autoAt && new Date(autoAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: s.timezone || 'Europe/Paris' });
     await demander({
-      type: 'reponse', ref: p.id, urgence: chaud ? 'haute' : 'normale',
-      titre: chaud ? `🔥 ${p.nom} est intéressé : j'envoie cette réponse ?` : `${p.nom} a répondu : que fait-on ?`,
-      detail: `Sa réponse : « ${p.reponse_extrait.slice(0, 600)} »`,
+      type: 'reponse', ref: p.id, urgence: chaud || auto ? 'haute' : 'normale', auto_at: autoAt,
+      titre: chaud ? `🔥 ${p.nom} est intéressé : j'envoie cette réponse ?` : auto ? `${p.nom} a une question : j'envoie cette réponse ?` : `${p.nom} a répondu : que fait-on ?`,
+      detail: `Sa réponse : « ${p.reponse_extrait.slice(0, 600)} »${auto ? `\n\nSans nouvelle de toi, j'envoie cette réponse vers ${heure} (en journée). Si tu lui réponds toi-même depuis ta boîte, je le verrai et je n'enverrai rien.` : ''}`,
       objet: `Re: ${p.objet || ''}`,
       texte: proposition || '',
       options: [
@@ -231,18 +268,71 @@ export async function traiterReponses() {
   return list.length;
 }
 
+// Réponses proposées dont le délai de veto est passé : Inès les envoie, sauf si la conversation a bougé entre-temps
+// (RDV, refus, « je m'en occupe », ou un e-mail que tu lui as écrit toi-même depuis ta boîte).
+export async function envoyerReponsesAuto({ now = new Date(), client = null } = {}) {
+  const r = await reglages();
+  const st = await state();
+  let n = 0;
+  for (const q of st.questions.filter((x) => x.statut === 'ouverte' && x.type === 'reponse' && x.auto_at && new Date(x.auto_at) <= now)) {
+    const p = await db.getProspect(q.ref);
+    const bouge = !p || p.statut !== 'repondu' || (p.suite_le && new Date(p.suite_le) > new Date(q.created_at));
+    if (!r.repondreSansMoi || bouge) { await retirerAuto(q.id, bouge ? 'Déjà traité ailleurs' : null); continue; }
+    const deja = await dejaEcrit(p.email, q.created_at, { client }).catch(() => null);
+    if (deja) {
+      await db.updateProspect(p.id, { suite_le: now.toISOString() }, 'Tu lui as répondu depuis ta boîte');
+      await retirerAuto(q.id, "Tu lui as déjà répondu depuis ta boîte : je n'ai rien envoyé");
+      continue;
+    }
+    if (deja === null) {
+      await retirerAuto(q.id, null);
+      await journal(`Je n'ai pas pu vérifier ta boîte d'envoi : la réponse pour ${p.nom} attend ton feu vert`);
+      continue;
+    }
+    await repondre(q.id, { choix: 'envoyer', auto: true });
+    n += 1;
+  }
+  return n;
+}
+
+// Retire l'envoi programmé d'une question ; avec un motif, la question est refermée.
+async function retirerAuto(id, motif) {
+  const st = await state();
+  await save({ questions: st.questions.map((x) => (x.id !== id ? x : motif
+    ? { ...x, auto_at: null, statut: 'traitee', reponse: { choix: 'auto', date: now(), resultat: motif } }
+    : { ...x, auto_at: null })) });
+}
+
 // ---------- 3. Gestion : devis sans réponse, acomptes à émettre, factures en retard ----------
-export async function surveillerGestion() {
+// Inès envoie seule la première relance d'un devis (5 jours sans signature) et le premier rappel d'une facture en
+// retard, si ses réglages le permettent et que l'adresse du QG est connue (lien de signature). Ensuite, elle demande.
+export async function surveillerGestion({ baseUrl = '' } = {}) {
+  const r = await reglages();
   const docs = await gestion.listDocuments({});
   const clients = Object.fromEntries((await gestion.listClients()).map((c) => [c.id, c]));
-  for (const d of docs.filter((x) => x.type === 'devis' && x.statut === 'envoye' && x.envoye_at && Date.now() - new Date(x.envoye_at) > 5 * DAY)) {
+  const ilYaPlusDe = (date, jours) => !date || Date.now() - new Date(date) > jours * DAY;
+  for (const d of docs.filter((x) => x.type === 'devis' && x.statut === 'envoye' && x.envoye_at && ilYaPlusDe(x.envoye_at, 5) && ilYaPlusDe((x.relances || []).at(-1), 5))) {
+    if (r.relancerDevis && baseUrl && !(d.relances || []).length && clients[d.client_id]?.email) {
+      try {
+        await gestion.relancerDevis(d.id, { baseUrl });
+        await journal(`J'ai relancé ${clients[d.client_id].nom} pour le devis ${d.numero}`, '5 jours sans signature, première relance');
+        continue;
+      } catch (err) { await db.activity('superviseur', `Relance du devis ${d.numero} impossible : ${err.message.slice(0, 100)}`, 'error'); }
+    }
     await demander({ type: 'devis', ref: d.id, titre: `Relancer ${clients[d.client_id]?.nom || 'le client'} pour le devis ${d.numero} ?`, detail: `Envoyé le ${new Date(d.envoye_at).toLocaleDateString('fr-FR')}, pas encore signé (${gestion.euro(d.total_unique)}${d.total_mensuel ? ` + ${gestion.euro(d.total_mensuel)}/mois` : ''}).`, options: [{ id: 'relancer', label: 'Oui, relance-le', tone: 'primary' }, { id: 'refuse', label: 'Il a refusé', tone: 'danger' }, { id: 'attendre', label: 'Attendre' }] });
   }
   for (const f of docs.filter((x) => x.type === 'facture' && ['acompte', 'solde'].includes(x.kind) && x.statut === 'brouillon')) {
     const solde = f.kind === 'solde';
     await demander({ type: 'acompte', ref: f.id, titre: `Émettre la facture ${solde ? 'de solde' : "d'acompte"} de ${clients[f.client_id]?.nom || 'ce client'} (${gestion.euro(f.montant)}) ?`, detail: solde ? 'Le projet est livré ; la facture de solde attend d\'être émise et envoyée.' : 'Le devis est signé ; la facture d\'acompte attend d\'être émise et envoyée.', options: [{ id: 'emettre', label: 'Émettre et envoyer', tone: 'primary' }, { id: 'attendre', label: 'Plus tard' }] });
   }
-  for (const f of docs.filter((x) => gestion.statutAffiche(x) === 'en_retard')) {
+  for (const f of docs.filter((x) => gestion.statutAffiche(x) === 'en_retard' && ilYaPlusDe((x.rappels || []).at(-1), 7))) {
+    if (r.rappelerPaiements && baseUrl && !(f.rappels || []).length && clients[f.client_id]?.email) {
+      try {
+        await gestion.relancePaiement(f.id, { baseUrl });
+        await journal(`J'ai envoyé un rappel de paiement pour la facture ${f.numero}`, `${clients[f.client_id].nom}, échéance dépassée`);
+        continue;
+      } catch (err) { await db.activity('superviseur', `Rappel de la facture ${f.numero} impossible : ${err.message.slice(0, 100)}`, 'error'); }
+    }
     await demander({ type: 'retard', ref: f.id, urgence: 'haute', titre: `Facture ${f.numero} en retard (${gestion.euro(f.montant)}) : je relance ${clients[f.client_id]?.nom || 'le client'} ?`, detail: `Échéance dépassée le ${new Date(f.echeance).toLocaleDateString('fr-FR')}.`, options: [{ id: 'relancer', label: 'Envoyer un rappel', tone: 'primary' }, { id: 'payee', label: 'Elle est payée', tone: 'green' }, { id: 'attendre', label: 'Attendre' }] });
   }
 }
@@ -311,22 +401,57 @@ export async function surveillerCommercial() {
   await (await import('./communication.js')).surveiller();
 }
 
-export async function travail({ limit } = {}) {
+// ---------- 6. Plafond d'envoi ----------
+// Au plus une fois par semaine : +5 e-mails par jour (jusqu'à 50) quand le plafond est vraiment atteint (au moins
+// 3 jours sur 7) et que moins de 3 % des premiers e-mails de la semaine sont revenus en erreur ; -5 (jusqu'à 20) dès
+// 5 % de retours (au plus tous les 3 jours). Rien tant que la montée en charge automatique est active.
+export const PLAFOND = { pas: 5, max: 50, min: 20, hausseSous: 0.03, baisseDes: 0.05, minEnvois: 20 };
+export async function ajusterPlafond(now = new Date()) {
+  const r = await reglages();
+  const s = await db.settings();
+  if (!r.monterPlafond || s.warmup) return null;
+  const st = await state();
+  // Premier passage : le compte commence aujourd'hui.
+  if (!st.plafond?.date) { await save({ plafond: { date: now.toISOString() } }); return null; }
+  const jours = (now - new Date(st.plafond.date)) / DAY;
+  const semaine = (await db.listProspects({ envoye_apres: new Date(now - 7 * DAY).toISOString(), light: true, limit: 10000 }))
+    .filter((p) => p.date_envoi && p.canal !== 'sms');
+  if (semaine.length < PLAFOND.minEnvois) return null;
+  const taux = semaine.filter((p) => p.bounce).length / semaine.length;
+  const cap = Math.round(+s.dailyCap || 0);
+  let nouveau = cap;
+  if (taux >= PLAFOND.baisseDes && cap > PLAFOND.min && jours >= 3) nouveau = Math.max(PLAFOND.min, cap - PLAFOND.pas);
+  else if (taux < PLAFOND.hausseSous && cap < PLAFOND.max && jours >= 7) {
+    let pleins = 0;
+    for (let i = 1; i <= 7; i += 1) if ((await db.sentOn(new Date(now - i * DAY).toISOString().slice(0, 10))) >= cap * 0.9) pleins += 1;
+    if (pleins >= 3) nouveau = Math.min(PLAFOND.max, cap + PLAFOND.pas);
+  }
+  if (nouveau === cap) return null;
+  await db.updateSettings({ dailyCap: nouveau });
+  await save({ plafond: { date: now.toISOString(), de: cap, a: nouveau } });
+  const pct = `${(taux * 100).toFixed(1).replace('.', ',')} %`;
+  await journal(`J'ai ${nouveau > cap ? 'monté' : 'baissé'} le plafond d'envoi de ${cap} à ${nouveau} e-mails par jour`, `${semaine.length} premiers e-mails sur 7 jours, ${pct} revenus en erreur`);
+  return { de: cap, a: nouveau, taux };
+}
+
+export async function travail({ limit, baseUrl = process.env.URL || '' } = {}) {
   await traiterReponses();
+  await envoyerReponsesAuto().catch((err) => db.activity('superviseur', `Envoi des réponses interrompu : ${err.message.slice(0, 120)}`, 'error'));
   const revus = await revoirMessages(limit);
-  await surveillerGestion();
+  await surveillerGestion({ baseUrl });
+  await ajusterPlafond().catch((err) => db.activity('superviseur', `Réglage du plafond interrompu : ${err.message.slice(0, 120)}`, 'error'));
   await surveillerProjets().catch((err) => db.activity('superviseur', `Suivi des projets interrompu : ${err.message.slice(0, 120)}`, 'error'));
   await surveillerCommercial().catch((err) => db.activity('superviseur', `Suivi commercial interrompu : ${err.message.slice(0, 120)}`, 'error'));
   return { revus, questions: (await questionsOuvertes()).length };
 }
 
 // ---------- Vos réponses ----------
-export async function repondre(id, { choix, texte, objet, baseUrl }) {
+export async function repondre(id, { choix, texte, objet, baseUrl, auto = false }) {
   const st = await state();
   const q = st.questions.find((x) => x.id === id);
   if (!q) throw fail(404, 'Question introuvable');
   if (q.statut !== 'ouverte') throw fail(409, 'Déjà traitée');
-  if (!q.options.some((o) => o.id === choix) && !['attendre', 'moi'].includes(choix)) throw fail(400, 'Choix inconnu');
+  if (!q.options.some((o) => o.id === choix) && !['attendre', 'moi'].includes(choix) && !(q.type === 'message' && choix === 'appeler')) throw fail(400, 'Choix inconnu');
   let resultat = '';
   if (q.type === 'message') {
     const p = await db.getProspect(q.ref);
@@ -348,6 +473,10 @@ export async function repondre(id, { choix, texte, objet, baseUrl }) {
     } else if (choix === 'ecarter') {
       await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: 'Écarté sur conseil d\'Inès' }, 'Écarté (réponse à Inès)');
       resultat = `${p.nom} écarté`;
+    } else if (choix === 'appeler') {
+      if (!telephoneDe(p)) throw fail(400, "Pas de numéro de téléphone sur cette fiche");
+      await versLeTelephone(p, 'Passé au téléphone (réponse à Inès)');
+      resultat = `${p.nom} passé dans « À appeler »`;
     }
   } else if (q.type === 'reponse') {
     const p = await db.getProspect(q.ref);
@@ -355,10 +484,12 @@ export async function repondre(id, { choix, texte, objet, baseUrl }) {
       const corps = String(texte ?? q.texte ?? '').trim();
       if (!corps) throw fail(400, 'La réponse est vide');
       if (!smtpConfigured()) throw fail(400, "La boîte d'envoi n'est pas configurée");
-      await sendEmail({ to: p.email, subject: objet || q.objet || `Re: ${p.objet}`, text: corps, inReplyTo: p.message_id || null, senderName: [(await db.settings()).sender.nom, 'SK Automation'].filter(Boolean).join(' · ') });
+      const { sender } = await db.settings();
+      await sendEmail({ to: p.email, subject: objet || q.objet || `Re: ${p.objet}`, text: corps, inReplyTo: p.message_id || null, senderName: [sender.nom, sender.societe].filter(Boolean).join(' · ') });
       // suite_le : tu as donné suite ; Inès ne signale plus cette réponse « sans suite » pendant quelques jours.
-      await db.updateProspect(p.id, { derniere_reponse: { date: now(), texte: corps }, suite_le: now() }, 'Réponse envoyée (validée via Inès)');
+      await db.updateProspect(p.id, { derniere_reponse: { date: now(), texte: corps }, suite_le: now() }, auto ? 'Réponse envoyée par Inès (sans avis contraire en 2 h)' : 'Réponse envoyée (validée via Inès)');
       resultat = `Réponse envoyée à ${p.nom}`;
+      if (auto) await notifier(`Inès a répondu à ${p.nom}`, `Sa réponse : « ${(p.reponse_extrait || '').slice(0, 600)} »\n\nCe que je lui ai envoyé :\n\n${corps}\n\nLa suite est pour toi (onglet Inès ou ta boîte).`).catch(() => {});
     } else if (choix === 'rdv') {
       await db.updateProspect(p.id, { statut: 'rdv', a_repondu: true }, 'RDV pris');
       resultat = `RDV noté avec ${p.nom}`;
@@ -386,7 +517,7 @@ export async function repondre(id, { choix, texte, objet, baseUrl }) {
   }
   const fresh = await state();
   await save({ questions: fresh.questions.map((x) => (x.id === id ? { ...x, statut: 'traitee', reponse: { choix, date: now(), resultat } } : x)) });
-  if (resultat) await journal(`Fait à ta demande : ${resultat}`);
+  if (resultat) await journal(auto ? `Fait seule (pas d'avis contraire en 2 h) : ${resultat}` : `Fait à ta demande : ${resultat}`);
   return { ok: true, resultat };
 }
 

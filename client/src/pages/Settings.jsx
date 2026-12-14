@@ -56,6 +56,7 @@ export default function Settings({ status, notify, refresh }) {
           <p className="eyebrow" style={{ margin: 0 }}>Envoi automatique</p>
           {check('autoApprove', 'Approuver seuls les messages qui passent le validateur sans aucun doute')}
           {check('autoRelance', 'Relances automatiques (J+4, J+10)')}
+          {check('appelApresSequence', 'Sans réponse après les relances : passer la fiche dans « À appeler » (si un téléphone est connu)')}
           {check('dryRun', 'Mode test (les e-mails arrivent dans ma boîte, pas chez le prospect)')}
           {check('warmup', 'Montée en charge progressive (conseillé pour une boîte neuve)')}
           {check('joursOuvres', 'Jours ouvrés seulement')}
@@ -105,6 +106,10 @@ export default function Settings({ status, notify, refresh }) {
           {[['site', 'Site web'], ['crm', 'CRM'], ['automation', 'Automatisations']].map(([k, l]) => (
             <Field key={k} label={l}><input defaultValue={s.prix[k]} placeholder="ex. à partir de …" onBlur={(e) => e.target.value !== s.prix[k] && save({ prix: { [k]: e.target.value } })} /></Field>
           ))}
+          <Field label="Mes disponibilités pour un appel">
+            <input defaultValue={s.disponibilites || ''} placeholder="ex. mardi et jeudi, 14 h–17 h" onBlur={(e) => e.target.value.trim() !== (s.disponibilites || '') && save({ disponibilites: e.target.value.trim() })} />
+          </Field>
+          <p className="small">Proposées dans les réponses aux prospects. Vide : la réponse leur demande le meilleur moment pour les appeler.</p>
         </div>
         <div className="card stack">
           <p className="eyebrow" style={{ margin: 0 }}>Liste d'opposition ({opp.length})</p>

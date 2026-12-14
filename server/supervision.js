@@ -5,6 +5,7 @@ import { smtpConfigured, sendEmail, fromAddress } from './mailer.js';
 import { searchQuota } from './websearch.js';
 import * as gestion from './gestion.js';
 import * as ines from './ines.js';
+import { resteDuJour } from './linkedin.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const plural = (n, un, plusieurs) => `${n} ${n > 1 ? plusieurs : un}`;
@@ -85,12 +86,15 @@ export async function emailAlertes(alertes, { settings, baseUrl = '' }) {
 // Résumé du soir : le bilan, puis ce qui attend Kéo (relectures, réponses, questions d'Inès).
 export async function emailResume(texteBilan, { settings, baseUrl = '' }) {
   if (!peutEcrire(settings, 'resume')) return false;
-  const [stats, ap, questions, sansSuite] = await Promise.all([db.stats(), db.getState('autopilot'), ines.questionsOuvertes().catch(() => []), db.listProspects({ statut: 'repondu', light: true, limit: 200 }).then((l) => l.filter((p) => !suivie(p)).length)]);
+  const [stats, ap, questions, sansSuite, appels, li] = await Promise.all([db.stats(), db.getState('autopilot'), ines.questionsOuvertes().catch(() => []), db.listProspects({ statut: 'repondu', light: true, limit: 200 }).then((l) => l.filter((p) => !suivie(p)).length),
+    db.countProspects({ statut: 'a_appeler' }).catch(() => 0), resteDuJour(settings.linkedinDaily).catch(() => null)]);
   const aFaire = [
     sansSuite ? `${plural(sansSuite, 'réponse attend', 'réponses attendent')} ta suite (Suivi › Conversations)` : null,
     stats.aValider ? `${plural(stats.aValider, 'message attend', 'messages attendent')} ta relecture (À valider)` : null,
     questions.length ? `${plural(questions.length, 'question d\'Inès', 'questions d\'Inès')} sans réponse` : null,
     stats.erreurs ? `${plural(stats.erreurs, 'fiche en erreur', 'fiches en erreur')} (Suivi › Erreurs)` : null,
+    appels ? `${plural(appels, 'entreprise à appeler', 'entreprises à appeler')} (À appeler)` : null,
+    li?.reste ? `LinkedIn : ${plural(li.faites, 'invitation envoyée', 'invitations envoyées')} aujourd'hui sur ${settings.linkedinDaily} prévues, ${plural(li.cibles, 'profil prêt', 'profils prêts')} (onglet LinkedIn)` : null,
     ap.pausedReason ? `Autopilote en pause : ${ap.pausedReason}` : !ap.running ? 'Autopilote arrêté' : null,
   ].filter(Boolean);
   await sendEmail({
@@ -135,5 +139,5 @@ export async function ronde({ local, settings, baseUrl = '' }) {
   }
   // Le travail de relais ensuite (relire et valider ce qui est sans risque, poser les questions) : c'est la partie
   // longue ; si elle est coupée en route, les alertes et le bilan sont déjà passés.
-  await ines.travail().catch((err) => db.activity('superviseur', `Ronde interrompue : ${err.message.slice(0, 120)}`, 'error'));
+  await ines.travail({ baseUrl }).catch((err) => db.activity('superviseur', `Ronde interrompue : ${err.message.slice(0, 120)}`, 'error'));
 }

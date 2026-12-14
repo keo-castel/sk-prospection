@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Empty, ScorePill, copy, linkedinSearchUrl } from '../ui.jsx';
 
+// Pourquoi ce profil passe en premier (voir server/linkedin.js).
+const RANG = { 0: 'A déjà reçu notre e-mail', 1: 'Dans la liste « À appeler »', 2: 'Message en attente d\'envoi', 3: 'Joignable seulement par LinkedIn' };
+
 // LinkedIn en semi-automatique : l'outil prépare, tu cliques. Aucun robot ne touche à ton compte.
 export default function LinkedIn({ rules, notify, refresh }) {
   const [data, setData] = useState(null);
@@ -51,7 +54,11 @@ export default function LinkedIn({ rules, notify, refresh }) {
             <tbody>
               {data.aInviter.slice(0, Math.max(left, 5)).map((p) => (
                 <tr key={p.id}>
-                  <td><b>{p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '—'}</b><div className="small">{p.dirigeant?.qualite}</div></td>
+                  <td>
+                    <b>{p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '—'}</b><div className="small">{p.dirigeant?.qualite}</div>
+                    {RANG[p.linkedin_rang] && <div className="small faint">{RANG[p.linkedin_rang]}</div>}
+                    {p.linkedin_douteux && <div className="small" style={{ color: 'var(--amber, #b7791f)' }} title="Le nom du dirigeant n'apparaît pas dans l'adresse du profil">Profil à vérifier avant d'inviter</div>}
+                  </td>
                   <td>{p.nom}<div className="small">{p.ville} · <ScorePill score={p.score} temperature={p.temperature} /></div></td>
                   <td className="small" style={{ maxWidth: 420 }}>{p.linkedin_note}</td>
                   <td>

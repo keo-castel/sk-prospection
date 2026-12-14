@@ -216,6 +216,32 @@ export async function checkInbox(prospects, { client = null } = {}) {
   return { replies, bounces };
 }
 
+// As-tu déjà écrit à cette adresse depuis « depuis » ? On regarde le dossier des messages envoyés de la boîte (les
+// e-mails partis par le QG y sont aussi rangés). true / false ; null si la boîte ou le dossier ne peut pas être lu :
+// dans le doute, Inès n'envoie rien seule.
+export async function dejaEcrit(email, depuis, { client = null } = {}) {
+  if ((!client && !imapConfigured()) || !email) return null;
+  client ||= imapClient();
+  await client.connect();
+  try {
+    const envoyes = (await client.list()).find((b) => b.specialUse === '\\Sent');
+    if (!envoyes) return null;
+    const lock = await client.getMailboxLock(envoyes.path);
+    try {
+      const uids = (await client.search({ to: email, since: new Date(depuis) }, { uid: true })) || [];
+      if (!uids.length) return false;
+      // Lecture complète avant de conclure (on ne coupe pas une lecture IMAP en cours) ; « since » est au jour près.
+      const dates = [];
+      for await (const msg of client.fetch(uids, { internalDate: true }, { uid: true })) dates.push(new Date(msg.internalDate));
+      return dates.some((d) => d > new Date(depuis));
+    } finally {
+      lock.release();
+    }
+  } finally {
+    await client.logout().catch(() => {});
+  }
+}
+
 // Test de connexion à la boîte de réception (Réglages → Tester les connexions).
 export async function verifyImap() {
   if (!imapConfigured()) throw new Error('IMAP non configuré');

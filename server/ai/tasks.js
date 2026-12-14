@@ -113,7 +113,7 @@ export async function suggestReply(p, reponseProspect) {
   if (!aiReady()) throw new Error("Aucune IA configurée : ajoute une clé dans .env pour les suggestions de réponse.");
   const prix = Object.entries(settings.prix).filter(([, v]) => v).map(([k, v]) => `${OFFRES[k].label} : ${v}`).join(' ; ');
   const r = await generateJSON({ tache: 'reponse',
-    system: `${SYSTEM}\n\nCette fois, le prospect a répondu. Tu proposes une réponse courte (40 à 100 mots), qui répond à sa question ou à son objection et propose un créneau d'appel précis (deux choix). Si le prospect dit non ou stop : remercie poliment, une phrase, sans insister.`,
+    system: `${SYSTEM}\n\nCette fois, le prospect a répondu. Tu proposes une réponse courte (40 à 100 mots), qui répond à sa question ou à son objection et propose un appel. ${settings.disponibilites?.trim() ? `Pour l'appel, propose deux créneaux pris uniquement dans ces disponibilités : ${settings.disponibilites.trim()}.` : "Ne propose aucun jour ni aucune heure précis (nos disponibilités ne sont pas connues) : demande-lui le meilleur moment pour l'appeler et le numéro où le joindre."} Si le prospect dit non ou stop : remercie poliment, une phrase, sans insister.`,
     prompt: `${facts(p)}\n\nNotre premier message :\n${p.message}\n\nSa réponse :\n"""${reponseProspect}"""\n\n${prix ? `Nos prix indicatifs (ne les donne que s'il les demande) : ${prix}` : "Nos prix ne sont pas fixés : s'il les demande, explique qu'ils dépendent du besoin et que l'appel sert à chiffrer."}\nSignature à utiliser : ${signature(settings.sender)}`,
     schema: {
       type: 'object',

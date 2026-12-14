@@ -1,0 +1,48 @@
+// LinkedIn (semi-automatique) : qui inviter, dans quel ordre, et quels profils vérifier avant de cliquer.
+// Le QG ne touche jamais au compte LinkedIn : il prépare la liste, Kéo envoie les invitations à la main.
+import * as db from './db.js';
+
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-z]/g, '');
+
+// Ordre de priorité : une entreprise qui a déjà reçu notre e-mail reconnaît le nom (l'invitation renforce le contact),
+// puis celles qu'on va appeler, puis celles dont le message attend son tour, enfin celles qu'on ne peut joindre que
+// par LinkedIn. Les autres fiches écartées ne sont pas des cibles.
+const RANG = { envoye: 0, relance: 0, a_appeler: 1, approuve: 2, a_valider: 2 };
+const LINKEDIN_SEULEMENT = /LinkedIn seulement/i;
+export function rangLinkedin(p) {
+  if (p.statut in RANG) return RANG[p.statut];
+  if (p.statut === 'ecarte') return LINKEDIN_SEULEMENT.test(p.raison_ecart || '') ? 3 : null;
+  return 4;
+}
+
+// Profil à vérifier : le nom de famille du dirigeant n'apparaît pas dans l'adresse du profil (« /in/htut »),
+// ou l'adresse n'est pas celle d'un profil. Les accents encodés (« br%C3%A9ville ») sont décodés avant de comparer.
+export function profilDouteux(p) {
+  const url = String(p.linkedin_url || '');
+  const m = url.match(/linkedin\.com\/in\/([^/?#]+)/i);
+  if (!m) return true;
+  let slug = m[1];
+  try { slug = decodeURIComponent(slug); } catch { /* adresse mal encodée : on compare telle quelle */ }
+  slug = norm(slug);
+  const parties = String(p.dirigeant?.nom || '').split(/[\s-]+/).map(norm).filter((x) => x.length >= 3);
+  if (!parties.length) return true;
+  return !parties.some((x) => slug.includes(x));
+}
+
+// Profils à inviter, dans l'ordre : priorité, profils sûrs avant les douteux, puis score.
+export async function aInviter({ limit = 100 } = {}) {
+  const fiches = await db.listProspects({ linkedin_statut: 'a_inviter', statut: db.STATUTS.filter((x) => !['stop', 'refuse', 'signe', 'erreur'].includes(x)), order: 'score', light: true, limit: 1000 });
+  return fiches
+    .map((p) => ({ ...p, linkedin_rang: rangLinkedin(p), linkedin_douteux: profilDouteux(p) }))
+    .filter((p) => p.linkedin_rang !== null)
+    .sort((a, b) => a.linkedin_rang - b.linkedin_rang || (a.linkedin_douteux ? 1 : 0) - (b.linkedin_douteux ? 1 : 0) || (b.score || 0) - (a.score || 0))
+    .slice(0, limit);
+}
+
+// Pour le résumé du soir : combien d'invitations restent à faire aujourd'hui.
+export async function resteDuJour(objectif) {
+  const [cibles, invites] = await Promise.all([aInviter({ limit: 1000 }), db.listProspects({ linkedin_statut: 'invite', light: true, limit: 300 })]);
+  const jour = new Date().toISOString().slice(0, 10);
+  const faites = invites.filter((p) => (p.linkedin_invite_at || '').startsWith(jour)).length;
+  return { cibles: cibles.length, faites, reste: Math.min(cibles.length, Math.max(0, (+objectif || 0) - faites)) };
+}

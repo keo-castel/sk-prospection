@@ -40,8 +40,8 @@ export async function emailCap(s) {
   return s.warmup ? Math.min(s.dailyCap, 10 + 5 * (await db.sendingDays())) : s.dailyCap;
 }
 
-// File d'attente des premiers e-mails : combien de jours d'envoi représente-t-elle ? Les relances partent en priorité
-// (2 par conversation) : en régime normal, un tiers du plafond va aux nouveaux messages.
+// File d'attente des premiers e-mails : combien de jours d'envoi représente-t-elle ? Chaque conversation appelle
+// 2 relances : un tiers du plafond est réservé aux nouveaux messages (PART_PREMIERS), le reste aux relances.
 export const JOURS_DE_FILE = 5;
 export async function fileAttente(s) {
   const [enAttente, cap] = await Promise.all([db.countProspects({ statut: 'approuve' }), emailCap(s)]);
@@ -162,6 +162,7 @@ async function premierEnvoi(p, { force = false } = {}) {
   }
   const r = await sendEmail({ to: p.email, subject: p.objet, text: p.message, senderName: senderName(s) });
   await db.countSend('email');
+  await db.countSend('premier');
   await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `E-mail envoyé à ${p.email}`);
   await db.log(`E-mail envoyé à ${p.nom} (${p.email})`);
   await db.activity('facteur', `E-mail envoyé à ${p.nom} ✉️`);
@@ -251,7 +252,7 @@ const recentlyTested = (p) => p.test_at && Date.now() - new Date(p.test_at) < 20
 // Adresse e-mail perdue (revenue en erreur, ou qui n'était pas celle de l'entreprise) : si l'on a un téléphone, la fiche
 // passe dans « À appeler » avec son script ; sinon elle reste en erreur, à corriger. Dans les deux cas, corriger
 // l'adresse (sur la fiche ou à l'appel) permettra de renvoyer le premier message depuis le début.
-async function versLeTelephone(p, motif, extra = {}) {
+export async function versLeTelephone(p, motif, extra = {}) {
   const tel = p.telephone || (p.phones || [])[0];
   if (tel) {
     const s = await db.settings();
@@ -270,21 +271,27 @@ const ilYa = (jours, now = new Date()) => new Date(now - jours * 86400_000).toIS
 export const SUIVI_JOURS = 60;
 const enPause = (p) => p.pas_avant && new Date(p.pas_avant) > Date.now();
 
-// Prochaine action : relances dues d'abord (elles ont plus de chances d'aboutir), puis premiers e-mails, puis SMS.
+// Part du plafond quotidien réservée aux premiers e-mails : un envoi sur trois (chaque conversation appelle ensuite
+// 2 relances, c'est le rythme qui les écoule sans retard). Sans elle, les relances dues prenaient tout le plafond
+// certains jours, et plus aucune nouvelle entreprise n'était contactée.
+export const PART_PREMIERS = 1 / (1 + RELANCE_JOURS.length);
+
+// Prochaine action : les premiers e-mails tant qu'ils n'ont pas eu leur part du jour, sinon les relances dues
+// (la plus en retard d'abord), puis les premiers e-mails restants, puis les SMS.
 export async function nextAction() {
   const s = await db.settings();
-  const emailRoom = (await db.sentToday('email')) < (await emailCap(s));
+  const [envoyes, premiers, cap] = await Promise.all([db.sentToday('email'), db.sentToday('premier'), emailCap(s)]);
+  const emailRoom = envoyes < cap;
+  // Les meilleurs scores partent en premier.
+  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p) && !p.date_envoi);
+  const premier = emailRoom ? approved.find((p) => p.canal === 'email') : null;
+  if (premier && premiers < Math.ceil((envoyes + 1) * PART_PREMIERS)) return { type: 'email', p: premier };
   if (emailRoom && s.autoRelance) {
     const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(RELANCE_JOURS[0]), light: true, order: 'date_envoi', asc: true, limit: 10000 });
     const r = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p) && !enPause(p));
     if (r) return { type: 'relance', p: r };
   }
-  // Les meilleurs scores partent en premier.
-  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p) && !p.date_envoi);
-  if (emailRoom) {
-    const e = approved.find((p) => p.canal === 'email');
-    if (e) return { type: 'email', p: e };
-  }
+  if (premier) return { type: 'email', p: premier };
   if (s.sms && smsConfigured() && (await db.sentToday('sms')) < s.smsDailyCap) {
     const m = approved.find((p) => p.canal === 'sms');
     if (m) return { type: 'sms', p: m };
@@ -300,9 +307,9 @@ export async function syncInbox({ client = null } = {}) {
   const suivi = { envoye_apres: ilYa(SUIVI_JOURS), light: true, order: 'date_envoi', limit: 10000 };
   const [enCours, arretees] = await Promise.all([
     db.listProspects({ ...suivi, statut: ['envoye', 'relance'] }),
-    db.listProspects({ ...suivi, statut: ['stop', 'erreur'], a_repondu: false }),
+    db.listProspects({ ...suivi, statut: ['stop', 'erreur', 'a_appeler'], a_repondu: false }),
   ]);
-  const watched = [...enCours, ...arretees.filter((p) => (p.statut === 'stop' ? p.fin_sequence : !p.bounce))]
+  const watched = [...enCours, ...arretees.filter((p) => (p.statut === 'erreur' ? !p.bounce : p.fin_sequence))]
     .filter((p) => p.email && p.canal !== 'sms');
   if (watched.length) await db.activity('standardiste', `Je relève le courrier (${watched.length} conversations en cours)…`);
   const { replies, bounces } = await checkInbox(watched, { client });
@@ -320,7 +327,7 @@ export async function syncInbox({ client = null } = {}) {
   }
   for (const id of bounces) {
     // Une conversation déjà terminée (fin de séquence) n'a plus rien à envoyer : l'erreur n'y change rien.
-    if (watched.find((x) => x.id === id)?.statut === 'stop') continue;
+    if (watched.find((x) => x.id === id)?.fin_sequence) continue;
     const p = await db.getProspect(id);
     if (p) await versLeTelephone(p, 'E-mail revenu en erreur (adresse invalide)', { erreur: 'E-mail non distribué (adresse invalide)', bounce: true });
   }
@@ -337,6 +344,21 @@ export async function syncInbox({ client = null } = {}) {
     await stop(`${Math.round(rate * 100)} % des derniers e-mails sont revenus en erreur : vérifie la qualité des adresses avant de reprendre`);
   }
   return { replies: replies.length, bounces: bounces.length };
+}
+
+// Trois e-mails sans réponse : si l'on a un téléphone (et que le réglage le permet), la fiche passe dans « À appeler »
+// avec un script de rappel (« je vous ai écrit il y a quelques semaines ») ; sinon la conversation s'arrête là.
+// Dans les deux cas, une réponse tardive à l'e-mail reste lue.
+export async function finDeSequence(p, s) {
+  const full = await db.getProspect(p.id);
+  if (!full) return;
+  const tel = full.telephone || (full.phones || [])[0];
+  if (s.appelApresSequence !== false && tel) {
+    await db.updateProspect(full.id, { statut: 'a_appeler', fin_sequence: true, telephone: tel, script_appel: callScript({ ...full, fin_sequence: true }, s.sender) }, 'Sans réponse après 2 relances : passe dans « À appeler »');
+    await db.activity('standardiste', `${full.nom} n'a pas répondu à nos 3 e-mails : je l'ajoute aux appels (${tel})`);
+  } else {
+    await db.updateProspect(full.id, { statut: 'stop', fin_sequence: true }, 'Sans réponse après 2 relances');
+  }
 }
 
 // ---------- Un tour ----------
@@ -486,7 +508,7 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
 
   // Fin de séquence : plus de réponse après la dernière relance. La conversation reste suivie (réponse tardive).
   const finies = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(STOP_APRES_JOURS, now), envoye_apres: ilYa(SUIVI_JOURS, now), light: true, order: 'date_envoi', asc: true, limit: 10000 });
-  for (const p of finies) if (doitStopper(p, now)) await db.updateProspect(p.id, { statut: 'stop', fin_sequence: true }, 'Sans réponse après 2 relances');
+  for (const p of finies) if (doitStopper(p, now)) await finDeSequence(p, s);
 
   await sendStep(s, now);
   if (jobs) await processJobs({ deadline });

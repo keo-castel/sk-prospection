@@ -18,6 +18,8 @@ export const DEFAULT_SETTINGS = {
   dryRun: false,
   autoApprove: true,
   autoRelance: true,
+  // Trois e-mails sans réponse et un téléphone connu : la fiche passe dans « À appeler » (script de rappel).
+  appelApresSequence: true,
   // Montée en charge (délivrabilité) : 10 e-mails le premier jour d'envoi, +5 par jour, jusqu'à dailyCap.
   warmup: true,
   dailyCap: 40,
@@ -39,6 +41,9 @@ export const DEFAULT_SETTINGS = {
   minScore: 30,
   hunt: { secteurs: ['maconnerie', 'electricite', 'plomberie', 'agence_immo'], zones: ['76'], tranches: TRANCHES_DEFAUT, max: 25 },
   dailyHunt: { enabled: true, hour: 8, adaptee: true },
+  // Disponibilités pour un appel, proposées dans les réponses aux prospects (ex. « mardi et jeudi, 14 h–17 h »).
+  // Vide : les réponses demandent au prospect son meilleur moment, sans inventer de créneau.
+  disponibilites: '',
   // Prix affichés dans Closing (laissés vides tant que SK Automation ne les a pas fixés).
   prix: { site: '', crm: '', automation: '' },
   // Alertes graves et résumé du soir par e-mail (adresse vide : la boîte d'envoi elle-même).
@@ -199,6 +204,7 @@ export const activities = (after = 0, limit = 80) => store().logList(limit, { af
 export const sentToday = (canal = 'email') => store().sendGet(today(), canal);
 export const countSend = (canal = 'email') => store().sendInc(today(), canal);
 export const sendingDays = () => store().sendDays(today());
+export const sentOn = (day, canal = 'email') => store().sendGet(day, canal);
 
 // ---------- File de travail & verrous ----------
 export const addJobs = (items) => store().jobsAdd(items);

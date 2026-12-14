@@ -27,7 +27,7 @@ function Question({ q, notify, onDone }) {
         <div className="row"><Pill tone={q.urgence === 'haute' ? 'red' : 'copper'}>{TYPES[q.type] || q.type}</Pill><span className="small">{fmtTime(q.created_at)}</span></div>
       </div>
       <h3 className="h3" style={{ margin: '10px 0 6px' }}>{q.titre}</h3>
-      {q.detail && <p className="small" style={{ lineHeight: 1.6, margin: '0 0 10px' }}>{q.detail}</p>}
+      {q.detail && <p className="small" style={{ lineHeight: 1.6, margin: '0 0 10px', whiteSpace: 'pre-line' }}>{q.detail}</p>}
       {editable && (
         <div className="stack" style={{ gap: 8 }}>
           {objet && <input value={objet} onChange={(e) => setObjet(e.target.value)} />}
@@ -87,8 +87,13 @@ export default function Ines({ notify, refresh }) {
           <label className="check"><input type="checkbox" checked={r.corrigerMessages} onChange={(e) => setR({ corrigerMessages: e.target.checked })} /> Corriger une phrase douteuse avant d'approuver</label>
           <label className="check"><input type="checkbox" checked={r.classerRefus} onChange={(e) => setR({ classerRefus: e.target.checked })} /> Classer les « stop » et les « pas intéressé » (sans leur répondre)</label>
           <label className="check"><input type="checkbox" checked={!!r.lancerProjets} onChange={(e) => setR({ lancerProjets: e.target.checked })} /> Lancer Karim seule quand le cahier des charges est prêt et l'acompte payé</label>
-          <label className="check"><input type="checkbox" checked={r.notifierEmail} onChange={(e) => setR({ notifierEmail: e.target.checked })} /> M'écrire quand c'est urgent (prospect intéressé, paiement en retard)</label>
-          <p className="small">Elle te demande toujours avant de répondre à un prospect, de relancer un devis, d'émettre une facture ou de réclamer un paiement.</p>
+          <label className="check"><input type="checkbox" checked={!!r.repondreSansMoi} onChange={(e) => setR({ repondreSansMoi: e.target.checked })} /> Répondre seule à un prospect intéressé ou qui pose une question, si je n'ai rien dit en 2 h (jamais si je lui ai déjà répondu)</label>
+          <label className="check"><input type="checkbox" checked={!!r.telephoneSiAdresse} onChange={(e) => setR({ telephoneSiAdresse: e.target.checked })} /> Passer dans « À appeler » les fiches dont l'adresse n'est pas celle de l'entreprise</label>
+          <label className="check"><input type="checkbox" checked={!!r.relancerDevis} onChange={(e) => setR({ relancerDevis: e.target.checked })} /> Relancer une fois un devis resté 5 jours sans signature</label>
+          <label className="check"><input type="checkbox" checked={!!r.rappelerPaiements} onChange={(e) => setR({ rappelerPaiements: e.target.checked })} /> Envoyer le premier rappel d'une facture en retard</label>
+          <label className="check"><input type="checkbox" checked={!!r.monterPlafond} onChange={(e) => setR({ monterPlafond: e.target.checked })} /> Ajuster chaque semaine le plafond d'e-mails (+5 jusqu'à 50 si presque rien ne revient en erreur)</label>
+          <label className="check"><input type="checkbox" checked={r.notifierEmail} onChange={(e) => setR({ notifierEmail: e.target.checked })} /> M'écrire quand c'est urgent (prospect intéressé, réponse qu'elle va envoyer, paiement en retard)</label>
+          <p className="small">Elle te demande toujours avant de répondre à une objection, de relancer un devis une deuxième fois, d'émettre une facture ou de lancer un projet (sauf réglage ci-dessus).</p>
           {v.traitees.length > 0 && (
             <>
               <p className="eyebrow" style={{ margin: '8px 0 0' }}>Tes dernières réponses</p>

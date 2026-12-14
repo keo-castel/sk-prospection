@@ -136,7 +136,7 @@ test('mode test : l\'e-mail arrive dans notre boîte, le prospect ne reçoit rie
   await db.updateSettings({ dryRun: false });
 });
 
-test('relance J+4 : même fil (Re:), puis arrêt automatique après 2 relances sans réponse', async () => {
+test('relance J+4 : même fil (Re:), puis rappel téléphonique après 2 relances sans réponse', async () => {
   const p = (await db.listProspects({ siren: '222222222' }))[0];
   await db.updateProspect(p.id, { date_envoi: new Date(Date.now() - 5 * 86400000).toISOString() });
   await db.setState('autopilot', { nextAt: 0 });
@@ -147,7 +147,12 @@ test('relance J+4 : même fil (Re:), puis arrêt automatique après 2 relances s
   assert.equal((await db.getProspect(p.id)).statut, 'relance');
   await db.updateProspect(p.id, { date_envoi: new Date(Date.now() - 18 * 86400000).toISOString(), relances: [{}, {}] });
   await autopilot.tick();
-  assert.equal((await db.getProspect(p.id)).statut, 'stop');
+  // Un téléphone est connu : la fiche passe dans « À appeler » avec un script qui rappelle nos e-mails.
+  const fin = await db.getProspect(p.id);
+  assert.equal(fin.statut, 'a_appeler');
+  assert.ok(fin.fin_sequence);
+  assert.match(fin.script_appel, /Je vous ai envoyé un e-mail il y a quelques semaines/);
+  assert.match(fin.script_appel, /je ne vous relancerai pas/);
 });
 
 test('stop manuel : adresse ajoutée à la liste d\'opposition', async () => {

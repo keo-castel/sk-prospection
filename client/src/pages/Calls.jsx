@@ -20,7 +20,8 @@ export default function Calls({ rules, notify, refresh }) {
 
   const load = useCallback(async () => {
     const l = await api.get('/prospects?statut=a_appeler&limit=1000');
-    l.sort((a, b) => (b.score || 0) - (a.score || 0));
+    // D'abord les entreprises qui ont déjà reçu nos e-mails (elles connaissent notre nom), puis par score.
+    l.sort((a, b) => (b.fin_sequence ? 1 : 0) - (a.fin_sequence ? 1 : 0) || (b.score || 0) - (a.score || 0));
     setList(l);
     if (l[0]) setSel(await api.get(`/prospects/${l[0].id}`)); else setSel(null);
   }, []);
@@ -47,7 +48,7 @@ export default function Calls({ rules, notify, refresh }) {
     <div className="stack" style={{ gap: 18 }}>
       <div>
         <h1 className="title">À appeler</h1>
-        <p className="subtitle">Beaucoup d'artisans n'affichent qu'un téléphone. Le script reprend ce que l'audit a trouvé ; s'ils préfèrent un e-mail, note l'adresse et l'e-mail part tout seul.</p>
+        <p className="subtitle">Les entreprises sans e-mail, celles dont l'e-mail est revenu, et celles qui n'ont pas répondu à nos 3 e-mails (en tête de liste). Le script reprend ce que l'audit a trouvé ; s'ils préfèrent un e-mail, note l'adresse et l'e-mail part tout seul.</p>
       </div>
       {!list.length ? <Empty>Aucun appel en attente.</Empty> : (
         <div className="split liste-detail">
@@ -56,6 +57,8 @@ export default function Calls({ rules, notify, refresh }) {
               <div key={p.id} className={`item ${sel?.id === p.id ? 'on' : ''}`} onClick={() => open(p.id)}>
                 <div className="row between"><span className="name">{p.nom}</span><ScorePill score={p.score} temperature={p.temperature} /></div>
                 <div className="small">{p.telephone || 'pas de numéro'} · {p.ville}</div>
+                {p.fin_sequence && <div className="small faint">Rappel : 3 e-mails restés sans réponse</div>}
+                {p.bounce && <div className="small faint">E-mail revenu : demander la bonne adresse</div>}
                 {(p.appels || []).length > 0 && <div className="small faint">{p.appels.length} appel(s), dernier : {p.appels.at(-1).resultat}</div>}
               </div>
             ))}

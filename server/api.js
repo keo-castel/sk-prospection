@@ -14,6 +14,7 @@ import * as finances from './finances.js';
 import * as appels from './appels.js';
 import * as comptes from './comptes.js';
 import * as communication from './communication.js';
+import * as linkedin from './linkedin.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
@@ -71,7 +72,7 @@ route('GET', '/status', async () => {
 // ---------- LinkedIn ----------
 route('GET', '/linkedin', async () => {
   const [aInviter, connectes, invites, sansProfil, s] = await Promise.all([
-    db.listProspects({ linkedin_statut: 'a_inviter', statut: db.STATUTS.filter((x) => !['stop', 'refuse', 'signe', 'erreur'].includes(x)), order: 'score', light: true, limit: 100 }),
+    linkedin.aInviter({ limit: 100 }),
     db.listProspects({ linkedin_statut: 'connecte', light: true, limit: 200 }),
     db.listProspects({ linkedin_statut: 'invite', light: true, limit: 300 }),
     db.listProspects({ has_linkedin: false, statut: db.STATUTS.filter((x) => !['stop', 'refuse', 'ecarte'].includes(x)), light: true, limit: 150 }),
@@ -261,7 +262,8 @@ route('POST', '/prospects/:id/appel', async ({ params, body }) => {
   if (resultat === 'email' && email) {
     // Premier e-mail perdu (revenu, ou parti à une adresse qui n'était pas la sienne) : on repart de zéro avec la bonne
     // adresse, sinon l'envoi serait refusé comme « déjà envoyé ».
-    const reprise = p.bounce || p.adresse_hors ? { date_envoi: null, relances: [], bounce: false, adresse_hors: null, rebond_corrige: false, erreur: null } : {};
+    // Même chose après trois e-mails restés sans réponse : la personne a demandé un e-mail, c'est un nouveau départ.
+    const reprise = p.bounce || p.adresse_hors || p.fin_sequence ? { date_envoi: null, relances: [], bounce: false, adresse_hors: null, rebond_corrige: false, erreur: null, fin_sequence: false } : {};
     await db.updateProspect(p.id, { email, email_source: 'appel', emails: [email, ...(p.emails || [])], canal: 'email', ...reprise });
     return pipeline.refresh(p.id, { rewrite: true });
   }
