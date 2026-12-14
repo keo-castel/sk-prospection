@@ -1,0 +1,119 @@
+// Adresses qui ne sont pas celles de l'entreprise (exemple, médiateur, service, faute de frappe) et e-mails revenus :
+// le QG ne leur écrit plus, arrête les relances, et bascule la fiche sur le téléphone.
+// Sans réseau : boîte d'envoi factice, fausse boîte IMAP, stockage en mémoire, pas d'IA. Tous les noms sont inventés.
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+
+process.env.SMTP_HOST = 'json';
+process.env.SMTP_USER = 'contact@sk-automation.fr';
+process.env.SMTP_PASS = 'mdp-de-test-7f1a';
+for (const k of ['SUPABASE_URL', 'VITE_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'IMAP_HOST', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'TAVILY_API_KEY', 'BREVO_API_KEY']) delete process.env[k];
+const reel = globalThis.fetch;
+globalThis.fetch = async (url) => { throw new Error(`réseau coupé dans les tests : ${url}`); };
+test.after(() => { globalThis.fetch = reel; });
+
+let db; let api; let autopilot; let adresses; let rules; let site;
+const call = async (method, path, body = {}, query = {}) => {
+  const r = await api.handle({ method, path, body, query });
+  if (r.status >= 400) throw Object.assign(new Error(r.json.error), { status: r.status });
+  return r.json;
+};
+const jours = (n) => new Date(Date.now() - n * 86400_000).toISOString();
+const mail = (from, sujet, corps) => [`From: ${from}`, `Subject: ${sujet}`, 'Content-Type: text/plain; charset=UTF-8', '', corps].join('\r\n');
+function fauxImap(messages) {
+  return {
+    async connect() {}, async getMailboxLock() { return { release() {} }; }, async logout() {},
+    async search(q) { return q.or ? messages.filter((m) => /mailer-daemon/i.test(m.from)).map((m) => m.uid) : messages.map((m) => m.uid); },
+    async *fetch(uids, query) {
+      for (const m of messages) if (uids.includes(m.uid)) yield query.envelope ? { uid: m.uid, envelope: { from: [{ address: m.from }], date: new Date(m.date) } } : { uid: m.uid, source: Buffer.from(m.source) };
+    },
+    async fetchOne(uid) { const m = messages.find((x) => String(x.uid) === String(uid)); return m ? { source: Buffer.from(m.source) } : null; },
+  };
+}
+
+before(async () => {
+  db = await import('./db.js');
+  db.useStore((await import('./store/memory.js')).createMemoryStore(null));
+  api = await import('./api.js');
+  autopilot = await import('./autopilot.js');
+  adresses = await import('./adresses.js');
+  rules = await import('./rules.js');
+  site = await import('./site.js');
+  await db.updateSettings({ autoRelance: true, dryRun: false, sender: { nom: 'Kéo Test', societe: 'SK Automation', fonction: 'Fondateur', telephone: '0600000000', site: '', email: '' } });
+});
+
+test('adresses hors entreprise : exemple, médiateur, service et faute de frappe sont reconnus', () => {
+  const r = adresses.adresseHorsEntreprise;
+  for (const e of ['contact@ex.com', 'info@website.com', 'prenom.nom@valoris-exemple.fr', 'contact@votre-site.fr']) assert.equal(r(e), 'exemple', e);
+  for (const e of ['contact@medimmoconso.fr', 'contact@mediateur-conso-exemple.fr', 'contact@renovim-mediation.org']) assert.equal(r(e), 'mediateur', e);
+  for (const e of ['seo@agence-renovim.fr', 'dpd@valoris-exemple.fr', 'rgpd@valoris-exemple.fr']) assert.equal(r(e), 'service', e);
+  for (const e of ['contac@valoris-exemple.fr', 'contcat@valoris-exemple.fr', 'acceuil@valoris-exemple.fr']) assert.equal(r(e), 'faute', e);
+  // Adresses ordinaires : rien à redire (variantes courantes comprises).
+  for (const e of ['contact@valoris-exemple.fr', 'infos@valoris-exemple.fr', 'contacts@valoris-exemple.fr', 'accueil@valoris-exemple.fr',
+    'jean.martin@valoris-exemple.fr', 'contact@mediatheque-exemple.fr', 'commercial@valoris-exemple.fr']) assert.equal(r(e), null, e);
+});
+
+test('chasse : une adresse hors entreprise n\'est jamais retenue, la vraie passe devant', () => {
+  const classees = site.rankEmails(['contact@medimmoconso.fr', 'seo@agence-renovim.fr', 'contact@ex.com', 'bonjour@valoris-exemple.fr'], 'valoris-exemple.fr', null);
+  assert.deepEqual(classees, ['bonjour@valoris-exemple.fr']);
+});
+
+test('validateur : adresse hors entreprise bloquante pour de bon, autre domaine bloquant tant qu\'on n\'a pas confirmé', () => {
+  const base = { nom: 'Valoris', site: 'https://valoris-exemple.fr', audit: { domain: 'valoris-exemple.fr' }, email_source: 'site' };
+  const m = { objet: 'Le site de Valoris', corps: rules.buildMessage({ ...base, secteur: 'plomberie', besoins: ['pas_devis_en_ligne'] }, { nom: 'Kéo Test', societe: 'SK Automation' }).corps };
+  const sender = { nom: 'Kéo Test', societe: 'SK Automation' };
+  const v1 = rules.validateMessage(m, { ...base, email: 'contact@ex.com' }, { sender });
+  assert.ok(!v1.ok);
+  assert.ok(v1.fermes.some((l) => /exemple/.test(l)), 'adresse d\'exemple : erreur ferme');
+  const v2 = rules.validateMessage(m, { ...base, email: 'contact@partenaire-renovim.fr' }, { sender });
+  assert.ok(!v2.ok, 'adresse sur un autre domaine : plus de départ automatique');
+  assert.deepEqual(v2.derogeables, ['domaine_email']);
+  const v3 = rules.validateMessage(m, { ...base, email: 'contact@partenaire-renovim.fr', derogations: ['domaine_email'] }, { sender });
+  assert.ok(v3.ok, '« Approuver quand même » lève ce point');
+  const v4 = rules.validateMessage(m, { ...base, email: 'contact@valoris-exemple.fr' }, { sender });
+  assert.ok(v4.ok, v4.errors.join(' ; '));
+});
+
+test('relance : premier e-mail parti chez un médiateur, les relances s\'arrêtent et la fiche passe dans « À appeler »', async () => {
+  const p = await db.addProspect({ nom: 'Valoris Immo', email: 'contact@medimmoconso.fr', email_source: 'site', telephone: '01 23 45 67 89', canal: 'email', statut: 'envoye', date_envoi: jours(5), objet: 'Votre site', message: 'Bonjour' });
+  assert.equal(await autopilot.sendRelance(p), null, 'aucune relance ne part');
+  const apres = await db.getProspect(p.id);
+  assert.equal(apres.statut, 'a_appeler');
+  assert.equal(apres.adresse_hors, 'mediateur');
+  assert.match(apres.script_appel || '', /Présentation/);
+  await db.deleteProspect(p.id);
+});
+
+test('e-mail revenu : avec un téléphone la fiche passe dans « À appeler », sans téléphone elle reste en erreur', async () => {
+  const a = await db.addProspect({ nom: 'Renovim A', email: 'contact@renovim-a-exemple.fr', telephone: '01 23 45 67 80', canal: 'email', statut: 'envoye', date_envoi: jours(1) });
+  const b = await db.addProspect({ nom: 'Renovim B', email: 'contact@renovim-b-exemple.fr', canal: 'email', statut: 'envoye', date_envoi: jours(1) });
+  const client = fauxImap([
+    { uid: 1, from: 'mailer-daemon@googlemail.com', date: jours(0.5), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found: contact@renovim-a-exemple.fr') },
+    { uid: 2, from: 'mailer-daemon@googlemail.com', date: jours(0.4), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found: contact@renovim-b-exemple.fr') },
+  ]);
+  const r = await autopilot.syncInbox({ client });
+  assert.equal(r.bounces, 2);
+  const ra = await db.getProspect(a.id);
+  assert.equal(ra.statut, 'a_appeler');
+  assert.ok(ra.bounce, 'le retour compte toujours pour la sécurité de la boîte d\'envoi');
+  assert.match(ra.script_appel || '', /Présentation/);
+  const rb = await db.getProspect(b.id);
+  assert.equal(rb.statut, 'erreur');
+  assert.ok(rb.bounce);
+
+  // À l'appel, l'entreprise donne la bonne adresse : le premier message repartira depuis le début.
+  const apres = await call('POST', `/prospects/${a.id}/appel`, { resultat: 'email', email: 'bonjour@renovim-a-exemple.fr', notes: '' });
+  assert.ok(!apres.date_envoi, 'premier e-mail jamais arrivé : il repart');
+  assert.ok(!apres.bounce);
+  assert.equal(apres.email, 'bonjour@renovim-a-exemple.fr');
+  for (const p of [a, b]) await db.deleteProspect(p.id);
+});
+
+test('même entreprise : un mot de marque commun suffit, les mots du métier ne comptent pas', () => {
+  const m = adresses.memeEntreprise;
+  assert.ok(m('contact@valoris-btp.fr', 'valoris-etancheite.fr'), 'même marque, autre activité');
+  assert.ok(m('contact@kinagest-immobilier.com', 'kinagest-developpement.com'));
+  assert.ok(m('ag12@renovim21france.fr', 'renovim21-pontoise.com'), 'réseau de franchise');
+  assert.ok(!m('contact@immobilier-conseil.fr', 'conseil-immobilier-valoris.fr'), 'seuls des mots du métier en commun');
+  assert.ok(!m('contact@partenaire-renovim.fr', 'valoris-exemple.fr'));
+});

@@ -145,7 +145,7 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   // Site tapé ou corrigé à la main : c'est toi qui l'as choisi, il n'est plus « trouvé par la recherche ».
   if ('site' in patch && memeSite(patch.site) !== memeSite(p.site)) Object.assign(patch, { site_source: patch.site ? 'manuel' : null, relance_suspendue: null });
   // Nouvelle adresse après un rebond : le premier e-mail n'est jamais arrivé, il pourra repartir (« Remettre en file »).
-  if ('email' in patch && (patch.email || '').toLowerCase() !== (p.email || '').toLowerCase()) Object.assign(patch, { bounce: false, ...(p.bounce ? { rebond_corrige: true } : {}) });
+  if ('email' in patch && (patch.email || '').toLowerCase() !== (p.email || '').toLowerCase()) Object.assign(patch, { bounce: false, adresse_hors: null, ...(p.bounce || p.adresse_hors ? { rebond_corrige: true } : {}) });
   const touched = ['email', 'site', 'objet', 'message', 'sms', 'canal', 'telephone', 'linkedin_url'].some((k) => k in patch);
   await db.updateProspect(p.id, patch, statut ? `Statut → ${statut}` : touched ? 'Fiche modifiée' : null);
   const apres = touched ? await pipeline.refresh(p.id, { reaudit: 'site' in patch }) : await db.getProspect(p.id);
@@ -259,7 +259,10 @@ route('POST', '/prospects/:id/appel', async ({ params, body }) => {
   await db.updateProspect(p.id, { statut, appels, ...(resultat === 'rdv' ? { a_repondu: true } : {}) }, `Appel : ${resultat}`);
   // « Envoyez-moi un mail » : on récupère l'adresse et on prépare l'e-mail.
   if (resultat === 'email' && email) {
-    await db.updateProspect(p.id, { email, email_source: 'appel', emails: [email, ...(p.emails || [])], canal: 'email' });
+    // Premier e-mail perdu (revenu, ou parti à une adresse qui n'était pas la sienne) : on repart de zéro avec la bonne
+    // adresse, sinon l'envoi serait refusé comme « déjà envoyé ».
+    const reprise = p.bounce || p.adresse_hors ? { date_envoi: null, relances: [], bounce: false, adresse_hors: null, rebond_corrige: false, erreur: null } : {};
+    await db.updateProspect(p.id, { email, email_source: 'appel', emails: [email, ...(p.emails || [])], canal: 'email', ...reprise });
     return pipeline.refresh(p.id, { rewrite: true });
   }
   return db.getProspect(p.id);

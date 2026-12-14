@@ -63,16 +63,19 @@ test('même entreprise : domaine, sous-domaine ou même marque', () => {
 const sender = { nom: 'Kéo Castel', societe: 'SK Automation', fonction: 'Fondateur', telephone: '06 00 00 00 00', site: '' };
 const corps = `Bonjour,\n\nJ'ai regardé le site de Pierreval et ses agences. ${'Un texte assez long pour passer la règle de longueur du validateur. '.repeat(5)}\n\nKéo Castel\n\nSi vous ne souhaitez plus recevoir de message, répondez STOP.`;
 
-test('validateur : prestataire bloquant, adresse hors du site à vérifier', () => {
+test('validateur : prestataire et médiateur bloquants, adresse hors du site à confirmer', () => {
   const p = { nom: 'Pierreval', site: 'https://www.immo-pierreval.com/', email_source: 'site' };
   const prest = validateMessage({ objet: 'Vos agences', corps }, { ...p, email: 'service@linkeo.com' }, { sender });
   assert.equal(prest.ok, false);
   assert.match(prest.errors.join(), /prestataire/);
-  const hors = validateMessage({ objet: 'Vos agences', corps }, { ...p, email: 'contact@medimoconso.fr' }, { sender });
-  assert.ok(hors.ok, hors.errors.join(' ; '));
-  assert.match(hors.warnings.join(), /hors du site/, 'avertissement : pas d\'approbation automatique');
+  const mediateur = validateMessage({ objet: 'Vos agences', corps }, { ...p, email: 'contact@medimoconso.fr' }, { sender });
+  assert.equal(mediateur.ok, false);
+  assert.match(mediateur.fermes.join(), /médiateur/, 'adresse du médiateur cité dans les mentions légales : jamais');
+  const hors = validateMessage({ objet: 'Vos agences', corps }, { ...p, email: 'contact@autre-groupe-exemple.fr' }, { sender });
+  assert.equal(hors.ok, false, 'autre domaine : bloqué tant que ce n\'est pas confirmé');
+  assert.deepEqual(hors.derogeables, ['domaine_email']);
   const bon = validateMessage({ objet: 'Vos agences', corps }, { ...p, email: 'contact@immo-pierreval.com' }, { sender });
-  assert.ok(!bon.warnings.some((w) => /hors du site/.test(w)));
+  assert.ok(!bon.errors.some((w) => /hors du site/.test(w)));
   const saisie = validateMessage({ objet: 'Vos agences', corps }, { ...p, email: 'm.lebris@autre.fr', email_source: 'manuel' }, { sender });
-  assert.ok(!saisie.warnings.some((w) => /hors du site/.test(w)), 'adresse saisie à la main : pas d\'avertissement');
+  assert.ok(!saisie.errors.some((w) => /hors du site/.test(w)), 'adresse saisie à la main : rien à confirmer');
 });

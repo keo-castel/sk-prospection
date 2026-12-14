@@ -24,6 +24,57 @@ export function estPrestataire(email) {
   return !!host && PRESTATAIRES.some((d) => sousDomaineDe(host, d));
 }
 
+// Adresses qui ne sont pas celles d'une entreprise prospectée, même si elles figurent sur son site :
+//  - « exemple » : texte d'exemple d'un formulaire ou d'un modèle de site (contact@ex.com, info@website.com) ;
+//  - « mediateur » : médiateur de la consommation, que les mentions légales doivent citer (agences immobilières) ;
+//  - « service » : boîte d'un service qui ne répond pas aux propositions (protection des données, référencement) ;
+//  - « faute » : faute de frappe probable sur une adresse courante (contac@, contcat@).
+// Retourne la raison, ou null si l'adresse peut être celle de l'entreprise.
+const DOMAINES_EXEMPLE = new Set([
+  'ex.com', 'ex.fr', 'example.com', 'example.fr', 'example.org', 'example.net', 'exemple.com', 'exemple.fr',
+  'domain.com', 'domain.fr', 'domaine.com', 'domaine.fr', 'mondomaine.fr', 'mondomaine.com', 'votredomaine.fr',
+  'votredomaine.com', 'nomdedomaine.fr', 'nomdedomaine.com', 'yourdomain.com', 'website.com', 'site.com', 'site.fr',
+  'monsite.fr', 'monsite.com', 'votresite.fr', 'votresite.com', 'votre-site.fr', 'votre-site.com', 'yoursite.com',
+  'mysite.com', 'test.com', 'test.fr', 'email.com', 'email.fr', 'e-mail.com', 'mail.example', 'societe.fr',
+  'entreprise.fr', 'entreprise.com', 'company.com', 'acme.com', 'xxx.fr', 'xxx.com', 'localhost',
+]);
+const LOCAUX_EXEMPLE = /^(nom|prenom|prenom\.nom|nom\.prenom|votre|votrenom|vous|your|yourname|name|user|test|email|e-mail|adresse|exemple|example|xxx|john\.doe|jean\.dupont)@/;
+const MEDIATEURS = /(^|[.-])(medimmoconso|medimoconso|anmconso|mcpmediation|medicys|cm2c|cnpm|mediateur[a-z-]*|mediation[a-z-]*|[a-z-]*mediation)\./;
+const SERVICES = /^(dpo|dpd|rgpd|gdpr|privacy|cnil|seo|sea|referencement|webmaster|hostmaster|postmaster|abuse|noreply|no-reply)@/;
+const COURANTES = ['contact', 'accueil', 'info', 'bonjour', 'commercial', 'secretariat', 'agence', 'direction'];
+const VARIANTES = new Set(['infos', 'contacts', 'agences']);
+
+function unPres(a, b) {
+  // Distance d'édition égale à 1 (une lettre en trop, en moins, changée, ou deux lettres voisines échangées).
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  if (a.length === b.length) {
+    const diff = [...a].map((c, i) => (c !== b[i] ? i : -1)).filter((i) => i >= 0);
+    return diff.length === 1 || (diff.length === 2 && diff[1] === diff[0] + 1 && a[diff[0]] === b[diff[1]] && a[diff[1]] === b[diff[0]]);
+  }
+  const [court, long] = a.length < b.length ? [a, b] : [b, a];
+  for (let i = 0; i < long.length; i++) if (long.slice(0, i) + long.slice(i + 1) === court) return true;
+  return false;
+}
+
+export function adresseHorsEntreprise(email) {
+  const e = String(email || '').toLowerCase().trim();
+  const host = domaineEmail(e);
+  if (!host) return null;
+  const local = e.split('@')[0];
+  if (DOMAINES_EXEMPLE.has(host) || LOCAUX_EXEMPLE.test(e)) return 'exemple';
+  if (MEDIATEURS.test(`.${host}`)) return 'mediateur';
+  if (SERVICES.test(e)) return 'service';
+  if (local.length >= 4 && !VARIANTES.has(local) && COURANTES.some((c) => unPres(local, c))) return 'faute';
+  return null;
+}
+
+export const RAISONS_HORS_ENTREPRISE = {
+  exemple: "adresse d'exemple recopiée d'un formulaire ou d'un modèle de site, pas une vraie boîte",
+  mediateur: "adresse d'un médiateur de la consommation cité dans les mentions légales, pas de l'entreprise",
+  service: "boîte d'un service (données personnelles, référencement, technique) qui ne répond pas aux propositions",
+  faute: 'faute de frappe probable dans l\'adresse',
+};
+
 // Même entreprise ? Même domaine, sous-domaine, ou même nom de marque (francedebosselage.fr / .com,
 // fev-pointclim.fr / pointclim.fr, groupeericmey.com / eric-mey.com).
 export function memeEntreprise(email, siteDomaine) {
@@ -34,8 +85,24 @@ export function memeEntreprise(email, siteDomaine) {
   const marque = (x) => x.split('.').slice(0, -1).join('').replace(/[^a-z0-9]/g, '');
   const a = marque(host);
   const b = marque(d);
-  return a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a));
+  if (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a))) return true;
+  // Un mot distinctif en commun (costard-btp.fr / costard-etancheite.fr, axiom-immobilier.com / axiom-developpement.com,
+  // century21france.fr / century21-osmose.com) : même entreprise ou même réseau. Les mots du métier ne comptent pas.
+  const mots = (x) => x.split('.').slice(0, -1).join('-').split(/[^a-z]+/).filter((m) => m.length >= 5 && !MOTS_COMMUNS.has(m));
+  const ma = mots(host);
+  const mb = mots(d);
+  return ma.some((m) => b.includes(m)) || mb.some((m) => a.includes(m));
 }
+
+// Mots trop courants dans les noms de domaine pour désigner une entreprise précise.
+const MOTS_COMMUNS = new Set(['groupe', 'group', 'cabinet', 'agence', 'agences', 'immobilier', 'immobiliere', 'maison', 'maisons',
+  'energie', 'energies', 'france', 'paris', 'services', 'service', 'conseil', 'conseils', 'expert', 'experts', 'expertise',
+  'bureau', 'solutions', 'habitat', 'renovation', 'batiment', 'travaux', 'electricite', 'plomberie', 'chauffage', 'contact',
+  'infos', 'global', 'international', 'monsitemedia', 'wixsite', 'odoo', 'construction', 'constructions', 'etancheite',
+  'menuiserie', 'peinture', 'nettoyage', 'transport', 'transports', 'logistique', 'logistics', 'immo', 'patrimoine',
+  'courtage', 'assurance', 'assurances', 'comptable', 'comptables', 'expertcomptable', 'avocats', 'notaires', 'garage',
+  'automobile', 'auto', 'energy', 'home', 'house', 'homes', 'design', 'digital', 'media', 'communication', 'consulting',
+  'protection', 'securite', 'secure', 'climatisation', 'clim', 'solaire', 'nord', 'ouest', 'sud-est']);
 
 // Le domaine reçoit-il des e-mails ? true : oui ; false : sûrement pas (domaine inexistant, ni MX ni adresse, ou
 // « MX nul ») ; null : on ne sait pas (DNS en panne, délai dépassé) : on ne bloque alors rien.

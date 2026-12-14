@@ -1,7 +1,7 @@
 // Règles de prospection de SK Automation : besoins détectés, score, messages types, validateur, relances, script d'appel.
 // Tout est déterministe (pas d'IA ici) : l'outil marche même sans clé IA.
 import { secteurById, OFFRES } from './sectors.js';
-import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL } from './adresses.js';
+import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { dirigeantSur } from './sirene.js';
 import { siteDouteux } from './correspondance.js';
 
@@ -250,7 +250,7 @@ const citeMot = (texte, mot) => new RegExp(`(?<![a-z0-9])${mot.replace(/[.*+?^${
 
 // Contrôles que tu peux lever en approuvant « quand même » : ils portent sur le style. Les autres protègent l'envoi
 // lui-même (adresse, liste d'opposition, désinscription, champ oublié, signature) et ne se lèvent jamais.
-export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence']);
+export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence', 'domaine_email']);
 
 // Le détail cité vient-il vraiment du site ? (au moins 60 % de ses mots significatifs s'y retrouvent)
 export function groundedIn(detail, text) {
@@ -275,13 +275,19 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
     add('prestataire', !estPrestataire(p.email), estPrestataire(p.email)
       ? `Adresse d'un prestataire du site (${domaineEmail(p.email)}), pas de l'entreprise : chercher la bonne adresse ou passer en « À appeler »`
       : "Adresse de l'entreprise, pas d'un prestataire du site");
+    // Adresse d'exemple, de médiateur, de service ou mal tapée : jamais celle de l'entreprise, quoi qu'on approuve.
+    const hors = adresseHorsEntreprise(p.email);
+    add('adresse', !hors, hors
+      ? `${p.email} : ${RAISONS_HORS_ENTREPRISE[hors]}. Corrige l'adresse sur la fiche ou passe-la en « À appeler »`
+      : "Adresse plausible pour l'entreprise");
     // Adresse trouvée sur le site mais sur un autre domaine que celui du site : souvent une autre agence du groupe, un
-    // partenaire ou une faute de frappe. À vérifier avant envoi (pas d'approbation automatique).
+    // partenaire ou un tiers. Deux des quatre premiers e-mails revenus étaient dans ce cas. Bloque l'envoi tant que tu
+    // n'as pas confirmé (« Approuver quand même ») ou corrigé l'adresse ; une adresse saisie à la main passe.
     const siteDomaine = p.audit?.domain || (() => { try { return new URL(p.site).hostname.replace(/^www\./, ''); } catch { return null; } })();
-    if (p.email_source === 'site' && siteDomaine && !FREE_MAIL.test(p.email) && !estPrestataire(p.email)) {
+    if (p.email_source === 'site' && siteDomaine && !FREE_MAIL.test(p.email) && !estPrestataire(p.email) && !hors) {
       add('domaine_email', memeEntreprise(p.email, siteDomaine), memeEntreprise(p.email, siteDomaine)
         ? `Adresse sur le domaine du site (${siteDomaine})`
-        : `Adresse hors du site de l'entreprise (${domaineEmail(p.email)} ≠ ${siteDomaine}) : vérifier que c'est bien la sienne`, 'warning');
+        : `Adresse hors du site de l'entreprise (${domaineEmail(p.email)} ≠ ${siteDomaine}) : vérifie que c'est bien la sienne avant d'approuver`);
     }
   }
   // Site attribué par la recherche : si ce n'est pas celui de cette entreprise, l'adresse et le message visent quelqu'un

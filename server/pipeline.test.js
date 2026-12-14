@@ -125,7 +125,8 @@ test('mode test : l\'e-mail arrive dans notre boîte, le prospect ne reçoit rie
   await db.updateSettings({ dryRun: true });
   const sent = (await db.listProspects({ siren: '222222222' }))[0];
   const { id, ...rest } = sent;
-  const fake = await db.addProspect({ ...rest, siren: '999', email: 'contact@autre.fr', statut: 'approuve', date_envoi: null });
+  // Adresse saisie à la main : une autre entreprise, sans confirmation de domaine à demander.
+  const fake = await db.addProspect({ ...rest, siren: '999', email: 'contact@autre.fr', email_source: 'manuel', statut: 'approuve', date_envoi: null });
   await autopilot.sendFirst(fake);
   const last = mailer.sentForTests.at(-1);
   assert.equal(last.to[0].address, 'keo@sk-automation.fr');

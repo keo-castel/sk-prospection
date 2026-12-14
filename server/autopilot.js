@@ -5,14 +5,14 @@
 import * as db from './db.js';
 import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress } from './mailer.js';
 import { sendSms, smsConfigured } from './sms.js';
-import { relanceDue, relanceText, doitStopper, mobileOf, resigner, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
+import { relanceDue, relanceText, doitStopper, mobileOf, resigner, callScript, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
 import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
 import { traiterReponses } from './ines.js';
 import { demanderEtude } from './marche.js';
 import { aiInfo } from './ai/providers.js';
-import { domaineRecoitMails, domaineEmail } from './adresses.js';
+import { domaineRecoitMails, domaineEmail, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { siteDouteux } from './correspondance.js';
 
 const INBOX_EVERY_MS = 15 * 60_000;
@@ -202,6 +202,13 @@ async function relancer(p) {
   // te demande de confirmer le site ou de l'écarter. Adresse saisie à la main ou notée à l'appel : le destinataire
   // est le bon quel que soit le site, la relance part.
   if (p.relance_suspendue) return null;
+  // Premier message parti à une adresse qui n'est pas celle de l'entreprise (médiateur, exemple, faute de frappe) :
+  // l'entreprise ne l'a jamais reçu. On arrête les relances et on bascule sur le téléphone.
+  const hors = p.email_source === 'site' && adresseHorsEntreprise(p.email);
+  if (hors) {
+    await versLeTelephone(p, `Relances arrêtées : ${p.email} n'est pas l'adresse de l'entreprise (${RAISONS_HORS_ENTREPRISE[hors]})`, { adresse_hors: hors });
+    return null;
+  }
   if (siteDouteux(p) && !['manuel', 'appel'].includes(p.email_source)) {
     await db.updateProspect(p.id, { relance_suspendue: 'site' }, `Relances suspendues : le site trouvé (${p.audit.domain}) n'est sans doute pas celui de l'entreprise`);
     await db.log(`${p.nom} : relances suspendues, le site trouvé (${p.audit.domain}) n'est sans doute pas le sien. Ouvre la fiche pour confirmer le site ou l'écarter.`);
@@ -240,6 +247,21 @@ export function genreErreurEnvoi(err) {
 }
 
 const recentlyTested = (p) => p.test_at && Date.now() - new Date(p.test_at) < 20 * 3600_000;
+
+// Adresse e-mail perdue (revenue en erreur, ou qui n'était pas celle de l'entreprise) : si l'on a un téléphone, la fiche
+// passe dans « À appeler » avec son script ; sinon elle reste en erreur, à corriger. Dans les deux cas, corriger
+// l'adresse (sur la fiche ou à l'appel) permettra de renvoyer le premier message depuis le début.
+async function versLeTelephone(p, motif, extra = {}) {
+  const tel = p.telephone || (p.phones || [])[0];
+  if (tel) {
+    const s = await db.settings();
+    await db.updateProspect(p.id, { ...extra, statut: 'a_appeler', canal: 'appel', telephone: tel, script_appel: callScript(p, s.sender) }, `${motif} : passe dans « À appeler »`);
+    await db.activity('standardiste', `${p.nom} : ${motif.charAt(0).toLowerCase() + motif.slice(1)}. Je la mets dans la liste d'appels (${tel})`, 'error');
+  } else {
+    await db.updateProspect(p.id, { erreur: motif, ...extra, statut: 'erreur' }, motif);
+    await db.activity('standardiste', `${p.nom} : ${motif.charAt(0).toLowerCase() + motif.slice(1)}, et pas de téléphone. Corrige l'adresse sur la fiche`, 'error');
+  }
+}
 
 // Date d'il y a n jours (ISO), pour ne lire en base que les conversations concernées.
 const ilYa = (jours, now = new Date()) => new Date(now - jours * 86400_000).toISOString();
@@ -299,8 +321,8 @@ export async function syncInbox({ client = null } = {}) {
   for (const id of bounces) {
     // Une conversation déjà terminée (fin de séquence) n'a plus rien à envoyer : l'erreur n'y change rien.
     if (watched.find((x) => x.id === id)?.statut === 'stop') continue;
-    await db.updateProspect(id, { statut: 'erreur', erreur: 'E-mail non distribué (adresse invalide)', bounce: true }, 'E-mail revenu en erreur');
-    await db.activity('standardiste', 'Un e-mail est revenu (adresse invalide), je retire la fiche', 'error');
+    const p = await db.getProspect(id);
+    if (p) await versLeTelephone(p, 'E-mail revenu en erreur (adresse invalide)', { erreur: 'E-mail non distribué (adresse invalide)', bounce: true });
   }
   await db.setState('autopilot', { lastInbox: new Date().toISOString() });
   // Inès traite tout de suite les réponses (classe les refus, vous demande pour les intéressés).
