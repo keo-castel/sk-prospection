@@ -130,3 +130,13 @@ test('Zoé : posts de la semaine (sans IA, à partir des vrais constats), relect
   assert.equal((await call('GET', '/status')).communication.aRelire, 2);
   assert.equal(await communication.surveiller(), null, "sans IA, pas de fournée automatique");
 });
+
+test('Zoé : les pourcentages « des sites » se calculent sur les sites analysés, pas sur toutes les entreprises', async () => {
+  for (const p of await db.listProspects({ limit: 5000 })) await db.deleteProspect(p.id);
+  for (let i = 0; i < 3; i += 1) await db.addProspect({ nom: `Sansite ${i}`, statut: 'ecarte', besoins: ['pas_de_site'] });
+  await db.addProspect({ nom: 'Avec site A', statut: 'a_valider', site: 'https://site-a-exemple.fr', besoins: ['pas_avis', 'pas_devis_en_ligne'] });
+  await db.addProspect({ nom: 'Avec site B', statut: 'a_valider', site: 'https://site-b-exemple.fr', besoins: ['pas_avis'] });
+  const [post] = await communication.runPosts({ reseaux: ['linkedin'], nombre: 1 });
+  // 2 sites sur 2 sans avis : 100 %, et non 40 % (2 sur les 5 entreprises).
+  assert.match(post.texte, /100 % des sites d'entreprises que nous avons analysés/);
+});

@@ -47,21 +47,27 @@ export async function demanderPosts({ theme = '', reseaux = Object.keys(RESEAUX)
 
 // Matière première : ce que l'équipe a réellement vu et fait.
 async function matiere() {
-  const all = await db.listProspects({ light: true, limit: 2000 });
-  const audites = all.filter((p) => p.besoins);
-  const parBesoin = Object.entries(BESOINS).map(([id, b]) => ({ label: b.label, n: audites.filter((p) => p.besoins.includes(id)).length }))
+  const all = await db.listProspects({ light: true, limit: 5000 });
+  const analysees = all.filter((p) => Array.isArray(p.besoins));
+  const sansSite = analysees.filter((p) => p.besoins.includes('pas_de_site'));
+  // Les pourcentages « des sites » se calculent sur les sites réellement analysés, pas sur toutes les entreprises
+  // (avant : « 518 sites analysés » alors que 224 de ces entreprises n'avaient pas de site).
+  const audites = analysees.filter((p) => !p.besoins.includes('pas_de_site') && (p.site_domain || p.site));
+  const parBesoin = Object.entries(BESOINS).filter(([id]) => id !== 'pas_de_site').map(([id, b]) => ({ label: b.label, n: audites.filter((p) => p.besoins.includes(id)).length }))
     .filter((x) => x.n).sort((a, b) => b.n - a.n).slice(0, 5);
+  const pct = (n, d) => Math.round((n / d) * 100);
   const projets = ((await db.getState('projets')).list || []).filter((p) => p.statut === 'livre').slice(0, 5);
   const marche = await db.getState('marche');
   return [
-    audites.length ? `Sites d'entreprises analysés par l'équipe : ${audites.length}. Problèmes les plus fréquents : ${parBesoin.map((x) => `${x.label} (${Math.round((x.n / audites.length) * 100)} %)`).join(' ; ')}.` : null,
+    analysees.length ? `Chiffres cumulés depuis le début de la prospection (pas « cette semaine ») : ${analysees.length} entreprises étudiées, dont ${sansSite.length} sans site trouvé (${pct(sansSite.length, analysees.length)} %).` : null,
+    audites.length ? `Sites d'entreprises analysés par l'équipe : ${audites.length}. Problèmes les plus fréquents, en pourcentage de ces ${audites.length} sites : ${parBesoin.map((x) => `${x.label} (${pct(x.n, audites.length)} %)`).join(' ; ')}.` : null,
     projets.length ? `Projets livrés récemment (anonymes) : ${projets.map((p) => `${p.titre}`).join(' ; ')}.` : null,
     marche.resume ? `Étude de marché de Malik : ${String(marche.resume).slice(0, 600)}` : null,
   ].filter(Boolean).join('\n');
 }
 
 function modele(reseaux, faits) {
-  const m = /Problèmes les plus fréquents : ([^;.(]+) \((\d+) %\)/.exec(faits);
+  const m = /Problèmes les plus fréquents[^:]*: ([^;.(]+) \((\d+) %\)/.exec(faits);
   const constat = m ? `${m[2]} % des sites d'entreprises que nous avons analysés : ${m[1].toLowerCase()}.` : "Beaucoup de sites d'artisans ne permettent pas de demander un devis depuis un téléphone.";
   const base = [
     { angle: 'Le constat de la semaine', texte: `${constat}\n\nRésultat : des clients qui repartent chez le concurrent sans même appeler.\n\nLa bonne nouvelle, c'est que ça se corrige en quelques jours : une page claire, un formulaire de devis qui arrive directement dans votre boîte, une réponse automatique pour rassurer le client.\n\nEt chez vous, comment arrivent les demandes de devis ?`, visuel: 'Capture avant/après d\'un formulaire de devis sur téléphone' },
