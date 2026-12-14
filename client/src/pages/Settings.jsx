@@ -8,6 +8,7 @@ export default function Settings({ status, notify, refresh }) {
   const [newOpp, setNewOpp] = useState('');
   const [checks, setChecks] = useState(null);
   const [checking, setChecking] = useState(false);
+  const [couts, setCouts] = useState(null);
   const runChecks = async () => {
     setChecking(true);
     try { setChecks(await api.post('/check')); } catch (err) { notify(err.message, true); } finally { setChecking(false); }
@@ -16,6 +17,7 @@ export default function Settings({ status, notify, refresh }) {
   useEffect(() => {
     api.get('/settings').then(setS);
     api.get('/opposition').then(setOpp);
+    api.get('/ia/couts').then(setCouts).catch(() => {});
   }, []);
 
   const save = async (patch) => {
@@ -163,6 +165,51 @@ export default function Settings({ status, notify, refresh }) {
           </details>
         )}
       </div>
+
+      {couts && <CoutIA c={couts} />}
+    </div>
+  );
+}
+
+// Coût de l'IA calculé par le QG à chaque appel (jetons × grille officielle). La facture qui fait foi est dans la console Anthropic.
+const dollars = (v) => `${(v || 0).toFixed(2).replace('.', ',')} $`;
+const jourFr = (j) => new Date(`${j}T12:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+function CoutIA({ c }) {
+  const debutMois = c.depuis && !c.depuis.endsWith('-01');
+  const taux = c.site.essais ? Math.round((100 * c.site.succes) / c.site.essais) : null;
+  return (
+    <div className="card stack">
+      <p className="eyebrow" style={{ margin: 0 }}>Coût de l'IA</p>
+      <div className="signals">
+        <div>Aujourd'hui : <b>{dollars(c.aujourdhui)}</b></div>
+        <div>Ce mois-ci : <b>{dollars(c.mois)}</b>{debutMois ? ` (compté depuis le ${jourFr(c.depuis)})` : ''}</div>
+        {taux !== null && <div>Sites trouvés par l'IA : <b>{taux} %</b> ({c.site.succes} sur {c.site.essais} recherches ; 36 % début décembre)</div>}
+      </div>
+      {c.parTache.length > 0 ? (
+        <table className="small" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr style={{ textAlign: 'left' }}>
+              <th style={{ padding: '4px 6px 4px 0', fontWeight: 600 }}>Ce mois-ci, par tâche</th>
+              <th style={{ padding: '4px 6px', fontWeight: 600, textAlign: 'right' }}>Appels</th>
+              <th style={{ padding: '4px 6px', fontWeight: 600, textAlign: 'right' }}>Recherches web</th>
+              <th style={{ padding: '4px 0', fontWeight: 600, textAlign: 'right' }}>Coût</th>
+            </tr>
+          </thead>
+          <tbody>
+            {c.parTache.map((t) => (
+              <tr key={t.tache} style={{ borderTop: '1px solid rgba(255,255,255,.08)' }}>
+                <td style={{ padding: '5px 6px 5px 0' }}>{t.nom}</td>
+                <td style={{ padding: '5px 6px', textAlign: 'right' }}>{t.appels}</td>
+                <td style={{ padding: '5px 6px', textAlign: 'right' }}>{t.recherches || '–'}</td>
+                <td style={{ padding: '5px 0', textAlign: 'right', whiteSpace: 'nowrap' }}>{dollars(t.usd)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="small" style={{ margin: 0 }}>Aucun appel compté pour l'instant ce mois-ci.</p>
+      )}
+      <p className="small" style={{ margin: 0 }}>Calculé par le QG à partir des jetons de chaque appel et des prix officiels. La facture exacte est dans la console Anthropic (console.anthropic.com, rubrique Coûts).</p>
     </div>
   );
 }

@@ -194,14 +194,40 @@ language sql as $$
   returning valeur;
 $$;
 
+-- Coût de l'IA : une ligne par jour (UTC), tâche et modèle ; montants en micro-dollars. Ajouts atomiques.
+create table if not exists public.ia_couts (
+  jour date not null,
+  tache text not null,
+  modele text not null,
+  appels int not null default 0,
+  entree bigint not null default 0,
+  sortie bigint not null default 0,
+  cache bigint not null default 0,
+  recherches int not null default 0,
+  micro_usd bigint not null default 0,
+  essais int not null default 0,
+  succes int not null default 0,
+  primary key (jour, tache, modele)
+);
+create or replace function public.add_cout_ia(p_jour date, p_tache text, p_modele text, p_appels int, p_entree bigint, p_sortie bigint, p_cache bigint, p_recherches int, p_micro_usd bigint, p_essais int, p_succes int) returns void
+language sql as $$
+  insert into public.ia_couts as c (jour, tache, modele, appels, entree, sortie, cache, recherches, micro_usd, essais, succes)
+  values (p_jour, p_tache, p_modele, p_appels, p_entree, p_sortie, p_cache, p_recherches, p_micro_usd, p_essais, p_succes)
+  on conflict (jour, tache, modele) do update set
+    appels = c.appels + excluded.appels, entree = c.entree + excluded.entree, sortie = c.sortie + excluded.sortie,
+    cache = c.cache + excluded.cache, recherches = c.recherches + excluded.recherches, micro_usd = c.micro_usd + excluded.micro_usd,
+    essais = c.essais + excluded.essais, succes = c.succes + excluded.succes;
+$$;
+
 alter table public.clients enable row level security;
 alter table public.documents enable row level security;
 alter table public.compteurs enable row level security;
+alter table public.ia_couts enable row level security;
 
 -- Droits : rien pour les visiteurs (anon, authenticated), tout pour la clé serveur (service_role).
 revoke all on all tables in schema public from anon, authenticated;
-revoke execute on function public.claim_job(), public.try_lock(text, int), public.inc_envoi(date, text), public.prospect_stats(), public.next_numero(text) from public, anon, authenticated;
+revoke execute on function public.claim_job(), public.try_lock(text, int), public.inc_envoi(date, text), public.prospect_stats(), public.next_numero(text), public.add_cout_ia(date, text, text, int, bigint, bigint, bigint, int, bigint, int, int) from public, anon, authenticated;
 grant usage on schema public to service_role;
 grant all on all tables in schema public to service_role;
 grant all on all sequences in schema public to service_role;
-grant execute on function public.claim_job(), public.try_lock(text, int), public.inc_envoi(date, text), public.prospect_stats(), public.next_numero(text) to service_role;
+grant execute on function public.claim_job(), public.try_lock(text, int), public.inc_envoi(date, text), public.prospect_stats(), public.next_numero(text), public.add_cout_ia(date, text, text, int, bigint, bigint, bigint, int, bigint, int, int) to service_role;

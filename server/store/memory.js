@@ -153,6 +153,17 @@ export function createMemoryStore(dataDir) {
       return Object.entries(load().envois).filter(([d, v]) => d < beforeDay && (typeof v === 'number' ? (canal === 'email' ? v : 0) : v[canal] || 0) > 0).length;
     },
 
+    // Coût de l'IA : une ligne par jour, tâche et modèle (mêmes colonnes que la table ia_couts).
+    async iaAdd(r) {
+      const st = load();
+      st.iaCouts ||= [];
+      let row = st.iaCouts.find((x) => x.jour === r.jour && x.tache === r.tache && x.modele === r.modele);
+      if (!row) st.iaCouts.push(row = { jour: r.jour, tache: r.tache, modele: r.modele, appels: 0, entree: 0, sortie: 0, cache: 0, recherches: 0, micro_usd: 0, essais: 0, succes: 0 });
+      for (const k of ['appels', 'entree', 'sortie', 'cache', 'recherches', 'micro_usd', 'essais', 'succes']) row[k] += r[k] || 0;
+      save();
+    },
+    async iaList(depuis) { return clone((load().iaCouts || []).filter((x) => x.jour >= depuis)); },
+
     async jobsAdd(items) {
       const st = load();
       for (const it of items) st.jobs.push({ id: crypto.randomUUID(), status: 'pending', priority: 0, attempts: 0, created_at: new Date().toISOString(), ...it });

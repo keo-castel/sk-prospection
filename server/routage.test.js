@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reglage, modeleDe, TACHES, tableau } from './ai/routage.js';
-import { claudeBase } from './ai/providers.js';
+import { claudeBase, outilRecherche } from './ai/providers.js';
 
 const ENV = ['CLAUDE_MODEL', 'CLAUDE_EFFORT', 'CLAUDE_MODEL_RAPIDE', 'CLAUDE_MODEL_STANDARD', 'CLAUDE_MODEL_EXPERT'];
 beforeEach(() => { for (const k of ENV) delete process.env[k]; });
@@ -13,7 +13,7 @@ beforeEach(() => { for (const k of ENV) delete process.env[k]; });
 test('prospection en volume sur Haiku et Sonnet, enjeux sur Opus', () => {
   assert.deepEqual(reglage('relecture'), { model: 'claude-haiku-5-5', effort: 'medium', fallbacks: false });
   assert.deepEqual(reglage('message'), { model: 'claude-sonnet-5-5', effort: 'medium', fallbacks: true });
-  assert.deepEqual(reglage('site'), { model: 'claude-sonnet-5-5', effort: 'low', fallbacks: true });
+  assert.deepEqual(reglage('site'), { model: 'claude-haiku-5-5', effort: 'low', fallbacks: false });
   assert.deepEqual(reglage('analyse-appel'), { model: 'claude-opus-5-5', effort: 'high', fallbacks: true });
   assert.deepEqual(reglage('cahier'), { model: 'claude-opus-5-5', effort: 'high', fallbacks: true });
 });
@@ -44,7 +44,11 @@ test("pas de paramètre de repli serveur sur Haiku 5.5 (il n'en a pas)", () => {
   assert.deepEqual(s.betas, ['server-side-fallback-2026-07-01']);
 });
 
-test("aucune recherche web confiée à Haiku, et chaque tâche citée dans le code existe", () => {
+test("recherche web de base sur Haiku, filtrée ailleurs ; chaque tâche citée dans le code existe", () => {
+  assert.equal(outilRecherche('claude-haiku-5-5'), 'web_search_20250305');
+  assert.equal(outilRecherche('claude-sonnet-5-5'), 'web_search_20260209');
+  assert.equal(outilRecherche('claude-opus-5-5'), 'web_search_20260209');
+  assert.equal(outilRecherche(reglage('site').model), 'web_search_20250305');
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const fichiers = [...fs.readdirSync(dir).map((f) => path.join(dir, f)), ...fs.readdirSync(path.join(dir, 'ai')).map((f) => path.join(dir, 'ai', f))]
     .filter((f) => f.endsWith('.js') && !f.endsWith('.test.js'));
@@ -53,7 +57,6 @@ test("aucune recherche web confiée à Haiku, et chaque tâche citée dans le co
     const src = fs.readFileSync(f, 'utf8');
     for (const m of src.matchAll(/(generateJSON|searchJSON)\(\{ tache: '([\w-]+)'/g)) {
       assert.ok(TACHES[m[2]], `tâche inconnue « ${m[2]} » dans ${path.basename(f)}`);
-      if (m[1] === 'searchJSON') assert.notEqual(TACHES[m[2]].niveau, 'rapide', `recherche web sur Haiku : ${m[2]}`);
       vues.add(m[2]);
     }
   }

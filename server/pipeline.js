@@ -50,7 +50,10 @@ async function findWebsiteInner(company, log) {
     const url = await findWebsiteAI(company);
     if (url) {
       const found = await tryUrl(url, SEUIL_SITE, 'ia');
-      if (found) return found;
+      if (found) {
+        await db.noterIA({ tache: 'site', succes: 1 });
+        return found;
+      }
     }
   } catch (err) {
     log?.(`Recherche IA : ${err.message}`);

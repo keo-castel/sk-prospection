@@ -1,6 +1,7 @@
 // Inès, la superviseure : fait le tour toutes les heures (heures de bureau) et ne parle que s'il y a
 // quelque chose à signaler ; bilan de la journée à l'heure de fin. Rien n'est bloqué ici : elle alerte.
 import * as db from './db.js';
+import { resumeCouts } from './ai/couts.js';
 import { smtpConfigured, sendEmail, fromAddress } from './mailer.js';
 import { searchQuota } from './websearch.js';
 import * as gestion from './gestion.js';
@@ -57,7 +58,9 @@ export async function bilan() {
   const envoyes = await db.sentToday('email');
   const signes = (await gestion.listDocuments({ type: 'devis', statut: 'signe' })).filter((d) => (d.signe_client?.signe_le || '').startsWith(t)).length;
   const relances = stats.relancesDues || 0;
-  return `Bilan du jour : ${plural(ajoutes, 'entreprise analysée', 'entreprises analysées')}, ${plural(envoyes, 'e-mail envoyé', 'e-mails envoyés')}, ${plural(reponses, 'réponse', 'réponses')}${signes ? `, ${plural(signes, 'devis signé', 'devis signés')} 🎉` : ''}. Demain : ${plural(relances, 'relance prévue', 'relances prévues')}.`;
+  const ia = await db.coutsIA(1).then((rows) => resumeCouts(rows, db.jourIA()).aujourdhui).catch(() => 0);
+  const coutIA = ia >= 0.005 ? ` Coût de l'IA aujourd'hui : ${ia.toFixed(2).replace('.', ',')} $.` : '';
+  return `Bilan du jour : ${plural(ajoutes, 'entreprise analysée', 'entreprises analysées')}, ${plural(envoyes, 'e-mail envoyé', 'e-mails envoyés')}, ${plural(reponses, 'réponse', 'réponses')}${signes ? `, ${plural(signes, 'devis signé', 'devis signés')} 🎉` : ''}. Demain : ${plural(relances, 'relance prévue', 'relances prévues')}.${coutIA}`;
 }
 
 // ---------- E-mails à Kéo : alertes graves et résumé du soir ----------

@@ -147,6 +147,12 @@ export function createSupabaseStore({ url, key }) {
       return check(await sb.from('envois').select('jour', { count: 'exact', head: true }).eq('canal', canal).gt('n', 0).lt('jour', beforeDay)) || 0;
     },
 
+    // Coût de l'IA : ajout atomique (plusieurs fonctions peuvent appeler l'IA en même temps).
+    async iaAdd(r) {
+      check(await sb.rpc('add_cout_ia', { p_jour: r.jour, p_tache: r.tache, p_modele: r.modele, p_appels: r.appels || 0, p_entree: r.entree || 0, p_sortie: r.sortie || 0, p_cache: r.cache || 0, p_recherches: r.recherches || 0, p_micro_usd: r.micro_usd || 0, p_essais: r.essais || 0, p_succes: r.succes || 0 }));
+    },
+    async iaList(depuis) { return check(await sb.from('ia_couts').select('*').gte('jour', depuis)) || []; },
+
     async jobsAdd(items) {
       if (items.length) check(await sb.from('jobs').insert(items.map((it) => ({ type: it.type, payload: it.payload, priority: it.priority || 0 }))));
     },

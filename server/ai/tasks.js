@@ -99,10 +99,13 @@ function templateMessage(p, sender) {
 // Site officiel via la recherche web de l'IA (Claude ou Gemini), quand Tavily n'est pas configuré.
 export async function findWebsiteAI(company) {
   if (!aiReady() || aiInfo().provider === 'ollama') return null;
+  // Compté pour suivre le taux de sites trouvés (Réglages › Coût de l'IA) : 36 % sur Sonnet début décembre.
+  await db.noterIA({ tache: 'site', essais: 1 });
   const { data } = await searchJSON({ tache: 'site',
     system: "Tu retrouves le site internet officiel d'une entreprise française. Jamais un annuaire (PagesJaunes, Societe.com, Pappers…), ni un réseau social. Si tu n'es pas sûr, réponds null.",
     prompt: `Entreprise : ${company.nom} (${company.raison_sociale || ''}), SIREN ${company.siren}, ${company.adresse || ''} ${company.code_postal || ''} ${company.ville || ''}.\nRéponds uniquement en JSON : {"url": "https://…" ou null}`,
-    maxSearches: 3,
+    // Deux recherches suffisent (nom + ville, puis nom + SIREN) ; chacune coûte 1 centime en plus des jetons.
+    maxSearches: 2,
   });
   return typeof data?.url === 'string' && /^https?:\/\//.test(data.url) ? data.url : null;
 }

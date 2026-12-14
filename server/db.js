@@ -210,6 +210,22 @@ export const countSend = (canal = 'email') => store().sendInc(today(), canal);
 export const sendingDays = (canal = 'email') => store().sendDays(today(), canal);
 export const sentOn = (day, canal = 'email') => store().sendGet(day, canal);
 
+// ---------- Coût de l'IA ----------
+// Ne bloque jamais le travail : si le compteur est en panne (table absente…), la chasse continue.
+let iaPanne = false;
+export async function noterIA({ tache = 'autre', modele = '-', appels = 0, entree = 0, sortie = 0, cache = 0, recherches = 0, usd = 0, essais = 0, succes = 0 } = {}) {
+  try {
+    await store().iaAdd({ jour: today(), tache, modele, appels, entree, sortie, cache, recherches, micro_usd: Math.round(usd * 1e6), essais, succes });
+    iaPanne = false;
+  } catch (err) {
+    if (!iaPanne) console.error('coût de l\'IA non enregistré :', err.message);
+    iaPanne = true;
+  }
+}
+// Lignes des derniers jours (jour UTC, comme la console Anthropic).
+export const coutsIA = (jours = 62) => store().iaList(new Date(Date.now() - (jours - 1) * 86400_000).toISOString().slice(0, 10));
+export const jourIA = () => today();
+
 // ---------- File de travail & verrous ----------
 export const addJobs = (items) => store().jobsAdd(items);
 export const claimJob = () => store().jobClaim();

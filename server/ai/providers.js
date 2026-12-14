@@ -3,6 +3,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import { reglage, tableau } from './routage.js';
+import { coutAppel } from './couts.js';
+import * as db from '../db.js';
 
 const provider = () => {
   const p = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
@@ -169,6 +171,14 @@ export function strictSchema(schema) {
   return out;
 }
 
+// Chaque appel est compté (jetons, recherches, coût) : écran Réglages › Coût de l'IA et bilan du soir.
+async function noter(tache, msg) {
+  await db.noterIA({ tache: tache || 'autre', modele: msg?.model || '?', appels: 1, ...coutAppel(msg?.model, msg?.usage) });
+}
+
+// Haiku 5.5 n'a que la recherche web de base (sans filtrage par code) ; les autres modèles, la version qui filtre.
+export const outilRecherche = (model) => (/haiku/i.test(model) ? 'web_search_20250305' : 'web_search_20260209');
+
 async function claudeJSON({ system, prompt, images, schema, tache }) {
   const base = claudeBase(system, tache);
   const msg = await claude().beta.messages.create({
@@ -176,6 +186,7 @@ async function claudeJSON({ system, prompt, images, schema, tache }) {
     output_config: { ...base.output_config, format: { type: 'json_schema', schema: strictSchema(schema) } },
     messages: [{ role: 'user', content: [...claudeImages(images), { type: 'text', text: prompt }] }],
   });
+  await noter(tache, msg);
   return JSON.parse(claudeText(msg));
 }
 
@@ -184,11 +195,13 @@ async function claudeSearch({ system, prompt, maxSearches = 8, tache }) {
   const sources = [];
   // L'outil de recherche peut rendre la main (pause_turn) : on relance avec la réponse partielle.
   for (let turn = 0; turn < 5; turn++) {
+    const base = claudeBase(system, tache);
     const msg = await claude().beta.messages.create({
-      ...claudeBase(system, tache),
-      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxSearches }],
+      ...base,
+      tools: [{ type: outilRecherche(base.model), name: 'web_search', max_uses: maxSearches }],
       messages,
     });
+    await noter(tache, msg);
     for (const block of msg.content) {
       if (block.type === 'web_search_tool_result' && Array.isArray(block.content)) {
         for (const r of block.content) if (r.url) sources.push({ url: r.url, title: r.title });

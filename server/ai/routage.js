@@ -11,11 +11,12 @@ export const NIVEAUX = {
   expert: { label: 'Opus 5.5', env: 'CLAUDE_MODEL_EXPERT', defaut: 'claude-opus-5-5' },
 };
 
-// Les web search « dynamiques » (web_search_20260209) ne sont pas documentés sur Haiku : aucune tâche avec
-// recherche web au niveau rapide.
+// Haiku 5.5 fait de la recherche web, dans sa version de base (web_search_20250305, sans filtrage par code) :
+// assez pour retrouver le site officiel d'une entreprise, vérifié ensuite par correspondance.js.
+// Mesuré en décembre : la recherche de site sur Sonnet pesait environ la moitié de la facture.
 export const TACHES = {
   // Prospection : des centaines d'appels par mois.
-  site: { niveau: 'standard', effort: 'low', qui: 'Enquêteur', quoi: 'retrouver le site officiel (recherche web)' },
+  site: { niveau: 'rapide', effort: 'low', qui: 'Enquêteur', quoi: 'retrouver le site officiel (recherche web)' },
   message: { niveau: 'standard', effort: 'medium', qui: 'Rédacteur', quoi: 'écrire le premier message' },
   relecture: { niveau: 'rapide', effort: 'medium', qui: 'Inès', quoi: 'relire chaque message avant envoi' },
   // Peu d'appels, beaucoup d'enjeu.

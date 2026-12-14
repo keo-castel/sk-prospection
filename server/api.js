@@ -4,7 +4,8 @@ import * as db from './db.js';
 import * as autopilot from './autopilot.js';
 import * as pipeline from './pipeline.js';
 import { aiInfo, generateJSON } from './ai/providers.js';
-import { NIVEAUX, modeleDe } from './ai/routage.js';
+import { NIVEAUX, modeleDe, TACHES } from './ai/routage.js';
+import { resumeCouts } from './ai/couts.js';
 import { suggestReply } from './ai/tasks.js';
 import * as gestion from './gestion.js';
 import * as marche from './marche.js';
@@ -67,6 +68,13 @@ route('GET', '/rules', () => ({ SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRA
 route('GET', '/status', async () => {
   const [stats, ap, hunt] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState()]);
   return { ai: aiInfo(), search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length }, projets: await projets.resume(), appels: await appels.resume(), communication: await communication.resume() };
+});
+
+// Coût de l'IA calculé par le QG (jetons × grille officielle) ; la facture qui fait foi est dans la console Anthropic.
+route('GET', '/ia/couts', async () => {
+  const r = resumeCouts(await db.coutsIA(62), db.jourIA());
+  const nom = (id) => (TACHES[id] ? `${TACHES[id].qui} · ${TACHES[id].quoi}` : id === 'autre' ? 'Autres appels' : id.startsWith('test-') ? 'Bouton « Tester les connexions »' : id);
+  return { ...r, parTache: r.parTache.map((t) => ({ ...t, nom: nom(t.tache) })) };
 });
 
 // ---------- LinkedIn ----------
