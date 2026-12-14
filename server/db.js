@@ -34,7 +34,7 @@ export const DEFAULT_SETTINGS = {
   // LinkedIn (semi-automatique) : invitations à envoyer par jour (rester sous ~100 par semaine).
   linkedinDaily: 15,
   // Sécurité : pause automatique si trop d'e-mails reviennent en erreur (adresse inexistante).
-  maxBounceRate: 0.15,
+  maxBounceRate: 0.08,
   // Chasse
   minScore: 30,
   hunt: { secteurs: ['maconnerie', 'electricite', 'plomberie', 'agence_immo'], zones: ['76'], tranches: TRANCHES_DEFAUT, max: 25 },
