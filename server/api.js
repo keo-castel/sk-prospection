@@ -72,9 +72,11 @@ route('GET', '/status', async () => {
 
 // Coût de l'IA calculé par le QG (jetons × grille officielle) ; la facture qui fait foi est dans la console Anthropic.
 route('GET', '/ia/couts', async () => {
-  const r = resumeCouts(await db.coutsIA(62), db.jourIA());
-  const nom = (id) => (TACHES[id] ? `${TACHES[id].qui} · ${TACHES[id].quoi}` : id === 'autre' ? 'Autres appels' : id.startsWith('test-') ? 'Bouton « Tester les connexions »' : id);
-  return { ...r, parTache: r.parTache.map((t) => ({ ...t, nom: nom(t.tache) })) };
+  const s = await db.settings();
+  const [r, budget] = await Promise.all([db.coutsIA(62).then((rows) => resumeCouts(rows, db.jourIA())), autopilot.budgetChasse(s)]);
+  const nom = (id) => (TACHES[id] ? `${TACHES[id].qui} · ${TACHES[id].quoi}` : id === 'autre' ? 'Autres appels'
+    : id === 'avant-compteur' ? 'Avant le compteur (facture de la console Anthropic)' : id.startsWith('test-') ? 'Bouton « Tester les connexions »' : id);
+  return { ...r, parTache: r.parTache.map((t) => ({ ...t, nom: nom(t.tache) })), budget, chasseMax: Math.max(1, +s.hunt.max || 1) };
 });
 
 // ---------- LinkedIn ----------

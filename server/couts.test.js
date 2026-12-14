@@ -112,7 +112,54 @@ test('écran Réglages : coût du jour et du mois, tâches nommées ; bilan du s
   assert.equal(c.parTache[0].tache, 'cahier');
   assert.match(c.parTache[0].nom, /·/);
   assert.deepEqual(c.site, { essais: 1, succes: 0 });
-  assert.match(await supervision.bilan(), /Coût de l'IA aujourd'hui : 0,5\d \$\./);
+  assert.match(await supervision.bilan(), /Coût de l'IA aujourd'hui : 0,5\d \$ \(ce mois-ci : 0,5\d \$ sur 70 \$ de budget\)\./);
+});
+
+test('budget du mois : jours de chasse restants, coût mesuré d\'une entreprise, taille de la chasse', async () => {
+  const autopilot = await import('./autopilot.js');
+  const s = { ...(await db.settings()), timezone: 'Europe/Paris', joursOuvres: true };
+  // Mardi 15 décembre 2026 : 13 jours ouvrés jusqu'au 31 (15-18, 21-25, 28-31) ; 17 jours en comptant le week-end.
+  const mardi = new Date('2026-12-15T09:00:00Z');
+  assert.equal(autopilot.joursRestants(mardi, s), 13);
+  assert.equal(autopilot.joursRestants(mardi, { ...s, joursOuvres: false }), 17);
+  assert.equal(autopilot.joursRestants(new Date('2027-01-31T12:00:00Z'), s), 1, 'dimanche 31 : aucun jour ouvré restant, jamais 0');
+  assert.equal(autopilot.joursRestants(new Date('2026-12-31T23:30:00Z'), s), 21, 'minuit passé à Paris : janvier 2027 commence (21 jours ouvrés)');
+
+  // Mois en cours, budget 70 $ : 40,52 $ déjà dépensés avant le compteur, 10 % gardés pour le reste.
+  const nu = (await import('./store/memory.js')).createMemoryStore(null);
+  db.useStore(nu);
+  const now = new Date();
+  const jour = now.toISOString().slice(0, 10);
+  await nu.iaAdd({ jour, tache: 'avant-compteur', modele: 'console', micro_usd: 40_520_000 });
+  let b = await autopilot.budgetChasse({ ...s, budgetIA: 70 }, now);
+  const jours = autopilot.joursRestants(now, s);
+  assert.equal(b.coutFiche, autopilot.COUT_FICHE_DEFAUT);
+  assert.equal(b.mesure, false);
+  assert.equal(b.fichesParJour, Math.floor((63 - 40.52) / jours / 0.05));
+  assert.equal(await autopilot.budgetChasse({ ...s, budgetIA: 0 }, now), null, 'budget 0 : pas de limite');
+
+  // Coût mesuré dès 30 entreprises : (site + rédaction + relecture) / entreprises analysées.
+  await nu.iaAdd({ jour, tache: 'chasse', modele: '-', essais: 40 });
+  await nu.iaAdd({ jour, tache: 'site', modele: 'claude-haiku-5-5', appels: 40, micro_usd: 1_000_000 });
+  await nu.iaAdd({ jour, tache: 'message', modele: 'claude-sonnet-5-5', appels: 16, micro_usd: 600_000 });
+  await nu.iaAdd({ jour, tache: 'cahier', modele: 'claude-opus-5-5', appels: 1, micro_usd: 400_000 });
+  b = await autopilot.budgetChasse({ ...s, budgetIA: 70 }, now);
+  assert.equal(b.mesure, true);
+  proche(b.coutFiche, 1.6 / 40);
+  assert.equal(b.fichesParJour, Math.floor(Math.max(0, 63 - 42.52) / jours / 0.04));
+
+  // Taille : la plus petite entre file d'attente, taille réglée et budget ; budget épuisé : pas de chasse.
+  const reglee = { ...s, hunt: { ...s.hunt, max: 80 }, dailyHunt: { ...s.dailyHunt, adaptee: false } };
+  assert.equal(await autopilot.tailleChasse(reglee, { fichesParJour: 30 }), 30);
+  assert.equal(await autopilot.tailleChasse(reglee, { fichesParJour: 500 }), 80);
+  assert.equal(await autopilot.tailleChasse(reglee, { fichesParJour: 4 }), 0);
+  assert.equal(await autopilot.tailleChasse(reglee), 80, 'sans budget : comme avant');
+  b = await autopilot.budgetChasse({ ...s, budgetIA: 40 }, now);
+  assert.equal(b.fichesParJour, 0, 'déjà au-delà du budget');
+
+  // Réglage : borné, entier.
+  assert.equal((await db.updateSettings({ budgetIA: 85.4 })).budgetIA, 85);
+  assert.equal((await db.updateSettings({ budgetIA: -3 })).budgetIA, 0);
 });
 
 test("un compteur en panne ne bloque jamais le travail", async () => {

@@ -12,6 +12,7 @@ import { ronde } from './supervision.js';
 import { traiterReponses } from './ines.js';
 import { demanderEtude } from './marche.js';
 import { aiInfo } from './ai/providers.js';
+import { resumeCouts } from './ai/couts.js';
 import { domaineRecoitMails, domaineEmail, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { siteDouteux } from './correspondance.js';
 
@@ -68,15 +69,56 @@ export async function fileAttente(s) {
   return { enAttente, parJour, jours: Math.ceil(enAttente / parJour), pleine: s.dailyHunt.adaptee !== false && enAttente >= parJour * JOURS_DE_FILE };
 }
 
-// Taille de la chasse du jour : de quoi garder environ une semaine d'envois d'avance, pas plus (à peu près une
-// entreprise chassée sur trois donne un message à envoyer). 0 : la file est pleine, on ne chasse pas aujourd'hui.
-export async function tailleChasse(s) {
-  const regle = Math.max(1, +s.hunt.max || 1);
-  if (s.dailyHunt.adaptee === false) return regle;
-  const f = await fileAttente(s);
-  const manque = f.parJour * JOURS_DE_FILE - f.enAttente;
-  return manque <= 0 ? 0 : Math.min(regle, Math.max(10, manque * 3));
+// Budget de l'IA du mois (Réglages) : la chasse, qui fait l'essentiel de la facture (recherche du site, rédaction,
+// relecture), se règle pour ne pas le dépasser. 10 % restent pour le reste (réponses d'Inès, cahiers, posts…).
+// Coût d'une entreprise chassée : mesuré sur le mois dès 30 entreprises, 5 centimes avant.
+export const COUT_FICHE_DEFAUT = 0.05;
+export const CHASSE_MIN = 5;
+const RESERVE_BUDGET = 0.1;
+const TACHES_CHASSE = ['site', 'message', 'relecture'];
+
+// Jours de chasse restant dans le mois, aujourd'hui compris (jours ouvrés si l'option est cochée).
+export function joursRestants(now, s) {
+  const [y, m, d] = localParts(now, s.timezone).ymd.split('-').map(Number);
+  const fin = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let n = 0;
+  for (let j = d; j <= fin; j++) {
+    const wd = new Date(Date.UTC(y, m - 1, j)).getUTCDay();
+    if (!s.joursOuvres || (wd !== 0 && wd !== 6)) n++;
+  }
+  return Math.max(1, n);
 }
+
+export async function budgetChasse(s, now = new Date()) {
+  const budget = Math.max(0, +s.budgetIA || 0);
+  if (!budget) return null;
+  const jour = now.toISOString().slice(0, 10);
+  const rows = (await db.coutsIA(40)).filter((r) => String(r.jour).slice(0, 7) === jour.slice(0, 7));
+  const mois = resumeCouts(rows, jour).mois;
+  const somme = (pred, k) => rows.filter(pred).reduce((a, r) => a + (Number(r[k]) || 0), 0);
+  const fiches = somme((r) => r.tache === 'chasse', 'essais');
+  const mesure = fiches >= 30;
+  const coutFiche = mesure ? Math.min(0.5, Math.max(0.005, somme((r) => TACHES_CHASSE.includes(r.tache), 'micro_usd') / 1e6 / fiches)) : COUT_FICHE_DEFAUT;
+  const jours = joursRestants(now, s);
+  const disponible = Math.max(0, budget * (1 - RESERVE_BUDGET) - mois);
+  return { budget, mois, jours, coutFiche, mesure, fichesParJour: Math.floor(disponible / jours / coutFiche) };
+}
+
+// Taille de la chasse du jour : de quoi garder environ une semaine d'envois d'avance, pas plus (à peu près une
+// entreprise chassée sur trois donne un message à envoyer), et dans le budget de l'IA du mois.
+// 0 : file pleine ou budget épuisé, on ne chasse pas aujourd'hui.
+export async function tailleChasse(s, budget = null) {
+  const regle = Math.max(1, +s.hunt.max || 1);
+  let taille = regle;
+  if (s.dailyHunt.adaptee !== false) {
+    const f = await fileAttente(s);
+    const manque = f.parJour * JOURS_DE_FILE - f.enAttente;
+    taille = manque <= 0 ? 0 : Math.min(regle, Math.max(10, manque * 3));
+  }
+  if (budget && taille > 0) taille = budget.fichesParJour < CHASSE_MIN ? 0 : Math.min(taille, budget.fichesParJour);
+  return taille;
+}
+const enDollars = (v) => `${(v || 0).toFixed(2).replace('.', ',')} $`;
 
 export async function autopilotState() {
   const s = await db.settings();
@@ -533,17 +575,25 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
     && (!s.joursOuvres || ![0, 6].includes(local.weekday)) && (await db.lock('daily-hunt', 300))) {
     await db.setState('autopilot', { lastHuntDate: local.ymd });
     // Taille impossible à calculer (base injoignable un instant) : on chasse à la taille réglée, comme avant.
-    const max = await tailleChasse(s).catch(() => null);
-    if (max === 0) {
-      const f = await fileAttente(s).catch(() => null);
+    const budget = await budgetChasse(s, now).catch(() => null);
+    const max = await tailleChasse(s, budget).catch(() => null);
+    const f = max === 0 ? await fileAttente(s).catch(() => null) : null;
+    const budgetDetail = budget && `budget de l'IA du mois : ${enDollars(budget.mois)} dépensés sur ${budget.budget} $`;
+    if (max === 0 && budget && budget.fichesParJour < CHASSE_MIN && !f?.pleine) {
+      await db.activity('chasseur', `Pas de chasse aujourd'hui : ${budgetDetail}`);
+      await db.log(`Chasse du jour sautée pour tenir le budget de l'IA (${budgetDetail})`);
+    } else if (max === 0) {
       const detail = f ? `${f.enAttente} messages attendent déjà leur tour (environ ${f.jours} jours d'envoi)` : "assez de messages attendent déjà leur tour";
       await db.activity('chasseur', `Pas de chasse aujourd'hui : ${detail}`);
       await db.log(`Chasse du jour sautée : file d'attente pleine (${detail})`);
-    } else await startHunt(max ? { max } : {}).catch(async (err) => {
-      await db.log(`Chasse quotidienne : ${err.message}`, 'error');
-      const essais = st.huntEssais?.jour === local.ymd ? st.huntEssais.n : 0;
-      if ((!err.status || err.status >= 500) && essais < 2) await db.setState('autopilot', { lastHuntDate: null, huntEssais: { jour: local.ymd, n: essais + 1 } });
-    });
+    } else {
+      if (budget && max === budget.fichesParJour && max < Math.max(1, +s.hunt.max || 1)) await db.log(`Chasse réduite à ${max} entreprises pour tenir le budget de l'IA (${budgetDetail})`);
+      await startHunt(max ? { max } : {}).catch(async (err) => {
+        await db.log(`Chasse quotidienne : ${err.message}`, 'error');
+        const essais = st.huntEssais?.jour === local.ymd ? st.huntEssais.n : 0;
+        if ((!err.status || err.status >= 500) && essais < 2) await db.setState('autopilot', { lastHuntDate: null, huntEssais: { jour: local.ymd, n: essais + 1 } });
+      });
+    }
   }
 
   // Le courrier d'abord : une réponse arrivée juste avant la fin de séquence est vue avant l'arrêt.

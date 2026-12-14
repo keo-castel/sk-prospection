@@ -39,6 +39,8 @@ export const DEFAULT_SETTINGS = {
   linkedinDaily: 15,
   // Sécurité : pause automatique si trop d'e-mails reviennent en erreur (adresse inexistante).
   maxBounceRate: 0.08,
+  // Budget de l'IA par mois, en dollars (facture Claude) : la chasse quotidienne se règle pour ne pas le dépasser. 0 : pas de limite.
+  budgetIA: 70,
   // Chasse
   minScore: 30,
   hunt: { secteurs: ['maconnerie', 'electricite', 'plomberie', 'agence_immo'], zones: ['76'], tranches: TRANCHES_DEFAUT, max: 25 },
@@ -96,6 +98,7 @@ export async function updateSettings(patch) {
   next.relanceCap = Math.max(0, Math.min(120, Number.isFinite(+next.relanceCap) ? Math.round(+next.relanceCap) : 40));
   next.smsDailyCap = Math.max(0, Math.min(100, +next.smsDailyCap || 0));
   next.linkedinDaily = Math.max(1, Math.min(40, +next.linkedinDaily || 15));
+  next.budgetIA = Math.max(0, Math.min(2000, Number.isFinite(+next.budgetIA) ? Math.round(+next.budgetIA) : 70));
   await store().kvSet('settings', next);
   settingsCache = { at: Date.now(), value: next };
   return next;

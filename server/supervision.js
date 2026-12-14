@@ -58,8 +58,10 @@ export async function bilan() {
   const envoyes = await db.sentToday('email');
   const signes = (await gestion.listDocuments({ type: 'devis', statut: 'signe' })).filter((d) => (d.signe_client?.signe_le || '').startsWith(t)).length;
   const relances = stats.relancesDues || 0;
-  const ia = await db.coutsIA(1).then((rows) => resumeCouts(rows, db.jourIA()).aujourdhui).catch(() => 0);
-  const coutIA = ia >= 0.005 ? ` Coût de l'IA aujourd'hui : ${ia.toFixed(2).replace('.', ',')} $.` : '';
+  const ia = await db.coutsIA(40).then((rows) => resumeCouts(rows, db.jourIA())).catch(() => null);
+  const usd = (v) => `${v.toFixed(2).replace('.', ',')} $`;
+  const budgetIA = (await db.settings()).budgetIA;
+  const coutIA = ia && ia.aujourdhui >= 0.005 ? ` Coût de l'IA aujourd'hui : ${usd(ia.aujourdhui)} (ce mois-ci : ${usd(ia.mois)}${budgetIA ? ` sur ${budgetIA} $ de budget` : ''}).` : '';
   return `Bilan du jour : ${plural(ajoutes, 'entreprise analysée', 'entreprises analysées')}, ${plural(envoyes, 'e-mail envoyé', 'e-mails envoyés')}, ${plural(reponses, 'réponse', 'réponses')}${signes ? `, ${plural(signes, 'devis signé', 'devis signés')} 🎉` : ''}. Demain : ${plural(relances, 'relance prévue', 'relances prévues')}.${coutIA}`;
 }
 

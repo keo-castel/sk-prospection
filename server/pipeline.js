@@ -326,6 +326,8 @@ async function runEnrichJob(job) {
   const c = job.payload.company;
   try {
     if (await db.findDuplicate({ siren: c.siren })) return;
+    // Comptée pour connaître le coût moyen d'une entreprise chassée (budget de l'IA).
+    await db.noterIA({ tache: 'chasse', essais: 1 });
     const p = await enrich(c, { log: huntLog });
     await db.addProspect({ ...p, source: 'chasse' });
     const dest = { approuve: 'approuvé, part automatiquement', a_valider: 'à valider', a_appeler: 'à appeler', ecarte: `écarté (${p.raison_ecart})` }[p.statut] || p.statut;

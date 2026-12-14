@@ -166,7 +166,17 @@ export default function Settings({ status, notify, refresh }) {
         )}
       </div>
 
-      {couts && <CoutIA c={couts} />}
+      {couts && (
+        <CoutIA c={couts}>
+          <Field label="Budget de l'IA par mois ($, 0 = sans limite)">
+            <input type="number" min="0" defaultValue={s.budgetIA} onBlur={async (e) => {
+              if (+e.target.value === s.budgetIA) return;
+              await save({ budgetIA: +e.target.value });
+              api.get('/ia/couts').then(setCouts).catch(() => {});
+            }} />
+          </Field>
+        </CoutIA>
+      )}
     </div>
   );
 }
@@ -174,17 +184,30 @@ export default function Settings({ status, notify, refresh }) {
 // Coût de l'IA calculé par le QG à chaque appel (jetons × grille officielle). La facture qui fait foi est dans la console Anthropic.
 const dollars = (v) => `${(v || 0).toFixed(2).replace('.', ',')} $`;
 const jourFr = (j) => new Date(`${j}T12:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
-function CoutIA({ c }) {
+function CoutIA({ c, children }) {
   const debutMois = c.depuis && !c.depuis.endsWith('-01');
+  const b = c.budget;
+  const part = b ? Math.min(100, Math.round((100 * c.mois) / b.budget)) : 0;
   const taux = c.site.essais ? Math.round((100 * c.site.succes) / c.site.essais) : null;
   return (
     <div className="card stack">
       <p className="eyebrow" style={{ margin: 0 }}>Coût de l'IA</p>
       <div className="signals">
         <div>Aujourd'hui : <b>{dollars(c.aujourdhui)}</b></div>
-        <div>Ce mois-ci : <b>{dollars(c.mois)}</b>{debutMois ? ` (compté depuis le ${jourFr(c.depuis)})` : ''}</div>
+        <div>Ce mois-ci : <b>{dollars(c.mois)}</b>{b ? ` sur ${b.budget} $ de budget (${part} %)` : ''}{debutMois ? ` (compté depuis le ${jourFr(c.depuis)})` : ''}</div>
         {taux !== null && <div>Sites trouvés par l'IA : <b>{taux} %</b> ({c.site.succes} sur {c.site.essais} recherches ; 36 % début décembre)</div>}
       </div>
+      {children}
+      {b && (
+        <p className="small" style={{ margin: 0 }}>
+          {b.fichesParJour < 5
+            ? 'Budget du mois presque atteint : plus de chasse automatique jusqu\'au 1er. Les relances et les réponses continuent.'
+            : b.fichesParJour < c.chasseMax
+              ? `Pour tenir le budget, la chasse du jour est limitée à ${b.fichesParJour} entreprises (au lieu de ${c.chasseMax}).`
+              : `Le budget laisse de la marge : jusqu'à ${b.fichesParJour} entreprises par jour de chasse d'ici la fin du mois.`}
+          {` Coût d'une entreprise chassée : ${dollars(b.coutFiche)}${b.mesure ? ' (mesuré ce mois-ci)' : ' (estimation, mesuré dès 30 entreprises)'}.`}
+        </p>
+      )}
       {c.parTache.length > 0 ? (
         <table className="small" style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
