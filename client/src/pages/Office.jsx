@@ -47,7 +47,7 @@ export default function Office({ go }) {
             ? <span className="pill">🌙 L'équipe dort{sleeping ? ` (${sleeping})` : ''}</span>
             : <span className="pill"><span className={`dot ${busy ? 'on' : ''}`} /> {busy ? `${busy} au travail` : 'Pause café générale'}</span>}
           {state.hunt?.running && <span className="pill copper">Chasse : {state.hunt.examined || 0}/{state.hunt.target || '?'}</span>}
-          <span className="pill">{state.autopilot?.sentToday ?? 0}/{state.autopilot?.emailCap ?? '–'} e-mails aujourd'hui</span>
+          <span className="pill">{state.autopilot?.premiersToday ?? state.autopilot?.sentToday ?? 0}/{state.autopilot?.emailCap ?? '–'} nouveaux · {state.autopilot?.relancesToday ?? 0}/{state.autopilot?.relanceCap ?? '–'} relances</span>
           {webgl && (
             <div className="chips">
               <button className={`chip ${view === '3d' ? 'on' : ''}`} onClick={() => choose('3d')}>3D</button>

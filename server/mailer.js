@@ -1,49 +1,83 @@
-// Envoi des e-mails (SMTP) et lecture des réponses (IMAP), avec la boîte mail de SK Automation.
+// Envoi des e-mails (SMTP) et lecture des réponses (IMAP), avec la boîte mail de SK Automation (ou deux boîtes pendant un changement d'adresse).
 // Google Workspace, OVH, Zoho, Outlook… : n'importe quel fournisseur, réglé dans .env.
 import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
 import { env } from './env.js';
 
-export const smtpConfigured = () => !!(env('SMTP_HOST') && env('SMTP_USER') && env('SMTP_PASS'));
-export const imapConfigured = () => !!(env('IMAP_HOST') && (env('IMAP_USER') || env('SMTP_USER')) && (env('IMAP_PASS') || env('SMTP_PASS')));
+// Deux boîtes possibles pendant un changement d'adresse :
+// - « origine » : SMTP_USER / SMTP_PASS (IMAP_USER / IMAP_PASS si différents), la boîte de départ ;
+// - « sk » : SK_SMTP_USER / SK_SMTP_PASS, la boîte de l'entreprise (mêmes serveurs que l'origine, sauf SK_SMTP_HOST,
+//   SK_SMTP_PORT, SK_IMAP_HOST, SK_IMAP_PORT).
+// Dès que la boîte de SK est branchée, les nouvelles conversations partent d'elle. Celles commencées avec la boîte
+// d'origine s'y terminent (relances, réponses), pour rester dans le même fil, et le QG lit les réponses des deux.
+const BOITES = {
+  origine: () => ({
+    host: env('SMTP_HOST'), port: +(env('SMTP_PORT') || 465), user: env('SMTP_USER'), pass: env('SMTP_PASS'),
+    from: env('SMTP_FROM') || env('SMTP_USER'),
+    imapHost: env('IMAP_HOST'), imapPort: +(env('IMAP_PORT') || 993),
+    imapUser: env('IMAP_USER') || env('SMTP_USER'), imapPass: env('IMAP_PASS') || env('SMTP_PASS'),
+  }),
+  sk: () => ({
+    host: env('SK_SMTP_HOST') || env('SMTP_HOST'), port: +(env('SK_SMTP_PORT') || env('SMTP_PORT') || 465),
+    user: env('SK_SMTP_USER'), pass: env('SK_SMTP_PASS'), from: env('SK_SMTP_USER'),
+    imapHost: env('SK_IMAP_HOST') || env('IMAP_HOST'), imapPort: +(env('SK_IMAP_PORT') || env('IMAP_PORT') || 993),
+    imapUser: env('SK_SMTP_USER'), imapPass: env('SK_SMTP_PASS'),
+  }),
+};
+const config = (b) => (BOITES[b] ? BOITES[b]() : {});
+const envoiPret = (c) => !!(c.host && c.user && c.pass);
+const lecturePrete = (c) => !!(c.imapHost && c.imapUser && c.imapPass);
 
-export const fromAddress = () => env('SMTP_FROM') || env('SMTP_USER');
+export const boiteSk = () => envoiPret(config('sk'));
+export const boitesEnvoi = () => Object.keys(BOITES).filter((b) => envoiPret(config(b)));
+export const boitesLecture = () => Object.keys(BOITES).filter((b) => lecturePrete(config(b)));
+export const boiteParDefaut = () => (boiteSk() || !envoiPret(config('origine')) ? 'sk' : 'origine');
+// Boîte d'une conversation : celle de son premier e-mail. Les conversations commencées avant l'arrivée de la boîte
+// de SK n'ont rien d'enregistré : c'était la boîte d'origine. Une boîte débranchée depuis : la boîte par défaut.
+export function boiteDe(p) {
+  const b = p?.boite || (p?.date_envoi ? 'origine' : boiteParDefaut());
+  return envoiPret(config(b)) ? b : boiteParDefaut();
+}
 
-let transport = null;
+export const smtpConfigured = () => boitesEnvoi().length > 0;
+export const imapConfigured = () => boitesLecture().length > 0;
+export const fromAddress = (boite = boiteParDefaut()) => config(boite).from || '';
+
+const transports = new Map();
 export const sentForTests = [];
-function smtp() {
-  if (!smtpConfigured()) throw new Error('Boîte d\'envoi non configurée : renseigne SMTP_HOST, SMTP_USER et SMTP_PASS dans .env');
+function smtp(boite = boiteParDefaut()) {
+  const c = config(boite);
+  if (!envoiPret(c)) throw new Error("Boîte d'envoi non configurée : renseigne SMTP_HOST, SMTP_USER et SMTP_PASS (ou SK_SMTP_USER et SK_SMTP_PASS) dans .env");
+  if (transports.has(boite)) return transports.get(boite);
+  let transport;
   // SMTP_HOST=json : boîte factice (tests, démonstration) — rien ne part, les e-mails sont gardés en mémoire.
-  if (!transport && process.env.SMTP_HOST === 'json') {
+  if (c.host === 'json') {
     transport = nodemailer.createTransport({ jsonTransport: true });
     transport.verify = async () => true;
     const send = transport.sendMail.bind(transport);
     transport.sendMail = async (m) => { const info = await send(m); sentForTests.push(JSON.parse(info.message)); return info; };
+  } else {
+    transport = nodemailer.createTransport({ host: c.host, port: c.port, secure: c.port === 465, auth: { user: c.user, pass: c.pass } });
   }
-  if (!transport) {
-    const port = +(process.env.SMTP_PORT || 465);
-    transport = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port,
-      secure: port === 465,
-      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-    });
-  }
+  transports.set(boite, transport);
   return transport;
 }
 
-export async function verifySmtp() {
-  await smtp().verify();
+// Sans boîte précisée : toutes les boîtes branchées.
+export async function verifySmtp(boite = null) {
+  for (const b of boite ? [boite] : boitesEnvoi()) await smtp(b).verify();
   return true;
 }
 
 // Texte brut volontairement : un e-mail simple, comme écrit à la main, passe mieux les filtres anti-spam qu'un HTML chargé.
-export async function sendEmail({ to, subject, text, inReplyTo = null, senderName = '' }) {
-  const from = fromAddress();
+// boite : celle de la conversation (boiteDe) ; par défaut, la boîte de SK si elle est branchée.
+export async function sendEmail({ to, subject, text, inReplyTo = null, senderName = '', boite = null }) {
+  boite = boite && envoiPret(config(boite)) ? boite : boiteParDefaut();
+  const from = fromAddress(boite);
   const headers = {};
   // Lien de désinscription en un clic reconnu par Gmail et Outlook (renvoie vers notre boîte).
   headers['List-Unsubscribe'] = `<mailto:${from}?subject=STOP>`;
-  const info = await smtp().sendMail({
+  const info = await smtp(boite).sendMail({
     from: senderName ? { name: senderName, address: from } : from,
     to,
     subject,
@@ -51,7 +85,7 @@ export async function sendEmail({ to, subject, text, inReplyTo = null, senderNam
     headers,
     ...(inReplyTo ? { inReplyTo, references: [inReplyTo] } : {}),
   });
-  return { messageId: info.messageId, accepted: info.accepted, rejected: info.rejected };
+  return { messageId: info.messageId, accepted: info.accepted, rejected: info.rejected, boite, from };
 }
 
 // ---------- Réponses et e-mails non distribués ----------
@@ -155,23 +189,40 @@ export function associerMessages(enveloppes, prospects) {
   return out;
 }
 
-const imapClient = () => new ImapFlow({
-  host: process.env.IMAP_HOST,
-  port: +(process.env.IMAP_PORT || 993),
-  secure: true,
-  auth: { user: process.env.IMAP_USER || process.env.SMTP_USER, pass: process.env.IMAP_PASS || process.env.SMTP_PASS },
-  logger: false,
-});
+const imapClient = (boite) => {
+  const c = config(boite);
+  const client = new ImapFlow({ host: c.imapHost, port: c.imapPort, secure: true, auth: { user: c.imapUser, pass: c.imapPass }, logger: false });
+  client.boite = boite;
+  return client;
+};
+// client / clients : boîtes factices des tests (clients : plusieurs, chacune avec sa propriété boite).
+const lecteurs = (client, clients = null) => clients || (client ? [client] : boitesLecture().map(imapClient));
 
 // Cherche dans la boîte de réception les réponses des prospects contactés, et les e-mails revenus en erreur.
-// prospects : [{ id, email, date_envoi }]. Retourne { replies: [{id, extrait, stop}], bounces: [id] }.
-// Une seule lecture des en-têtes depuis le plus ancien envoi, quel que soit le nombre de conversations
-// (avant : une recherche par prospect, limitée aux 300 conversations les plus récentes).
-export async function checkInbox(prospects, { client = null } = {}) {
-  if ((!client && !imapConfigured()) || !prospects.length) return { replies: [], bounces: [] };
-  client ||= imapClient();
+// prospects : [{ id, email, date_envoi }]. Retourne { replies: [{id, extrait, stop}], bounces: [id], erreurs: [{ boite, message }] }.
+// Une seule lecture des en-têtes depuis le plus ancien envoi, quel que soit le nombre de conversations.
+// Avec deux boîtes branchées, les deux sont lues : un prospect peut répondre à l'une ou à l'autre. Une boîte
+// illisible n'empêche pas de lire l'autre ; si aucune ne peut être lue, l'erreur remonte comme avant.
+export async function checkInbox(prospects, { client = null, clients = null } = {}) {
+  const boites = lecteurs(client, clients);
+  if (!boites.length || !prospects.length) return { replies: [], bounces: [], erreurs: [] };
+  const lus = new Map();
+  const bounces = new Set();
+  const erreurs = [];
+  for (const c of boites) {
+    try { await lireBoite(c, prospects, lus, bounces); } catch (err) { erreurs.push({ boite: c.boite || 'origine', message: err.message, err }); }
+  }
+  if (erreurs.length === boites.length) throw erreurs[0].err;
   const replies = [];
-  const bounces = [];
+  for (const p of prospects) {
+    // Du plus récent au plus ancien, toutes boîtes confondues.
+    const r = choisirReponse((lus.get(p.id) || []).sort((a, b) => b.date - a.date));
+    if (r) replies.push({ id: p.id, extrait: r.extrait || r.sujet || '', stop: r.stop });
+  }
+  return { replies, bounces: [...bounces], erreurs: erreurs.map(({ boite, message }) => ({ boite, message })) };
+}
+
+async function lireBoite(client, prospects, lus, bounces) {
   await client.connect();
   const lock = await client.getMailboxLock('INBOX');
   try {
@@ -185,43 +236,54 @@ export async function checkInbox(prospects, { client = null } = {}) {
         enveloppes.push({ uid: msg.uid, from: msg.envelope?.from?.[0]?.address || '', date: msg.internalDate || msg.envelope?.date || null });
       }
     }
+    const dates = new Map(enveloppes.map((m) => [m.uid, m.date ? new Date(m.date).getTime() : 0]));
     const parProspect = associerMessages(enveloppes, prospects);
     const dejaLus = new Map();
     for (const p of prospects) {
-      // Les trois derniers messages, du plus récent au plus ancien : une demande d'arrêt dans l'un d'eux compte
-      // toujours ; une réponse automatique (absence) n'est pas une réponse, les relances continuent.
-      const lus = [];
+      // Les trois derniers messages de cette boîte : une demande d'arrêt dans l'un d'eux compte toujours ; une
+      // réponse automatique (absence) n'est pas une réponse, les relances continuent.
       for (const uid of (parProspect.get(p.id) || []).sort((a, b) => a - b).slice(-3).reverse()) {
         if (!dejaLus.has(uid)) {
           const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
-          dejaLus.set(uid, msg?.source ? lireReponse(msg.source) : null);
+          dejaLus.set(uid, msg?.source ? { ...lireReponse(msg.source), date: dates.get(uid) || 0 } : null);
         }
-        if (dejaLus.get(uid)) lus.push(dejaLus.get(uid));
+        if (dejaLus.get(uid)) {
+          if (!lus.has(p.id)) lus.set(p.id, []);
+          lus.get(p.id).push(dejaLus.get(uid));
+        }
       }
-      const r = choisirReponse(lus);
-      if (r) replies.push({ id: p.id, extrait: r.extrait || r.sujet || '', stop: r.stop });
     }
     // Rapports de non-distribution : on retrouve l'adresse du prospect dans le corps.
     const bounceUids = await client.search({ or: [{ from: 'mailer-daemon' }, { from: 'postmaster' }], since }, { uid: true });
     if (bounceUids && bounceUids.length) {
       for await (const msg of client.fetch(bounceUids.slice(-100), { source: true }, { uid: true })) {
         const src = msg.source.toString('utf8').toLowerCase();
-        for (const p of prospects) if (src.includes(p.email.toLowerCase()) && !bounces.includes(p.id)) bounces.push(p.id);
+        for (const p of prospects) if (src.includes(p.email.toLowerCase())) bounces.add(p.id);
       }
     }
   } finally {
     lock.release();
     await client.logout().catch(() => {});
   }
-  return { replies, bounces };
 }
 
 // As-tu déjà écrit à cette adresse depuis « depuis » ? On regarde le dossier des messages envoyés de la boîte (les
 // e-mails partis par le QG y sont aussi rangés). true / false ; null si la boîte ou le dossier ne peut pas être lu :
 // dans le doute, Inès n'envoie rien seule.
-export async function dejaEcrit(email, depuis, { client = null } = {}) {
-  if ((!client && !imapConfigured()) || !email) return null;
-  client ||= imapClient();
+// Avec deux boîtes : oui si l'une des deux le montre ; dans le doute (une boîte illisible), null.
+export async function dejaEcrit(email, depuis, { client = null, clients = null } = {}) {
+  const boites = lecteurs(client, clients);
+  if (!boites.length || !email) return null;
+  let doute = false;
+  for (const c of boites) {
+    const r = await envoyeDepuis(c, email, depuis).catch(() => null);
+    if (r === true) return true;
+    if (r === null) doute = true;
+  }
+  return doute ? null : false;
+}
+
+async function envoyeDepuis(client, email, depuis) {
   await client.connect();
   try {
     const envoyes = (await client.list()).find((b) => b.specialUse === '\\Sent');
@@ -243,10 +305,12 @@ export async function dejaEcrit(email, depuis, { client = null } = {}) {
 }
 
 // Test de connexion à la boîte de réception (Réglages → Tester les connexions).
-export async function verifyImap() {
+export async function verifyImap(boite = null) {
   if (!imapConfigured()) throw new Error('IMAP non configuré');
-  const client = imapClient();
-  await client.connect();
-  await client.logout().catch(() => {});
+  for (const b of boite ? [boite] : boitesLecture()) {
+    const client = imapClient(b);
+    await client.connect();
+    await client.logout().catch(() => {});
+  }
   return true;
 }

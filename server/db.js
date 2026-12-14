@@ -20,9 +20,11 @@ export const DEFAULT_SETTINGS = {
   autoRelance: true,
   // Trois e-mails sans réponse et un téléphone connu : la fiche passe dans « À appeler » (script de rappel).
   appelApresSequence: true,
-  // Montée en charge (délivrabilité) : 10 e-mails le premier jour d'envoi, +5 par jour, jusqu'à dailyCap.
+  // Montée en charge (délivrabilité) : 10 nouveaux e-mails le premier jour d'envoi, +5 par jour, jusqu'à dailyCap.
   warmup: true,
+  // Plafonds du jour, chacun le sien : les nouveaux e-mails (premier message d'une conversation) et les relances.
   dailyCap: 40,
+  relanceCap: 40,
   minDelayMin: 3,
   maxDelayMin: 8,
   activeFrom: 9,
@@ -91,6 +93,7 @@ export async function updateSettings(patch) {
   const s = merge(await store().kvGet('settings'));
   const next = merge({ ...s, ...patch, sender: { ...s.sender, ...patch.sender }, hunt: { ...s.hunt, ...patch.hunt }, dailyHunt: { ...s.dailyHunt, ...patch.dailyHunt }, prix: { ...s.prix, ...patch.prix }, alertes: { ...s.alertes, ...patch.alertes } });
   next.dailyCap = Math.max(1, Math.min(80, +next.dailyCap || 40));
+  next.relanceCap = Math.max(0, Math.min(120, Number.isFinite(+next.relanceCap) ? Math.round(+next.relanceCap) : 40));
   next.smsDailyCap = Math.max(0, Math.min(100, +next.smsDailyCap || 0));
   next.linkedinDaily = Math.max(1, Math.min(40, +next.linkedinDaily || 15));
   await store().kvSet('settings', next);
@@ -203,7 +206,8 @@ export async function activity(agent, msg, level = 'info') {
 export const activities = (after = 0, limit = 80) => store().logList(limit, { after, agents: true });
 export const sentToday = (canal = 'email') => store().sendGet(today(), canal);
 export const countSend = (canal = 'email') => store().sendInc(today(), canal);
-export const sendingDays = () => store().sendDays(today());
+// Jours (avant aujourd'hui) où ce compteur a bougé : 'email' (tous les e-mails), 'boite_sk' (la boîte de SK)…
+export const sendingDays = (canal = 'email') => store().sendDays(today(), canal);
 export const sentOn = (day, canal = 'email') => store().sendGet(day, canal);
 
 // ---------- File de travail & verrous ----------

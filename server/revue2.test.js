@@ -256,22 +256,22 @@ test('chasse : une entreprise dont l\'analyse a échoué deux fois ne bloque plu
 // ---------- Chasse adaptée à la file d'attente ----------
 test('chasse adaptée : pleine taille si la file est vide, réduite puis sautée quand elle se remplit', async () => {
   for (const p of await db.listProspects({ statut: 'approuve', limit: 1000 })) await db.deleteProspect(p.id);
-  let s = await db.updateSettings({ hunt: { max: 40 }, dailyHunt: { adaptee: true } });
+  let s = await db.updateSettings({ hunt: { max: 40 }, dailyHunt: { adaptee: true }, dailyCap: 6 });
   let f = await autopilot.fileAttente(s);
-  assert.deepEqual([f.enAttente, f.parJour, f.pleine], [0, 7, false], 'plafond 20 avec relances : environ 7 nouveaux messages par jour');
+  assert.deepEqual([f.enAttente, f.parJour, f.pleine], [0, 6, false], 'plafond de 6 nouveaux messages par jour : les relances ont le leur');
   assert.equal(await autopilot.tailleChasse(s), 40);
-  for (let i = 0; i < 30; i++) await db.addProspect({ nom: `File ${i}`, email: `contact@file-${i}-exemple.fr`, canal: 'email', statut: 'approuve' });
+  for (let i = 0; i < 25; i++) await db.addProspect({ nom: `File ${i}`, email: `contact@file-${i}-exemple.fr`, canal: 'email', statut: 'approuve' });
   assert.equal(await autopilot.tailleChasse(s), 15, 'il manque 5 messages : 15 entreprises suffisent');
-  for (let i = 30; i < 40; i++) await db.addProspect({ nom: `File ${i}`, email: `contact@file-${i}-exemple.fr`, canal: 'email', statut: 'approuve' });
+  for (let i = 25; i < 40; i++) await db.addProspect({ nom: `File ${i}`, email: `contact@file-${i}-exemple.fr`, canal: 'email', statut: 'approuve' });
   f = await autopilot.fileAttente(s);
-  assert.deepEqual([f.enAttente, f.jours, f.pleine], [40, 6, true]);
+  assert.deepEqual([f.enAttente, f.jours, f.pleine], [40, 7, true]);
   assert.equal(await autopilot.tailleChasse(s), 0, 'file pleine : pas de chasse');
   assert.equal((await call('GET', '/autopilot')).file.enAttente, 40, "l'écran Autopilote reçoit la file");
   s = await db.updateSettings({ dailyHunt: { adaptee: false } });
   assert.equal(await autopilot.tailleChasse(s), 40, 'case décochée : taille réglée, quoi qu\'il arrive');
   assert.equal(await autopilot.tailleChasse({ ...s, hunt: { ...s.hunt, max: 0 } }), 1, 'taille vidée dans l\'onglet Chasse : une chasse minimale, pas « file pleine »');
   assert.equal((await autopilot.fileAttente(s)).pleine, false);
-  await db.updateSettings({ dailyHunt: { adaptee: true } });
+  await db.updateSettings({ dailyHunt: { adaptee: true }, dailyCap: 20 });
   for (const p of await db.listProspects({ statut: 'approuve', limit: 1000 })) await db.deleteProspect(p.id);
 });
 

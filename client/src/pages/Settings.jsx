@@ -61,7 +61,8 @@ export default function Settings({ status, notify, refresh }) {
           {check('warmup', 'Montée en charge progressive (conseillé pour une boîte neuve)')}
           {check('joursOuvres', 'Jours ouvrés seulement')}
           <div className="grid g2">
-            <Field label="E-mails par jour (max)"><input {...num('dailyCap')} /></Field>
+            <Field label="Nouveaux e-mails par jour (max)"><input {...num('dailyCap')} /></Field>
+            <Field label="Relances par jour (max)"><input {...num('relanceCap')} /></Field>
             <Field label="Score minimum"><input {...num('minScore')} /></Field>
             <Field label="Début (heure)"><input {...num('activeFrom')} /></Field>
             <Field label="Fin (heure)"><input {...num('activeTo')} /></Field>
@@ -142,7 +143,7 @@ export default function Settings({ status, notify, refresh }) {
         <div className="signals" style={{ marginTop: 10 }}>
           <div>IA : <b>{status?.ai.label} {status?.ai.configured ? `(${status.ai.model})` : '— clé manquante'}</b></div>
           <div>Recherche de sites : <b>{status?.search.configured ? 'Tavily' : status?.ai.configured && status.ai.provider !== 'ollama' ? 'IA (recherche web)' : 'aucune'}</b></div>
-          <div>Envoi : <b>{status?.autopilot.smtp ? status.autopilot.from : 'non configuré'}</b></div>
+          <div>Envoi : <b>{status?.autopilot.smtp ? (status.autopilot.boites?.length > 1 ? status.autopilot.boites.map((b) => `${b.adresse}${b.nouvelles ? ' (nouvelles conversations)' : ' (conversations en cours)'}`).join(' · ') : status.autopilot.from) : 'non configuré'}</b></div>
           <div>Réponses : <b>{status?.autopilot.imap ? 'IMAP branché' : 'non configuré'}</b></div>
           <div>SMS : <b>{status?.sms.configured ? 'Brevo' : 'non configuré'}</b></div>
         </div>

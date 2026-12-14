@@ -149,8 +149,8 @@ export function createMemoryStore(dataDir) {
       st.envois[day] = c;
       save();
     },
-    async sendDays(beforeDay) {
-      return Object.entries(load().envois).filter(([d, v]) => d < beforeDay && (typeof v === 'number' ? v : v.email || 0) > 0).length;
+    async sendDays(beforeDay, canal = 'email') {
+      return Object.entries(load().envois).filter(([d, v]) => d < beforeDay && (typeof v === 'number' ? (canal === 'email' ? v : 0) : v[canal] || 0) > 0).length;
     },
 
     async jobsAdd(items) {

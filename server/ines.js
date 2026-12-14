@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import * as db from './db.js';
 import { generateJSON, aiInfo } from './ai/providers.js';
 import { suggestReply } from './ai/tasks.js';
-import { sendEmail, smtpConfigured, imapConfigured, fromAddress, dejaEcrit } from './mailer.js';
+import { sendEmail, smtpConfigured, imapConfigured, fromAddress, dejaEcrit, boiteDe } from './mailer.js';
 import { validate, signatureAJour } from './pipeline.js';
 import { resigner, controleReponse } from './rules.js';
 import * as gestion from './gestion.js';
@@ -402,10 +402,12 @@ export async function surveillerCommercial() {
 }
 
 // ---------- 6. Plafond d'envoi ----------
-// Au plus une fois par semaine : +5 e-mails par jour (jusqu'à 50) quand le plafond est vraiment atteint (au moins
-// 3 jours sur 7) et que moins de 3 % des premiers e-mails de la semaine sont revenus en erreur ; -5 (jusqu'à 20) dès
-// 5 % de retours (au plus tous les 3 jours). Rien tant que la montée en charge automatique est active.
-export const PLAFOND = { pas: 5, max: 50, min: 20, hausseSous: 0.03, baisseDes: 0.05, minEnvois: 20 };
+// Plafond des nouveaux e-mails (les relances ont le leur). Au plus une fois par semaine : +5 par jour (jusqu'à 40)
+// quand il est vraiment atteint (au moins 3 jours sur 7) et que moins de 3 % des premiers e-mails de la semaine sont
+// revenus en erreur ; -5 (jusqu'à 20) dès 5 % de retours (au plus tous les 3 jours). Rien tant que la montée en
+// charge automatique est active. Au-delà de 40 nouveaux e-mails par jour (et leurs relances) sur une seule boîte,
+// le risque d'indésirables grimpe : mieux vaut une seconde boîte.
+export const PLAFOND = { pas: 5, max: 40, min: 20, hausseSous: 0.03, baisseDes: 0.05, minEnvois: 20 };
 export async function ajusterPlafond(now = new Date()) {
   const r = await reglages();
   const s = await db.settings();
@@ -423,14 +425,14 @@ export async function ajusterPlafond(now = new Date()) {
   if (taux >= PLAFOND.baisseDes && cap > PLAFOND.min && jours >= 3) nouveau = Math.max(PLAFOND.min, cap - PLAFOND.pas);
   else if (taux < PLAFOND.hausseSous && cap < PLAFOND.max && jours >= 7) {
     let pleins = 0;
-    for (let i = 1; i <= 7; i += 1) if ((await db.sentOn(new Date(now - i * DAY).toISOString().slice(0, 10))) >= cap * 0.9) pleins += 1;
+    for (let i = 1; i <= 7; i += 1) if ((await db.sentOn(new Date(now - i * DAY).toISOString().slice(0, 10), 'premier')) >= cap * 0.9) pleins += 1;
     if (pleins >= 3) nouveau = Math.min(PLAFOND.max, cap + PLAFOND.pas);
   }
   if (nouveau === cap) return null;
   await db.updateSettings({ dailyCap: nouveau });
   await save({ plafond: { date: now.toISOString(), de: cap, a: nouveau } });
   const pct = `${(taux * 100).toFixed(1).replace('.', ',')} %`;
-  await journal(`J'ai ${nouveau > cap ? 'monté' : 'baissé'} le plafond d'envoi de ${cap} à ${nouveau} e-mails par jour`, `${semaine.length} premiers e-mails sur 7 jours, ${pct} revenus en erreur`);
+  await journal(`J'ai ${nouveau > cap ? 'monté' : 'baissé'} le plafond des nouveaux e-mails de ${cap} à ${nouveau} par jour`, `${semaine.length} premiers e-mails sur 7 jours, ${pct} revenus en erreur`);
   return { de: cap, a: nouveau, taux };
 }
 
@@ -485,7 +487,8 @@ export async function repondre(id, { choix, texte, objet, baseUrl, auto = false 
       if (!corps) throw fail(400, 'La réponse est vide');
       if (!smtpConfigured()) throw fail(400, "La boîte d'envoi n'est pas configurée");
       const { sender } = await db.settings();
-      await sendEmail({ to: p.email, subject: objet || q.objet || `Re: ${p.objet}`, text: corps, inReplyTo: p.message_id || null, senderName: [sender.nom, sender.societe].filter(Boolean).join(' · ') });
+      // Depuis la boîte de la conversation, dans le même fil.
+      await sendEmail({ to: p.email, subject: objet || q.objet || `Re: ${p.objet}`, text: corps, inReplyTo: p.message_id || null, senderName: [sender.nom, sender.societe].filter(Boolean).join(' · '), boite: boiteDe(p) });
       // suite_le : tu as donné suite ; Inès ne signale plus cette réponse « sans suite » pendant quelques jours.
       await db.updateProspect(p.id, { derniere_reponse: { date: now(), texte: corps }, suite_le: now() }, auto ? 'Réponse envoyée par Inès (sans avis contraire en 2 h)' : 'Réponse envoyée (validée via Inès)');
       resultat = `Réponse envoyée à ${p.nom}`;

@@ -46,6 +46,14 @@ export default function Autopilot({ notify, refresh, go }) {
       )}
       {st.pausedReason && <div className="notice">En pause : {st.pausedReason}</div>}
       {st.dryRun && <div className="notice info">Mode test : chaque e-mail arrive dans ta boîte ({st.from}) avec le destinataire prévu dans l'objet. Aucun prospect ne reçoit rien. À désactiver dans Réglages.</div>}
+      {st.boites?.length > 1 && (
+        <div className="notice info">
+          Deux boîtes : les nouvelles conversations partent de <b>{st.boites.find((b) => b.nouvelles)?.adresse}</b>.
+          {' '}Celles commencées avec {st.boites.filter((b) => !b.nouvelles).map((b) => b.adresse).join(', ')} s'y terminent (relances, réponses), et le QG lit les réponses dans les deux.
+          {st.rampeSk ? ` Boîte neuve en montée en charge : ${st.rampeSk.envoyes} e-mail${st.rampeSk.envoyes > 1 ? 's' : ''} sur ${st.rampeSk.plafond} aujourd'hui (+2 par jour d'envoi).` : ''}
+        </div>
+      )}
+      {st.lectureKo?.length > 0 && <div className="notice">Le courrier d'une boîte n'a pas pu être lu à la dernière relève : ses relances attendent la prochaine lecture réussie. Le détail est dans le journal.</div>}
 
       <div className="card">
         <div className="row between">
@@ -67,7 +75,8 @@ export default function Autopilot({ notify, refresh, go }) {
       </div>
 
       <div className="grid g4">
-        <Stat label={`E-mails aujourd'hui (plafond ${st.emailCap})`} value={st.sentToday} tone="copper" />
+        <Stat label={`Nouveaux e-mails aujourd'hui (plafond ${st.emailCap})`} value={st.premiersToday ?? st.sentToday} tone="copper" />
+        <Stat label={`Relances aujourd'hui (plafond ${st.relanceCap ?? '—'})`} value={st.relancesToday ?? '—'} />
         <Stat label={`SMS aujourd'hui (plafond ${st.smsCap})`} value={st.sms ? st.smsToday : '—'} />
         <Stat label="Réponses lues" value={st.imap ? (st.lastInbox ? fmtTime(st.lastInbox) : '…') : 'IMAP non branché'} />
         <Stat label="Dernier envoi" value={st.lastAction ? st.lastAction.nom : '—'} />
@@ -75,11 +84,11 @@ export default function Autopilot({ notify, refresh, go }) {
       {st.file && st.file.enAttente > 0 && (
         <p className="small">
           <b>File d'attente :</b> {st.file.enAttente} message{st.file.enAttente > 1 ? 's' : ''} prêt{st.file.enAttente > 1 ? 's' : ''} à partir, soit environ {st.file.jours} jour{st.file.jours > 1 ? 's' : ''} d'envoi
-          {st.file.parJour < st.emailCap ? ` (à peu près ${st.file.parJour} nouveaux messages par jour : le reste du plafond part en relances)` : ''}.
+          {st.file.parJour < st.emailCap ? ` (à peu près ${st.file.parJour} nouveaux messages par jour, le temps de la montée en charge)` : ''}.
           {st.file.pleine ? ' La chasse du jour attend que la file redescende sous une semaine.' : ''}
         </p>
       )}
-      <p className="small">Plafond progressif (montée en charge) : 10 e-mails le premier jour, +5 chaque jour d'envoi, jusqu'au plafond réglé. Une boîte neuve qui envoie d'un coup 50 e-mails finit en spam. <a href="#settings" onClick={(e) => { e.preventDefault(); go('settings'); }}>Réglages</a></p>
+      <p className="small">Deux plafonds : les nouveaux e-mails et les relances ont chacun le leur. Une boîte neuve démarre doucement (10 e-mails le premier jour, puis +2 chaque jour d'envoi) : une adresse qui écrit d'un coup à 50 inconnus finit en spam. <a href="#settings" onClick={(e) => { e.preventDefault(); go('settings'); }}>Réglages</a></p>
 
       {st.smtp && (
         <div className="card">

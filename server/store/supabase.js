@@ -143,8 +143,8 @@ export function createSupabaseStore({ url, key }) {
 
     async sendGet(day, canal) { return check(await sb.from('envois').select('n').eq('jour', day).eq('canal', canal).maybeSingle())?.n || 0; },
     async sendInc(day, canal) { check(await sb.rpc('inc_envoi', { p_jour: day, p_canal: canal })); },
-    async sendDays(beforeDay) {
-      return check(await sb.from('envois').select('jour', { count: 'exact', head: true }).eq('canal', 'email').gt('n', 0).lt('jour', beforeDay)) || 0;
+    async sendDays(beforeDay, canal = 'email') {
+      return check(await sb.from('envois').select('jour', { count: 'exact', head: true }).eq('canal', canal).gt('n', 0).lt('jour', beforeDay)) || 0;
     },
 
     async jobsAdd(items) {

@@ -110,13 +110,15 @@ test('relance à la main : pas de second message dans les 24 heures, ni après u
 });
 
 test("plafond du jour atteint : le worker n'est plus réveillé pour rien", async () => {
-  // Deux e-mails sont partis aujourd'hui (tests précédents) et une fiche approuvée attend encore.
+  // Une fiche approuvée attend encore ; on complète les nouveaux e-mails du jour jusqu'à 2.
   await db.setState('autopilot', { running: true, nextAt: 0 });
   const mercredi = new Date('2026-12-09T10:00:00Z');
-  await db.updateSettings({ dailyCap: 2, warmup: false });
+  while ((await autopilot.envoisDuJour()).premiers < 2) { await db.countSend('email'); await db.countSend('premier'); }
+  await db.updateSettings({ dailyCap: 2, relanceCap: 0, warmup: false });
   assert.equal(await autopilot.needsWorker(mercredi), null);
   await db.updateSettings({ dailyCap: 40 });
   assert.equal(await autopilot.needsWorker(mercredi), 'message à envoyer');
+  await db.updateSettings({ relanceCap: 40 });
   await db.setState('autopilot', { running: false });
 });
 

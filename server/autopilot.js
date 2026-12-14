@@ -3,7 +3,7 @@
 // Garde-fous : plafond quotidien avec montée en charge, heures de bureau (heure de Paris), délai aléatoire entre deux envois,
 // liste d'opposition, un seul contact par entreprise, pause automatique si trop d'e-mails reviennent en erreur.
 import * as db from './db.js';
-import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress } from './mailer.js';
+import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress, boiteDe, boiteSk, boitesEnvoi } from './mailer.js';
 import { sendSms, smsConfigured } from './sms.js';
 import { relanceDue, relanceText, doitStopper, mobileOf, resigner, callScript, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
 import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
@@ -36,16 +36,35 @@ export function inWindow(s, now = new Date()) {
   return hour >= s.activeFrom && hour < s.activeTo;
 }
 
+// Plafonds du jour, séparés : les nouveaux e-mails (dailyCap, avec la montée en charge si elle est activée) et
+// les relances (relanceCap). Les relances n'entament plus la place des nouvelles conversations.
 export async function emailCap(s) {
   return s.warmup ? Math.min(s.dailyCap, 10 + 5 * (await db.sendingDays())) : s.dailyCap;
 }
+export const relanceCap = (s) => (s.autoRelance ? Math.max(0, Math.round(+(s.relanceCap ?? 40))) : 0);
 
-// File d'attente des premiers e-mails : combien de jours d'envoi représente-t-elle ? Chaque conversation appelle
-// 2 relances : un tiers du plafond est réservé aux nouveaux messages (PART_PREMIERS), le reste aux relances.
+// Boîte neuve : une adresse qui écrit d'un coup des dizaines d'inconnus finit vite dans les indésirables. La boîte
+// de SK commence à 10 e-mails par jour (nouveaux et relances ensemble), puis +2 à chaque jour d'envoi. Les deux
+// plafonds ci-dessus s'appliquent en plus.
+export const RAMPE_SK = { depart: 10, pas: 2 };
+export async function rampeSk() {
+  if (!boiteSk()) return { active: false, plafond: Infinity, envoyes: 0, place: Infinity };
+  const [envoyes, jours] = await Promise.all([db.sentToday('boite_sk'), db.sendingDays('boite_sk')]);
+  const plafond = RAMPE_SK.depart + RAMPE_SK.pas * jours;
+  return { active: true, plafond, envoyes, place: Math.max(0, plafond - envoyes) };
+}
+// Compteurs du jour : les relances sont les e-mails partis qui ne sont pas des premiers messages.
+export async function envoisDuJour() {
+  const [email, premiers] = await Promise.all([db.sentToday('email'), db.sentToday('premier')]);
+  return { total: email, premiers, relances: Math.max(0, email - premiers) };
+}
+
+// File d'attente des premiers e-mails : combien de jours d'envoi représente-t-elle ?
 export const JOURS_DE_FILE = 5;
 export async function fileAttente(s) {
-  const [enAttente, cap] = await Promise.all([db.countProspects({ statut: 'approuve' }), emailCap(s)]);
-  const parJour = Math.max(1, Math.round(s.autoRelance ? cap / (1 + RELANCE_JOURS.length) : cap));
+  const [enAttente, cap, rampe] = await Promise.all([db.countProspects({ statut: 'approuve' }), emailCap(s), rampeSk()]);
+  // Pendant la montée en charge de la boîte de SK, elle limite aussi les nouveaux messages du jour.
+  const parJour = Math.max(1, Math.round(Math.min(cap, rampe.plafond)));
   return { enAttente, parJour, jours: Math.ceil(enAttente / parJour), pleine: s.dailyHunt.adaptee !== false && enAttente >= parJour * JOURS_DE_FILE };
 }
 
@@ -61,7 +80,7 @@ export async function tailleChasse(s) {
 
 export async function autopilotState() {
   const s = await db.settings();
-  const [st, cap, sentToday, smsToday, file] = await Promise.all([db.getState('autopilot'), emailCap(s), db.sentToday('email'), db.sentToday('sms'), fileAttente(s)]);
+  const [st, cap, jour, smsToday, file, rampe] = await Promise.all([db.getState('autopilot'), emailCap(s), envoisDuJour(), db.sentToday('sms'), fileAttente(s), rampeSk()]);
   return {
     file,
     running: !!st.running,
@@ -71,7 +90,14 @@ export async function autopilotState() {
     lastInbox: st.lastInbox || null,
     dryRun: s.dryRun,
     emailCap: cap,
-    sentToday,
+    relanceCap: relanceCap(s),
+    sentToday: jour.total,
+    premiersToday: jour.premiers,
+    relancesToday: jour.relances,
+    // Boîtes branchées : la première sert aux nouvelles conversations ; la boîte d'origine finit les siennes.
+    boites: boitesEnvoi().map((b) => ({ boite: b, adresse: fromAddress(b), nouvelles: b === (boiteSk() ? 'sk' : 'origine') })),
+    rampeSk: rampe.active ? { plafond: rampe.plafond, envoyes: rampe.envoyes } : null,
+    lectureKo: st.lectureKo || [],
     smsToday,
     smsCap: s.smsDailyCap,
     inWindow: inWindow(s),
@@ -160,10 +186,12 @@ async function premierEnvoi(p, { force = false } = {}) {
     await db.activity('facteur', `Mode test : e-mail pour ${p.nom} déposé dans ta boîte`);
     return { test: true };
   }
-  const r = await sendEmail({ to: p.email, subject: p.objet, text: p.message, senderName: senderName(s) });
+  const r = await sendEmail({ to: p.email, subject: p.objet, text: p.message, senderName: senderName(s), boite: boiteDe(p) });
   await db.countSend('email');
   await db.countSend('premier');
-  await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `E-mail envoyé à ${p.email}`);
+  if (r.boite === 'sk') await db.countSend('boite_sk');
+  // La boîte du premier e-mail est retenue : relances et réponses partiront d'elle, dans le même fil.
+  await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId, boite: r.boite }, `E-mail envoyé à ${p.email}`);
   await db.log(`E-mail envoyé à ${p.nom} (${p.email})`);
   await db.activity('facteur', `E-mail envoyé à ${p.nom} ✉️`);
   return r;
@@ -226,8 +254,9 @@ async function relancer(p) {
     await db.updateProspect(p.id, { test_at: new Date().toISOString() }, `Relance ${n} de test`);
     return { test: true };
   }
-  const r = await sendEmail({ to: p.email, subject: `Re: ${p.objet}`, text, inReplyTo: p.message_id, senderName: senderName(s) });
+  const r = await sendEmail({ to: p.email, subject: `Re: ${p.objet}`, text, inReplyTo: p.message_id, senderName: senderName(s), boite: boiteDe(p) });
   await db.countSend('email');
+  if (r.boite === 'sk') await db.countSend('boite_sk');
   await db.updateProspect(p.id, { statut: 'relance', relances: [...(p.relances || []), { date: new Date().toISOString(), message_id: r.messageId, texte: text }] }, `Relance ${n} envoyée`);
   await db.log(`Relance ${n} envoyée à ${p.nom}`);
   await db.activity('facteur', `Relance ${n} envoyée à ${p.nom}`);
@@ -274,24 +303,30 @@ const enPause = (p) => p.pas_avant && new Date(p.pas_avant) > Date.now();
 // Part du plafond quotidien réservée aux premiers e-mails : un envoi sur trois (chaque conversation appelle ensuite
 // 2 relances, c'est le rythme qui les écoule sans retard). Sans elle, les relances dues prenaient tout le plafond
 // certains jours, et plus aucune nouvelle entreprise n'était contactée.
-export const PART_PREMIERS = 1 / (1 + RELANCE_JOURS.length);
 
 // Prochaine action : les premiers e-mails tant qu'ils n'ont pas eu leur part du jour, sinon les relances dues
 // (la plus en retard d'abord), puis les premiers e-mails restants, puis les SMS.
 export async function nextAction() {
   const s = await db.settings();
-  const [envoyes, premiers, cap] = await Promise.all([db.sentToday('email'), db.sentToday('premier'), emailCap(s)]);
-  const emailRoom = envoyes < cap;
+  const [jour, capPremiers, rampe, st] = await Promise.all([envoisDuJour(), emailCap(s), rampeSk(), db.getState('autopilot')]);
+  const capRelances = relanceCap(s);
+  // La boîte de SK pleine pour aujourd'hui (montée en charge) : ses conversations attendent demain.
+  const boiteLibre = (p) => boiteDe(p) !== 'sk' || rampe.place > 0;
   // Les meilleurs scores partent en premier.
   const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p) && !p.date_envoi);
-  const premier = emailRoom ? approved.find((p) => p.canal === 'email') : null;
-  if (premier && premiers < Math.ceil((envoyes + 1) * PART_PREMIERS)) return { type: 'email', p: premier };
-  if (emailRoom && s.autoRelance) {
+  const premier = jour.premiers < capPremiers ? approved.find((p) => p.canal === 'email' && boiteLibre(p)) : null;
+  let relance = null;
+  if (jour.relances < capRelances) {
+    // Une boîte dont le courrier n'a pas pu être lu à la dernière relève : pas de relance depuis elle (le prospect
+    // a peut-être répondu), jusqu'à la prochaine lecture réussie.
+    const illisibles = new Set(st.lectureKo || []);
     const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(RELANCE_JOURS[0]), light: true, order: 'date_envoi', asc: true, limit: 10000 });
-    const r = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p) && !enPause(p));
-    if (r) return { type: 'relance', p: r };
+    relance = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p) && !enPause(p) && boiteLibre(p) && !illisibles.has(boiteDe(p))) || null;
   }
+  // Les deux files avancent au même rythme dans la journée : celle qui a le moins entamé son plafond passe d'abord.
+  if (premier && relance) return jour.premiers / capPremiers <= jour.relances / capRelances ? { type: 'email', p: premier } : { type: 'relance', p: relance };
   if (premier) return { type: 'email', p: premier };
+  if (relance) return { type: 'relance', p: relance };
   if (s.sms && smsConfigured() && (await db.sentToday('sms')) < s.smsDailyCap) {
     const m = approved.find((p) => p.canal === 'sms');
     if (m) return { type: 'sms', p: m };
@@ -300,8 +335,8 @@ export async function nextAction() {
 }
 
 // ---------- Boîte de réception ----------
-export async function syncInbox({ client = null } = {}) {
-  if (!client && !imapConfigured()) return { replies: 0, bounces: 0 };
+export async function syncInbox({ client = null, clients = null } = {}) {
+  if (!client && !clients && !imapConfigured()) return { replies: 0, bounces: 0 };
   // Suivies : les conversations en cours, et aussi celles arrêtées en route sans réponse, pour ne pas manquer une réponse
   // tardive : fin de séquence (17 jours sans réponse) ou erreur d'envoi d'une relance.
   const suivi = { envoye_apres: ilYa(SUIVI_JOURS), light: true, order: 'date_envoi', limit: 10000 };
@@ -312,7 +347,16 @@ export async function syncInbox({ client = null } = {}) {
   const watched = [...enCours, ...arretees.filter((p) => (p.statut === 'erreur' ? !p.bounce : p.fin_sequence))]
     .filter((p) => p.email && p.canal !== 'sms');
   if (watched.length) await db.activity('standardiste', `Je relève le courrier (${watched.length} conversations en cours)…`);
-  const { replies, bounces } = await checkInbox(watched, { client });
+  let lecture;
+  try {
+    lecture = await checkInbox(watched, { client, clients });
+  } catch (err) {
+    // Aucune boîte lisible : pas de relance tant que le courrier n'a pas été relu.
+    await db.setState('autopilot', { lectureKo: boitesEnvoi() });
+    throw err;
+  }
+  const { replies, bounces, erreurs = [] } = lecture;
+  for (const e of erreurs) await db.log(`Lecture des réponses impossible (boîte ${e.boite === 'sk' ? 'de SK' : "d'origine"}) : ${e.message}`, 'error');
   if (watched.length && !replies.length && !bounces.length) await db.activity('standardiste', 'Rien de nouveau dans la boîte');
   for (const r of replies) {
     const p = watched.find((x) => x.id === r.id);
@@ -331,7 +375,7 @@ export async function syncInbox({ client = null } = {}) {
     const p = await db.getProspect(id);
     if (p) await versLeTelephone(p, 'E-mail revenu en erreur (adresse invalide)', { erreur: 'E-mail non distribué (adresse invalide)', bounce: true });
   }
-  await db.setState('autopilot', { lastInbox: new Date().toISOString() });
+  await db.setState('autopilot', { lastInbox: new Date().toISOString(), lectureKo: erreurs.map((e) => e.boite) });
   // Inès traite tout de suite les réponses (classe les refus, vous demande pour les intéressés).
   if (replies.length) await traiterReponses().catch((err) => db.log(`Inès : ${err.message}`, 'error'));
   // Trop d'adresses invalides abîme la réputation de la boîte : pause.
@@ -466,10 +510,11 @@ export async function needsWorker(now = new Date()) {
   const enCours = await db.countProspects({ statut: ['envoye', 'relance'], a_repondu: false });
   if (imapConfigured() && enCours && (!st.lastInbox || now - new Date(st.lastInbox) > INBOX_EVERY_MS)) return 'relève du courrier';
   if (st.running && inWindow(s, now) && Date.now() >= (st.nextAt || 0)) {
-    const emailRoom = (await db.sentToday('email')) < (await emailCap(s));
+    const [jour, capPremiers] = await Promise.all([envoisDuJour(), emailCap(s)]);
+    const emailRoom = jour.premiers < capPremiers;
     const smsRoom = s.sms && smsConfigured() && (await db.sentToday('sms')) < s.smsDailyCap;
     if ((emailRoom || smsRoom) && (await db.countProspects({ statut: 'approuve' }))) return 'message à envoyer';
-    if (emailRoom && s.autoRelance && (await db.stats()).relancesDues) return 'relance à envoyer';
+    if (jour.relances < relanceCap(s) && (await db.stats()).relancesDues) return 'relance à envoyer';
   }
   return null;
 }

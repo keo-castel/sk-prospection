@@ -55,23 +55,32 @@ before(async () => {
 });
 
 // ---------- Envois ----------
-test('plafond partagé : un envoi sur trois va aux premiers e-mails, même quand des relances attendent', async () => {
+test('plafonds séparés : les relances ne prennent plus la place des nouveaux e-mails', async () => {
   const ids = [];
   for (let i = 0; i < 4; i += 1) ids.push((await db.addProspect({ nom: `Relanca ${i}`, email: `contact@relanca${i}-exemple.fr`, canal: 'email', statut: 'envoye', date_envoi: jours(5 + i) })).id);
   const neuf = await db.addProspect({ nom: 'Premiora', email: 'contact@premiora-exemple.fr', canal: 'email', statut: 'approuve', score: 80, objet: 'Le site de Premiora', message: msg('Premiora') });
   ids.push(neuf.id);
+  await db.updateSettings({ dailyCap: 2, relanceCap: 3 });
   const a = await autopilot.nextAction();
-  assert.equal(a.type, 'email', 'début de journée : le premier e-mail passe devant les relances');
+  assert.equal(a.type, 'email', 'début de journée : les deux files sont à zéro, le premier e-mail passe');
   assert.equal(a.p.id, neuf.id);
   await db.countSend('email'); await db.countSend('premier');
-  assert.equal((await autopilot.nextAction()).type, 'relance');
+  assert.equal((await autopilot.nextAction()).type, 'relance', '1 nouveau sur 2, 0 relance sur 3 : au tour des relances');
   await db.countSend('email');
-  assert.equal((await autopilot.nextAction()).type, 'relance');
+  assert.equal((await autopilot.nextAction()).type, 'relance', '1/2 contre 1/3 : encore une relance');
   await db.countSend('email');
-  assert.equal((await autopilot.nextAction()).type, 'email', '3 envois dont 1 premier : le tour revient aux premiers e-mails');
-  // Plus de premier e-mail en file : les relances prennent toute la place.
-  await db.updateProspect(neuf.id, { statut: 'a_valider' });
-  assert.equal((await autopilot.nextAction()).type, 'relance');
+  assert.equal((await autopilot.nextAction()).type, 'email', '1/2 contre 2/3 : de nouveau un premier e-mail');
+  await db.countSend('email'); await db.countSend('premier');
+  assert.equal((await autopilot.nextAction()).type, 'relance', 'plafond des nouveaux atteint : les relances continuent');
+  await db.countSend('email');
+  assert.equal(await autopilot.nextAction(), null, '2 nouveaux et 3 relances : les deux plafonds sont pleins');
+  assert.deepEqual(await autopilot.envoisDuJour(), { total: 5, premiers: 2, relances: 3 });
+  // Relances coupées dans les réglages : leur plafond tombe à zéro.
+  await db.updateSettings({ dailyCap: 30, relanceCap: 40, autoRelance: false });
+  assert.equal(autopilot.relanceCap(await db.settings()), 0);
+  await db.updateSettings({ autoRelance: true });
+  const st = await call('GET', '/autopilot');
+  assert.deepEqual([st.premiersToday, st.relancesToday, st.emailCap, st.relanceCap], [2, 3, 30, 40]);
   for (const id of ids) await db.deleteProspect(id);
 });
 
@@ -229,9 +238,9 @@ test('Inès monte le plafond de 5 quand presque rien ne revient, le baisse quand
   const ids = [];
   for (let i = 0; i < 25; i += 1) ids.push((await db.addProspect({ nom: `Plafa ${i}`, email: `contact@plafa${i}-exemple.fr`, canal: 'email', statut: 'envoye', date_envoi: jours(1 + (i % 6)) })).id);
   // Plafond atteint seulement 2 jours sur 7 : pas de hausse.
-  for (const j of [1, 2]) for (let i = 0; i < 30; i += 1) await db.store().sendInc(jours(j).slice(0, 10), 'email');
+  for (const j of [1, 2]) for (let i = 0; i < 30; i += 1) await db.store().sendInc(jours(j).slice(0, 10), 'premier');
   assert.equal(await ines.ajusterPlafond(), null);
-  for (let i = 0; i < 30; i += 1) await db.store().sendInc(jours(3).slice(0, 10), 'email');
+  for (let i = 0; i < 30; i += 1) await db.store().sendInc(jours(3).slice(0, 10), 'premier');
   assert.deepEqual(await ines.ajusterPlafond(), { de: 30, a: 35, taux: 0 });
   assert.equal((await db.settings()).dailyCap, 35);
   assert.equal(await ines.ajusterPlafond(), null, 'au plus une hausse par semaine');
@@ -245,7 +254,7 @@ test('Inès monte le plafond de 5 quand presque rien ne revient, le baisse quand
   await db.updateSettings({ warmup: true });
   assert.equal(await ines.ajusterPlafond(), null);
   await db.updateSettings({ warmup: false });
-  assert.ok((await call('GET', '/ines')).fait.some((f) => /plafond d'envoi de 30 à 35/.test(f.action)));
+  assert.ok((await call('GET', '/ines')).fait.some((f) => /plafond des nouveaux e-mails de 30 à 35/.test(f.action)));
   for (const id of ids) await db.deleteProspect(id);
 });
 

@@ -68,7 +68,7 @@ export default function Home({ status, go }) {
           <div>
             <p className="eyebrow">Autopilote</p>
             <div>
-              {ap.running ? (ap.dryRun ? 'En marche, en mode test.' : 'En marche.') : 'Arrêté.'} {ap.sentToday} / {ap.emailCap} e-mails aujourd'hui
+              {ap.running ? (ap.dryRun ? 'En marche, en mode test.' : 'En marche.') : 'Arrêté.'} {ap.premiersToday ?? ap.sentToday} / {ap.emailCap} nouveaux e-mails et {ap.relancesToday ?? 0} / {ap.relanceCap ?? '–'} relances aujourd'hui
               {ap.inWindow ? '' : ' · hors heures de bureau'}. {s.approuves} message(s) en file, {s.relancesDues} relance(s) due(s).
             </div>
           </div>

@@ -17,7 +17,7 @@ import * as communication from './communication.js';
 import * as linkedin from './linkedin.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
-import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured } from './mailer.js';
+import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
 import { siteDouteux } from './correspondance.js';
 import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX } from './rules.js';
@@ -299,7 +299,7 @@ route('GET', '/autopilot', async () => ({ ...(await autopilot.autopilotState()),
 // Bureau : fil d'activité des agents (after = dernier identifiant reçu, pour ne recevoir que les nouveautés).
 route('GET', '/activity', async ({ query }) => {
   const [events, ap, hunt] = await Promise.all([db.activities(+query.after || 0, query.after ? 50 : 60), autopilot.autopilotState(), pipeline.huntState()]);
-  return { events, autopilot: { running: ap.running, inWindow: ap.inWindow, sentToday: ap.sentToday, emailCap: ap.emailCap, nextAt: ap.nextAt, dryRun: ap.dryRun }, hunt: { running: hunt.running, pending: hunt.pending, examined: hunt.examined, target: hunt.target }, projets: await projets.resume() };
+  return { events, autopilot: { running: ap.running, inWindow: ap.inWindow, sentToday: ap.sentToday, emailCap: ap.emailCap, premiersToday: ap.premiersToday, relancesToday: ap.relancesToday, relanceCap: ap.relanceCap, nextAt: ap.nextAt, dryRun: ap.dryRun }, hunt: { running: hunt.running, pending: hunt.pending, examined: hunt.examined, target: hunt.target }, projets: await projets.resume() };
 });
 route('POST', '/autopilot/start', async () => { await autopilot.start(); await kick(); return autopilot.autopilotState(); });
 route('POST', '/autopilot/stop', async () => { await autopilot.stop(); return autopilot.autopilotState(); });
@@ -332,8 +332,11 @@ route('POST', '/check', async () => {
       if (!res.ok) throw new Error(`répond ${res.status}`);
       return 'joignable';
     }),
-    run(`Envoi des e-mails (${fromAddress() || 'SMTP'})`, smtpConfigured(), async () => { await verifySmtp(); return 'connexion acceptée'; }),
-    run('Lecture des réponses (IMAP)', imapConfigured(), async () => { await verifyImap(); return 'connexion acceptée'; }),
+    // Une ligne par boîte branchée (deux pendant un changement d'adresse).
+    ...(smtpConfigured() ? boitesEnvoi().map((b) => run(`Envoi des e-mails (${fromAddress(b)})`, true, async () => { await verifySmtp(b); return 'connexion acceptée'; }))
+      : [run('Envoi des e-mails (SMTP)', false, async () => '')]),
+    ...(imapConfigured() ? boitesLecture().map((b) => run(`Lecture des réponses (${fromAddress(b) || 'IMAP'})`, true, async () => { await verifyImap(b); return 'connexion acceptée'; }))
+      : [run('Lecture des réponses (IMAP)', false, async () => '')]),
   ]);
 });
 

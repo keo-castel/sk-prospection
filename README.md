@@ -103,6 +103,7 @@ Les offres gratuites de Netlify et de Supabase suffisent. Sur Netlify (300 créd
 | `ALLOWED_EMAILS` | ton adresse (et celles de ton équipe), séparées par des virgules |
 | `AI_PROVIDER`, `ANTHROPIC_API_KEY` | l'IA (voir plus bas) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `IMAP_HOST` | la boîte mail |
+| `SK_SMTP_USER`, `SK_SMTP_PASS` (facultatif) | la boîte de l'entreprise pendant un changement d'adresse : nouvelles conversations, la boîte de départ finit les siennes |
 | `TAVILY_API_KEY` | recherche des sites et des profils LinkedIn |
 
 3. **Deploys → Trigger deploy**. Ouvre le site, **Créer le compte** avec une adresse de `ALLOWED_EMAILS`, confirme l'e-mail, connecte-toi.
