@@ -239,6 +239,18 @@ const logLine = (msg) => ({ date: new Date().toISOString(), msg });
 export const huntLog = (msg) => huntUpdate((st) => ({ ...st, log: [...(st.log || []), logLine(msg)].slice(-200) }));
 
 // Interroge l'annuaire et remplit la file. Rapide (quelques secondes) : l'analyse se fait ensuite dans le worker.
+// L'annuaire filtre par département sur n'importe quel établissement, mais la fiche garde l'adresse du siège : une
+// entreprise dont le siège est hors des zones (réseau national, siège à Marseille avec une agence à Rouen) n'est pas
+// un prospect local, et son analyse coûterait de l'IA pour rien. Un code postal ou une commune vaut pour son département.
+export function siegeDansZones(zones) {
+  const dep = (code) => String(code || '').toUpperCase().slice(0, /^97/.test(code) ? 3 : 2);
+  const deps = new Set(zones.filter(Boolean).map((z) => dep(z.params.departement || z.params.code_postal || z.params.code_commune)));
+  return (c) => {
+    const d = c.departement ? String(c.departement).toUpperCase() : dep(c.code_postal);
+    return !d || deps.has(d);
+  };
+}
+
 export async function startHunt(params = {}) {
   if (await db.jobsPending('enrich')) throw fail(409, 'Une chasse est déjà en cours');
   const s = await db.settings();
@@ -269,6 +281,8 @@ export async function startHunt(params = {}) {
     pairs = tous.map((_, i) => tous[(debut + i) % tous.length]);
   }
   const perPair = Math.ceil(max / Math.max(1, pairs.length));
+  const dansZones = siegeDansZones(resolved);
+  let horsZone = 0;
   const queue = [];
   const seen = new Set();
   let servis = 0;
@@ -292,6 +306,7 @@ export async function startHunt(params = {}) {
         seen.add(c.siren);
         // Entreprise en liquidation : ce n'est plus un prospect (ni analyse, ni message à payer).
         if (known.has(c.siren) || c.en_liquidation || echecs[c.siren] >= 2 || got >= perPair) continue;
+        if (!dansZones(c)) { horsZone++; continue; }
         queue.push({ ...c, secteur: sec.id });
         premiereEnFile ??= page;
         got++;
@@ -314,6 +329,7 @@ export async function startHunt(params = {}) {
   if (tournant) curseurs.__tour = (debut + servis) % pairs.length;
   await db.setState('huntCurseurs', curseurs);
   const work = queue.slice(0, max);
+  if (horsZone) log.push(logLine(`${horsZone} entreprise${horsZone > 1 ? 's' : ''} sautée${horsZone > 1 ? 's' : ''} : siège hors de tes zones (seul un établissement y est)`));
   log.push(logLine(`${work.length} nouvelles entreprises à analyser`));
   await db.activity('chasseur', work.length ? `${work.length} nouvelles entreprises trouvées, je les passe à l'équipe` : 'Aucune nouvelle entreprise dans cette zone');
   await db.setState('hunt', { startedAt: new Date().toISOString(), finishedAt: null, target: work.length, added: 0, examined: 0, error: null, log });
