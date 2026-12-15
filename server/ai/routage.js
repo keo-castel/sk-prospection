@@ -27,7 +27,8 @@ export const TACHES = {
   // Préparation et contenus.
   'brief-appel': { niveau: 'standard', effort: 'medium', qui: 'Hugo', quoi: "préparer l'appel" },
   marche: { niveau: 'standard', effort: 'medium', qui: 'Malik', quoi: 'étude de marché (recherche web)' },
-  posts: { niveau: 'standard', effort: 'medium', qui: 'Zoé', quoi: 'écrire les posts de la semaine' },
+  // Trois posts par semaine : quelques centimes sur Opus, et c'est l'image publique de SK.
+  posts: { niveau: 'expert', effort: 'medium', qui: 'Zoé', quoi: 'écrire les posts de la semaine' },
   // Bouton « Tester » des réglages : un appel minuscule à chaque modèle.
   'test-rapide': { niveau: 'rapide', effort: 'low', test: true },
   'test-standard': { niveau: 'standard', effort: 'low', test: true },

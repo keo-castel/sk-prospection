@@ -23,6 +23,7 @@ function Post({ p, reseaux, notify, load }) {
       <textarea rows={Math.min(14, Math.max(5, Math.ceil(texte.length / 70)))} value={texte} onChange={(e) => setTexte(e.target.value)} />
       {p.hashtags?.length > 0 && <div className="small">{p.hashtags.join(' ')}</div>}
       <div className="small">🖼️ {p.visuel} · 🕒 {p.moment}</div>
+      {p.alertes?.length > 0 && p.statut === 'propose' && <div className="notice small">À vérifier avant de publier : {p.alertes.join(' ; ')}.</div>}
       <div className="row" style={{ flexWrap: 'wrap' }}>
         <button className="btn sm" onClick={() => copy(complet, notify, 'Post copié : colle-le sur le réseau')}>Copier</button>
         {texte !== p.texte && <button className="btn sm" onClick={() => maj({ texte }, 'Post enregistré')}>Enregistrer</button>}

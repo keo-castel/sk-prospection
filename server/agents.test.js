@@ -124,7 +124,7 @@ test('Zoé : posts de la semaine (sans IA, à partir des vrais constats), relect
   const posts = await communication.runPosts({ reseaux: ['linkedin', 'instagram', 'facebook'], nombre: 3 });
   assert.equal(posts.length, 3);
   assert.deepEqual(posts.map((p) => p.reseau), ['linkedin', 'instagram', 'facebook']);
-  assert.match(posts[0].texte, /%/);
+  assert.match(posts[0].texte, /sites d'entreprises que nous avons analysés, .+ ont ce point en commun/);
   const maj = await call('PATCH', `/communication/posts/${posts[0].id}`, { statut: 'publie', texte: 'Texte relu.' });
   assert.equal(maj.statut, 'publie');
   assert.equal((await call('GET', '/status')).communication.aRelire, 2);
@@ -137,6 +137,6 @@ test('Zoé : les pourcentages « des sites » se calculent sur les sites analys�
   await db.addProspect({ nom: 'Avec site A', statut: 'a_valider', site: 'https://site-a-exemple.fr', besoins: ['pas_avis', 'pas_devis_en_ligne'] });
   await db.addProspect({ nom: 'Avec site B', statut: 'a_valider', site: 'https://site-b-exemple.fr', besoins: ['pas_avis'] });
   const [post] = await communication.runPosts({ reseaux: ['linkedin'], nombre: 1 });
-  // 2 sites sur 2 sans avis : 100 %, et non 40 % (2 sur les 5 entreprises).
-  assert.match(post.texte, /100 % des sites d'entreprises que nous avons analysés/);
+  // 2 sites sur 2 sans avis : tous, et non 40 % (2 sur les 5 entreprises).
+  assert.match(post.texte, /que nous avons analysés, tous ont ce point en commun/);
 });
