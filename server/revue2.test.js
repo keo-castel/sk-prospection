@@ -117,10 +117,23 @@ test('validateur : un site douteux bloque le message ; « approuver quand même 
   assert.equal(corr.siteDouteux(douteuse({ site_source: 'manuel' })), false);
   assert.equal(corr.siteDouteux(douteuse({ derogations: ['site'] })), true, 'une dérogation de style ne confirme pas un site');
 
-  // Par l'écran : ni « Approuver quand même », ni Inès ne font partir le message.
+  // Inès tranche seule (réglage par défaut) : site sans doute pas le sien → au téléphone, ou écartée sans numéro.
+  const tel = await db.addProspect(douteuse({ statut: 'a_valider', siren: '123456783', telephone: '04 72 00 00 01' }));
+  const sans = await db.addProspect(douteuse({ statut: 'a_valider', siren: '123456784', nom: 'Format Couverture' }));
+  await call('POST', '/ines/ronde');
+  assert.equal((await db.getProspect(tel.id)).statut, 'a_appeler');
+  const ecartee = await db.getProspect(sans.id);
+  assert.equal(ecartee.statut, 'ecarte');
+  assert.match(ecartee.raison_ecart, /n'est sans doute pas le sien/);
+  assert.ok(!(await call('GET', '/ines')).questions.some((x) => [tel.id, sans.id].includes(x.ref)), 'aucune question');
+  for (const x of [tel, sans]) await db.deleteProspect(x.id);
+
+  // Par l'écran : ni « Approuver quand même », ni Inès (case « trancher seule » décochée) ne font partir le message.
+  await ines.setReglages({ deciderMessages: false });
   const p = await db.addProspect(douteuse({ statut: 'a_valider', siren: '123456782' }));
   await assert.rejects(call('POST', `/prospects/${p.id}/approve`, { forcer: true }), /sans doute pas celui/);
   await call('POST', '/ines/ronde');
+  await ines.setReglages({ deciderMessages: true });
   const q = (await call('GET', '/ines')).questions.find((x) => x.type === 'message' && x.ref === p.id);
   assert.ok(q && /C'est bien son site/.test(q.detail), 'Inès explique quoi faire');
   assert.ok(!q.options.some((o) => o.id === 'approuver'), 'Inès ne propose pas d\'approuver');

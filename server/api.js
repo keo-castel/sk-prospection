@@ -66,8 +66,10 @@ const mustGet = async (id) => {
 route('GET', '/rules', () => ({ SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES, BESOINS, RAISONS_ECART, RAISONS_MODIF, STATUTS: db.STATUTS, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX }));
 
 route('GET', '/status', async () => {
-  const [stats, ap, hunt] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState()]);
-  return { ai: aiInfo(), search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length }, projets: await projets.resume(), appels: await appels.resume(), communication: await communication.resume() };
+  const [stats, ap, hunt, s] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState(), db.settings()]);
+  // Coût de l'IA du mois, pour la pastille de l'en-tête (null si la table ne répond pas : l'en-tête n'en souffre pas).
+  const coutMois = await db.coutsIA(32).then((rows) => resumeCouts(rows, db.jourIA()).mois).catch(() => null);
+  return { ai: aiInfo(), coutIA: coutMois === null ? null : { mois: coutMois, budget: +s.budgetIA || 0 }, search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length }, projets: await projets.resume(), appels: await appels.resume(), communication: await communication.resume() };
 });
 
 // Coût de l'IA calculé par le QG (jetons × grille officielle) ; la facture qui fait foi est dans la console Anthropic.

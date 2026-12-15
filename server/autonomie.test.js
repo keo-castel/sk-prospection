@@ -186,7 +186,28 @@ test('Inès envoie seule une réponse après le délai, sauf si tu as déjà ré
 });
 
 // ---------- Messages en attente : adresse impossible ----------
-test('Inès : adresse qui n\'est pas celle de l\'entreprise → « À appeler » sans question ; sinon, option « Passer au téléphone »', async () => {
+test('Inès tranche seule : adresse ou domaine douteux → « À appeler » avec un numéro, écartée sans ; aucune question', async () => {
+  const avecTel = await db.addProspect({ nom: 'Solvane', email: 'rgpd@solvane-exemple.fr', email_source: 'site', telephone: '02 35 00 00 04', canal: 'email', statut: 'a_valider', objet: 'Le site de Solvane', message: msg('Solvane'), score: 70 });
+  const sansTel = await db.addProspect({ nom: 'Tervio', email: 'rgpd@tervio-exemple.fr', email_source: 'site', canal: 'email', statut: 'a_valider', objet: 'Le site de Tervio', message: msg('Tervio'), score: 69 });
+  const autreDomaine = await db.addProspect({ nom: 'Ulmara', email: 'contact@groupe-vexin.test', email_source: 'site', site: 'https://ulmara.test', audit: { domain: 'ulmara.test' }, telephone: '02 35 00 00 05', canal: 'email', statut: 'a_valider', objet: 'Le site de Ulmara', message: msg('Ulmara'), score: 68 });
+  await ines.revoirMessages(10);
+  assert.equal((await db.getProspect(avecTel.id)).statut, 'a_appeler');
+  const ecartee = await db.getProspect(sansTel.id);
+  assert.equal(ecartee.statut, 'ecarte');
+  assert.match(ecartee.raison_ecart, /Écarté par Inès : rgpd@tervio-exemple\.fr n'est pas l'adresse de l'entreprise/);
+  const autre = await db.getProspect(autreDomaine.id);
+  assert.equal(autre.statut, 'a_appeler', 'autre domaine et un numéro : le téléphone est plus sûr');
+  assert.match(autre.script_appel, /Présentation/);
+  const qs = (await call('GET', '/ines')).questions;
+  assert.ok(![avecTel, sansTel, autreDomaine].some((p) => qs.some((q) => q.ref === p.id)), 'aucune question');
+  const fait = (await call('GET', '/ines')).fait.map((f) => f.action).join(' | ');
+  assert.match(fait, /J'ai écarté Tervio/);
+  assert.match(fait, /J'ai passé Ulmara dans « À appeler »/);
+  for (const p of [avecTel, sansTel, autreDomaine]) await db.deleteProspect(p.id);
+});
+
+test('Inès (case « trancher seule » décochée) : adresse qui n\'est pas celle de l\'entreprise → « À appeler » sans question ; sinon, option « Passer au téléphone »', async () => {
+  await ines.setReglages({ deciderMessages: false });
   const avecTel = await db.addProspect({ nom: 'Solvane', email: 'rgpd@solvane-exemple.fr', email_source: 'site', telephone: '02 35 00 00 04', canal: 'email', statut: 'a_valider', objet: 'Le site de Solvane', message: msg('Solvane'), score: 70 });
   const sansTel = await db.addProspect({ nom: 'Tervio', email: 'rgpd@tervio-exemple.fr', email_source: 'site', canal: 'email', statut: 'a_valider', objet: 'Le site de Tervio', message: msg('Tervio'), score: 69 });
   const autreDomaine = await db.addProspect({ nom: 'Ulmara', email: 'contact@groupe-vexin.test', email_source: 'site', site: 'https://ulmara.test', audit: { domain: 'ulmara.test' }, telephone: '02 35 00 00 05', canal: 'email', statut: 'a_valider', objet: 'Le site de Ulmara', message: msg('Ulmara'), score: 68 });
@@ -203,6 +224,7 @@ test('Inès : adresse qui n\'est pas celle de l\'entreprise → « À appeler »
   await call('POST', `/ines/questions/${qAutre.id}`, { choix: 'appeler' });
   assert.equal((await db.getProspect(autreDomaine.id)).statut, 'a_appeler');
   for (const p of [avecTel, sansTel, autreDomaine]) await db.deleteProspect(p.id);
+  await ines.setReglages({ deciderMessages: true });
 });
 
 // ---------- Devis et factures ----------

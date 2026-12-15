@@ -85,6 +85,7 @@ export default function Ines({ notify, refresh }) {
           <p className="eyebrow" style={{ margin: 0 }}>Ce qu'Inès peut faire seule</p>
           <label className="check"><input type="checkbox" checked={r.approuverMessages} onChange={(e) => setR({ approuverMessages: e.target.checked })} /> Relire et approuver les messages sans risque</label>
           <label className="check"><input type="checkbox" checked={r.corrigerMessages} onChange={(e) => setR({ corrigerMessages: e.target.checked })} /> Corriger une phrase douteuse avant d'approuver</label>
+          <label className="check"><input type="checkbox" checked={!!r.deciderMessages} onChange={(e) => setR({ deciderMessages: e.target.checked })} /> Trancher seule sur les messages douteux, sans me demander : corriger le texte, passer au téléphone, ou écarter la fiche. Une adresse sur un autre domaine que le site est gardée si c'est visiblement la même entreprise (initiales, groupe)</label>
           <label className="check"><input type="checkbox" checked={r.classerRefus} onChange={(e) => setR({ classerRefus: e.target.checked })} /> Classer les « stop » et les « pas intéressé » (sans leur répondre)</label>
           <label className="check"><input type="checkbox" checked={!!r.lancerProjets} onChange={(e) => setR({ lancerProjets: e.target.checked })} /> Lancer Karim seule quand le cahier des charges est prêt et l'acompte payé</label>
           <label className="check"><input type="checkbox" checked={!!r.repondreSansMoi} onChange={(e) => setR({ repondreSansMoi: e.target.checked })} /> Répondre seule à un prospect intéressé ou qui pose une question, si je n'ai rien dit en 2 h (jamais si je lui ai déjà répondu)</label>
@@ -93,7 +94,7 @@ export default function Ines({ notify, refresh }) {
           <label className="check"><input type="checkbox" checked={!!r.rappelerPaiements} onChange={(e) => setR({ rappelerPaiements: e.target.checked })} /> Envoyer le premier rappel d'une facture en retard</label>
           <label className="check"><input type="checkbox" checked={!!r.monterPlafond} onChange={(e) => setR({ monterPlafond: e.target.checked })} /> Ajuster chaque semaine le plafond d'e-mails (+5 jusqu'à 50 si presque rien ne revient en erreur)</label>
           <label className="check"><input type="checkbox" checked={r.notifierEmail} onChange={(e) => setR({ notifierEmail: e.target.checked })} /> M'écrire quand c'est urgent (prospect intéressé, réponse qu'elle va envoyer, paiement en retard)</label>
-          <p className="small">Elle te demande toujours avant de répondre à une objection, de relancer un devis une deuxième fois, d'émettre une facture ou de lancer un projet (sauf réglage ci-dessus).</p>
+          <p className="small">Elle ne te demande que ce qui compte vraiment : répondre à une objection, relancer un devis une deuxième fois, émettre une facture, lancer ou livrer un projet (sauf réglage ci-dessus). Ses décisions sur les messages sont dans « Ce qu'elle a fait », dans « À appeler » et dans les fiches écartées.</p>
           {v.traitees.length > 0 && (
             <>
               <p className="eyebrow" style={{ margin: '8px 0 0' }}>Tes dernières réponses</p>

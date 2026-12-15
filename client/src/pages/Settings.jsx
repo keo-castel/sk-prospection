@@ -9,6 +9,8 @@ export default function Settings({ status, notify, refresh }) {
   const [checks, setChecks] = useState(null);
   const [checking, setChecking] = useState(false);
   const [couts, setCouts] = useState(null);
+  const [coutsErreur, setCoutsErreur] = useState(null);
+  const chargerCouts = () => api.get('/ia/couts').then((c) => { setCouts(c); setCoutsErreur(null); }).catch((e) => setCoutsErreur(e.message || 'erreur inconnue'));
   const runChecks = async () => {
     setChecking(true);
     try { setChecks(await api.post('/check')); } catch (err) { notify(err.message, true); } finally { setChecking(false); }
@@ -17,7 +19,7 @@ export default function Settings({ status, notify, refresh }) {
   useEffect(() => {
     api.get('/settings').then(setS);
     api.get('/opposition').then(setOpp);
-    api.get('/ia/couts').then(setCouts).catch(() => {});
+    chargerCouts();
   }, []);
 
   const save = async (patch) => {
@@ -172,10 +174,17 @@ export default function Settings({ status, notify, refresh }) {
             <input type="number" min="0" defaultValue={s.budgetIA} onBlur={async (e) => {
               if (+e.target.value === s.budgetIA) return;
               await save({ budgetIA: +e.target.value });
-              api.get('/ia/couts').then(setCouts).catch(() => {});
+              chargerCouts();
             }} />
           </Field>
         </CoutIA>
+      )}
+      {!couts && coutsErreur && (
+        <div className="card stack">
+          <p className="eyebrow" style={{ margin: 0 }}>Coût de l'IA</p>
+          <p style={{ margin: 0 }}>Le coût de l'IA n'a pas pu être chargé : {coutsErreur}. L'IA continue de tourner, seul l'affichage manque. La facture reste visible dans la console Anthropic.</p>
+          <div><button className="btn sm ghost" onClick={chargerCouts}>Réessayer</button></div>
+        </div>
       )}
     </div>
   );

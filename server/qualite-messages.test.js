@@ -161,8 +161,20 @@ test('« approuver quand même » (Inès) : le message part vraiment, au lieu de
 });
 
 test('un point qui protège l\'envoi (adresse d\'un prestataire) ne se lève pas : ni par Inès, ni par le bouton', async () => {
+  // Par défaut, Inès tranche seule : sans téléphone, la fiche est écartée, sans question.
+  const seule = await db.addProspect({ nom: 'Groupe Batimo', email: 'contact@linkeo.com', email_source: 'site', canal: 'email', statut: 'a_valider', score: 75, objet: 'Les demandes de devis de Batimo', message: corps('Bonjour,', MILIEU), site: 'https://groupe-batimo-exemple.fr' });
+  await ines.revoirMessages();
+  assert.ok(!(await ines.vue()).questions.some((x) => x.ref === seule.id), 'pas de question');
+  const ecartee = await db.getProspect(seule.id);
+  assert.equal(ecartee.statut, 'ecarte');
+  assert.match(ecartee.raison_ecart, /Inès.*linkeo\.com/);
+  await db.deleteProspect(seule.id);
+
+  // Case « Trancher seule » décochée : elle te pose la question, sans bouton « approuver ».
+  await ines.setReglages({ deciderMessages: false });
   const p = await db.addProspect({ nom: 'Groupe Renovim', email: 'contact@linkeo.com', email_source: 'site', canal: 'email', statut: 'a_valider', score: 74, objet: 'Les demandes de devis de Renovim', message: corps('Bonjour,', MILIEU), site: 'https://groupe-renovim-exemple.fr' });
   await ines.revoirMessages();
+  await ines.setReglages({ deciderMessages: true });
   const q = (await ines.vue()).questions.find((x) => x.ref === p.id);
   assert.match(q.titre, /ne peut pas partir tel quel/);
   assert.ok(!q.options.some((o) => o.id === 'approuver'), 'pas de bouton « approuver quand même »');

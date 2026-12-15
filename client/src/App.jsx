@@ -131,6 +131,7 @@ export default function App({ user, onLogout }) {
             <span className="pill"><span className={`dot ${ap?.running ? 'on' : ''}`} /> Autopilote {ap?.running ? (ap.dryRun ? 'en test' : 'actif') : 'arrêté'}</span>
             <span className="pill"><span className={`dot ${status.ai.configured ? 'on' : 'off'}`} /> IA {status.ai.label}</span>
             <span className="pill"><span className={`dot ${ap?.smtp ? 'on' : 'off'}`} /> E-mail</span>
+            {status.coutIA && <PastilleCout c={status.coutIA} onClick={() => go('settings')} />}
           </div>
         )}
         <div className="topbar-actions">
@@ -180,5 +181,18 @@ export default function App({ user, onLogout }) {
         </div>
       )}
     </div>
+  );
+}
+
+// Coût de l'IA du mois face au budget, toujours visible : orange à 80 %, rouge une fois le budget atteint.
+function PastilleCout({ c, onClick }) {
+  const part = c.budget ? c.mois / c.budget : 0;
+  const ton = !c.budget ? '' : part >= 1 ? 'red' : part >= 0.8 ? 'amber' : '';
+  const montant = `${c.mois.toFixed(2).replace('.', ',')} $`;
+  return (
+    <button type="button" className={`pill ${ton}`} onClick={onClick} style={{ cursor: 'pointer', fontFamily: 'inherit' }}
+      title="Coût de l'IA ce mois-ci, calculé par le QG. Détail et budget dans Réglages.">
+      IA ce mois : {montant}{c.budget ? ` / ${c.budget} $` : ''}
+    </button>
   );
 }

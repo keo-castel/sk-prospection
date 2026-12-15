@@ -1,17 +1,19 @@
 // Inès, la superviseure : le relais entre l'équipe d'agents et vous.
 // - Elle valide à votre place ce qui est sans risque (messages en attente, refus, « stop »), selon ses réglages.
-// - Dès qu'il y a un vrai choix à faire, elle vous pose une question (onglet Inès), avec une proposition prête.
+// - Les messages à valider, elle les tranche seule (corriger, passer au téléphone ou écarter) : elle ne vous pose une
+//   question que pour ce qui compte vraiment (réponse d'un prospect, projet client, argent).
 // - Elle vous prévient par e-mail quand c'est urgent (prospect intéressé).
 import crypto from 'node:crypto';
 import * as db from './db.js';
 import { generateJSON, aiInfo } from './ai/providers.js';
-import { suggestReply } from './ai/tasks.js';
+import { suggestReply, writeMessage } from './ai/tasks.js';
 import { sendEmail, smtpConfigured, imapConfigured, fromAddress, dejaEcrit, boiteDe } from './mailer.js';
 import { validate, signatureAJour } from './pipeline.js';
 import { resigner, controleReponse } from './rules.js';
 import * as gestion from './gestion.js';
 import * as projets from './projets.js';
 import { env } from './env.js';
+import { domaineRecoitMails, domaineEmail } from './adresses.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const now = () => new Date().toISOString();
@@ -19,6 +21,7 @@ const DAY = 86400_000;
 
 export const DEFAULT_REGLAGES = {
   approuverMessages: true, // relit les messages « À valider » et approuve ceux qui sont sans risque
+  deciderMessages: true, // tranche seule sur les messages douteux (corriger, téléphone ou écarter) au lieu de demander
   corrigerMessages: true, // corrige une affirmation douteuse puis approuve
   classerRefus: true, // « stop » → liste d'opposition ; « pas intéressé » → classé, sans réponse
   notifierEmail: true, // e-mail quand un prospect est intéressé ou qu'une question est urgente
@@ -104,6 +107,15 @@ Il est « sans risque » si : chaque affirmation sur l'entreprise est soutenue p
 - verdict "corriger" : une phrase pose problème (affirmation invérifiable, maladresse) : renvoie l'objet et le corps COMPLETS corrigés, en ne touchant qu'à ce qui pose problème, sans modifier la salutation, la signature ni la phrase de désinscription.
 - verdict "demander" : tu doutes de l'opportunité de l'envoi (entreprise atypique, sujet sensible, cible incertaine) : explique pourquoi dans la raison.`;
 
+const REVUE_SEULE = { ...REVUE, properties: { ...REVUE.properties, verdict: { type: 'string', enum: ['ok', 'corriger', 'telephoner', 'ecarter'] } } };
+const SYSTEM_REVUE_SEULE = `Tu es Inès, superviseure de l'équipe de prospection de SK Automation. Tu relis un e-mail de prospection B2B avant son envoi, et tu décides seule : personne ne relira après toi.
+Il est « sans risque » si : chaque affirmation sur l'entreprise est soutenue par les faits ou l'extrait du site fournis ; le ton est poli, vouvoyé, sans pression ; il n'y a ni chiffre inventé, ni promesse de résultat, ni prix.
+- verdict "ok" : envoyable tel quel (recopie l'objet et le corps à l'identique).
+- verdict "corriger" : une ou plusieurs phrases posent problème (affirmation invérifiable ou supposée, résultat promis, maladresse, nom de destinataire absent de l'extrait) : renvoie l'objet et le corps COMPLETS corrigés, en ne touchant qu'à ce qui pose problème. Si le nom du destinataire n'est pas vérifiable, la salutation devient « Bonjour, ». Ne modifie ni la signature ni la phrase de désinscription. C'est le bon choix pour tout doute qui porte sur le texte.
+- verdict "telephoner" : l'entreprise est bien la cible, mais l'adresse d'envoi ou le site cité ne sont pas sûrement les siens : un appel est plus sûr.
+- verdict "ecarter" : l'extrait décrit une autre entreprise que la fiche, ou l'envoi serait déplacé (activité sans rapport, sujet sensible).
+Dans la raison, une phrase courte et simple.`;
+
 const telephoneDe = (p) => p.telephone || (p.phones || [])[0] || null;
 const avecTelephone = (p, options) => (telephoneDe(p) ? [...options.slice(0, -1), { id: 'appeler', label: 'Passer au téléphone' }, options.at(-1)] : options);
 // Adresse qui ne peut pas être celle de l'entreprise (exemple, médiateur, service, faute de frappe, prestataire du site).
@@ -112,6 +124,55 @@ const adresseImpossible = (v) => (v.checks || []).some((c) => !c.ok && ['adresse
 async function versLeTelephone(p, motif) {
   const { versLeTelephone: bascule } = await import('./autopilot.js');
   await bascule(p, motif);
+}
+
+// Inès met la fiche de côté sans te demander : au téléphone si elle a un numéro, sinon écartée avec la raison.
+// Tu retrouves ses décisions dans son journal (onglet Inès), dans « À appeler » et dans les fiches écartées.
+async function mettreDeCote(p, motif, { appel = true } = {}) {
+  if (appel && telephoneDe(p)) {
+    await versLeTelephone(p, `Inès : ${motif}`.slice(0, 200));
+    await journal(`J'ai passé ${p.nom} dans « À appeler »`, motif);
+    return 'telephone';
+  }
+  await db.updateProspect(p.id, { statut: 'ecarte', raison_ecart: `Écarté par Inès : ${motif}`.slice(0, 200) }, `Écarté par Inès : ${motif}`.slice(0, 200));
+  await journal(`J'ai écarté ${p.nom}`, motif);
+  return 'ecarte';
+}
+
+// Ce que le contrôle seul permet de trancher, avant toute relecture (et sans IA) : adresse ou site qui ne sont pas
+// ceux de l'entreprise. Adresse trouvée sur son site mais sur un autre domaine (souvent une autre marque du groupe) :
+// téléphone si l'on peut, sinon on la garde si ce domaine reçoit bien des e-mails.
+async function trancherAvantRelecture(p, v) {
+  const rate = (id) => (v.checks || []).some((c) => c.id === id && !c.ok);
+  if (adresseImpossible(v)) return { decision: await mettreDeCote(p, `${p.email} n'est pas l'adresse de l'entreprise`) };
+  if (rate('site')) return { decision: await mettreDeCote(p, `le site trouvé (${p.audit?.domain || p.site}) n'est sans doute pas le sien`) };
+  // Adresse trouvée sur le site de l'entreprise, mais sur un autre domaine (initiales, groupe… ou prestataire).
+  if (rate('domaine_email')) {
+    const domaine = domaineEmail(p.email);
+    if (!(await domaineRecoitMails(domaine).catch(() => false))) return { decision: await mettreDeCote(p, `${domaine} ne reçoit pas d'e-mails`) };
+    // Avec l'IA, elle juge à la relecture si ce domaine est celui de l'entreprise. Sans IA : téléphone s'il y en a un.
+    if (aiInfo().configured) return { p, adresseADoute: domaine };
+    if (telephoneDe(p)) return { decision: await mettreDeCote(p, `adresse sur un autre domaine que son site (${domaine}), téléphone plus sûr`) };
+    const garde = avecDerogation(p, 'domaine_email');
+    await db.updateProspect(p.id, { derogations: garde.derogations }, `Inès garde l'adresse ${p.email} : trouvée sur le site de l'entreprise, et ${domaine} reçoit des e-mails`);
+    return { p: garde, adresseGardee: true };
+  }
+  return { p };
+}
+
+const avecDerogation = (p, id) => ({ ...p, derogations: [...new Set([...(p.derogations || []), id])] });
+
+// Le message ne passe pas le contrôle malgré la relecture : signature remise, puis texte type (toujours conforme).
+async function reparer(p, cible) {
+  const { sender } = await db.settings();
+  const resigne = { ...cible, message: resigner(cible.message, sender) };
+  let v = await validate(resigne);
+  if (v.ok) return { cible: resigne, v, note: 'signature remise' };
+  const t = await writeMessage(p, { useAI: false });
+  const type = { ...p, objet: t.objet, message: t.corps, accroche_detail: null };
+  v = await validate(type);
+  if (v.ok) return { cible: type, v, note: 'texte type, le message rédigé ne passait pas le contrôle' };
+  return { v };
 }
 
 // Le contrôle refuse le message : la question dit ce qui est possible. Un point de style se lève (« approuver quand
@@ -126,8 +187,7 @@ async function demanderMessageRefuse(p, cible, v) {
 async function revoirMessage(p, r) {
   p = await signatureAJour(p);
   // Contrôle refait à chaque relecture : celui gardé sur la fiche date de la rédaction (règles et réglages ont pu changer).
-  const v = await validate(p);
-  const bloquants = (v.errors || []).filter((e) => !/Aucune adresse|opposition/i.test(e));
+  let v = await validate(p);
   if ((v.errors || []).some((e) => /Aucune adresse|opposition/i.test(e))) return 'ignore';
   // L'adresse ne peut pas être celle de l'entreprise : inutile de relire le texte, on passe au téléphone si l'on peut.
   if (r.telephoneSiAdresse && adresseImpossible(v) && telephoneDe(p)) {
@@ -135,20 +195,33 @@ async function revoirMessage(p, r) {
     await journal(`J'ai passé ${p.nom} dans « À appeler »`, `${p.email} n'est pas l'adresse de l'entreprise`);
     return 'telephone';
   }
+  const seule = !!r.deciderMessages;
+  let adresseADoute = null;
+  if (seule) {
+    const t = await trancherAvantRelecture(p, v);
+    if (t.decision) return t.decision;
+    if (t.adresseGardee) { p = t.p; v = await validate(p); }
+    adresseADoute = t.adresseADoute || null;
+  }
   if (!aiInfo().configured) {
     if (!v.ok) await demanderMessageRefuse(p, p, v);
     else await demander({ type: 'message', ref: p.id, titre: `Valider le message pour ${p.nom} ?`, detail: (v.warnings || []).join(' · ') || 'À relire', objet: p.objet, texte: p.message, options: [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }] });
     return 'question';
   }
+  const points = [...(v.errors || []).filter((e) => !/Aucune adresse|opposition/i.test(e)), ...(v.warnings || [])];
   const out = await generateJSON({ tache: 'relecture',
-    system: SYSTEM_REVUE,
-    schema: REVUE,
-    prompt: `Entreprise : ${p.nom} (${p.ville || ''}), secteur ${p.secteur || 'inconnu'}, ${p.effectif_label || ''}.\nPoints relevés par le validateur automatique : ${[...bloquants, ...(v.warnings || [])].join(' ; ') || 'aucun'}.\nExtrait du site :\n"""${(p.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nObjet : ${p.objet}\n\n${p.message}`,
+    system: seule ? SYSTEM_REVUE_SEULE : SYSTEM_REVUE,
+    schema: seule ? REVUE_SEULE : REVUE,
+    prompt: `Entreprise : ${p.nom} (${p.ville || ''}), secteur ${p.secteur || 'inconnu'}, ${p.effectif_label || ''}.\nPoints relevés par le validateur automatique : ${points.join(' ; ') || 'aucun'}.${adresseADoute ? `\nAdresse d'envoi : ${p.email}, trouvée sur le site de l'entreprise mais sur un autre domaine que son site (${p.audit?.domain || p.site || 'inconnu'}) ; ce domaine reçoit bien des e-mails. Garde-la (verdict ok ou corriger) seulement si ${adresseADoute} est visiblement celui de l'entreprise : ses initiales, son nom raccourci, son groupe ou une enseigne citée dans l'extrait. Si c'est un prestataire (agence web, hébergeur, comptable, fournisseur, fabricant) ou s'il y a un doute, verdict telephoner.` : ''}\nExtrait du site :\n"""${(p.audit?.excerpt || 'pas de site').slice(0, 2500)}"""\n\nObjet : ${p.objet}\n\n${p.message}`,
   });
+  if (out.verdict === 'telephoner') return mettreDeCote(p, out.raison);
+  if (out.verdict === 'ecarter') return mettreDeCote(p, out.raison, { appel: false });
   if (out.verdict === 'demander') {
     await demander({ type: 'message', ref: p.id, titre: `J'hésite pour ${p.nom}`, detail: out.raison, objet: p.objet, texte: p.message, options: avecTelephone(p, [{ id: 'approuver', label: 'Approuver', tone: 'primary' }, { id: 'ecarter', label: 'Écarter', tone: 'danger' }]) });
     return 'question';
   }
+  // Adresse jugée bonne par la relecture : le contrôle du domaine est levé pour cette fiche.
+  if (adresseADoute) p = avecDerogation(p, 'domaine_email');
   let cible = p;
   if (out.verdict === 'corriger') {
     if (!r.corrigerMessages) {
@@ -157,14 +230,21 @@ async function revoirMessage(p, r) {
     }
     cible = { ...p, objet: out.objet_corrige, message: out.corps_corrige };
   }
-  const v2 = await validate(cible);
+  let v2 = await validate(cible);
+  let note = [out.verdict === 'corriger' ? out.raison : '', adresseADoute ? `adresse ${p.email} gardée, même entreprise que son site` : ''].filter(Boolean).join(' ; ');
+  if (!v2.ok && seule) {
+    const rep = await reparer(p, cible);
+    if (!rep.cible) return mettreDeCote(p, `message refusé par le contrôle (${rep.v.errors.join(', ').slice(0, 120)})`);
+    ({ cible, v: v2 } = rep);
+    note = [note, rep.note].filter(Boolean).join(' ; ');
+  }
   if (!v2.ok) {
     await demanderMessageRefuse(p, cible, v2);
     return 'question';
   }
-  await db.updateProspect(p.id, { objet: cible.objet, message: cible.message, validation: v2, statut: 'approuve', date_approbation: now(), auto_approuve: true, approuve_par: 'Inès' }, out.verdict === 'corriger' ? `Corrigé et approuvé par Inès : ${out.raison}` : 'Approuvé par Inès');
-  await journal(out.verdict === 'corriger' ? `J'ai corrigé et validé le message pour ${p.nom}` : `J'ai validé le message pour ${p.nom}`, out.verdict === 'corriger' ? out.raison : '');
-  return out.verdict;
+  await db.updateProspect(p.id, { objet: cible.objet, message: cible.message, accroche_detail: cible.accroche_detail ?? p.accroche_detail ?? null, derogations: cible.derogations || p.derogations || [], validation: v2, statut: 'approuve', date_approbation: now(), auto_approuve: true, approuve_par: 'Inès' }, note ? `Corrigé et approuvé par Inès : ${note}`.slice(0, 240) : 'Approuvé par Inès');
+  await journal(note ? `J'ai corrigé et validé le message pour ${p.nom}` : `J'ai validé le message pour ${p.nom}`, note);
+  return note ? 'corriger' : out.verdict;
 }
 
 // Questions sur un message devenues sans objet : la fiche a été approuvée, envoyée, écartée ou supprimée ailleurs ;
@@ -175,10 +255,12 @@ async function refermerQuestionsMessages() {
   const { sender } = await db.settings();
   const fermer = new Map();
   const relire = new Set();
-  const { telephoneSiAdresse } = st.reglages;
+  const { telephoneSiAdresse, deciderMessages } = st.reglages;
   for (const q of st.questions.filter((x) => x.statut === 'ouverte' && x.type === 'message')) {
     const p = await db.getProspect(q.ref);
     if (!p || p.statut !== 'a_valider') { fermer.set(q.id, 'Déjà réglé ailleurs'); continue; }
+    // Elle tranche seule désormais : la question est retirée et la fiche relue à cette ronde.
+    if (deciderMessages && aiInfo().configured) { fermer.set(q.id, 'Je tranche seule sur les messages : fiche reprise'); relire.add(q.key); continue; }
     if (telephoneSiAdresse && telephoneDe(p) && adresseImpossible(await validate(p))) {
       await versLeTelephone(p, `Adresse inutilisable (${p.email})`);
       await journal(`J'ai passé ${p.nom} dans « À appeler »`, `${p.email} n'est pas l'adresse de l'entreprise`);
