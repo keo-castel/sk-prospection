@@ -388,14 +388,14 @@ route('POST', '/gestion/clients/from-prospect/:id', ({ params }) => gestion.clie
 route('GET', '/gestion/documents', async ({ query }) => {
   const docs = await gestion.listDocuments({ type: query.type || undefined, client_id: query.client_id || undefined });
   const clients = Object.fromEntries((await gestion.listClients()).map((c) => [c.id, c]));
-  return docs.filter((d) => d.statut !== 'annulee').map(({ signe_client, signe_prestataire, articles, ...d }) => ({ ...d, signe: !!signe_client, statut_affiche: gestion.statutAffiche(d), client: clients[d.client_id] || null }));
+  return docs.filter((d) => d.statut !== 'annulee').map(({ signe_client, signe_prestataire, signe_prestataires, articles, ...d }) => ({ ...d, signe: !!signe_client, statut_affiche: gestion.statutAffiche(d), client: clients[d.client_id] || null }));
 });
 route('GET', '/gestion/documents/:id', async ({ params }) => {
   const d = await withClient(await gestion.getDocument(params.id));
   const g = await gestion.gestionSettings();
   const extra = d.type === 'devis' ? { articles: gestion.articlesContrat(d, g) } : {};
   const liees = d.type === 'devis' ? await gestion.listDocuments({ devis_id: d.id }) : [];
-  return { ...d, ...extra, ...gestion.emetteurPublic(d.emetteur ? { ...g, ...d.emetteur } : g), liees: liees.filter((x) => x.statut !== 'annulee').map(({ id, type, numero, statut, montant, kind, periode, echeance }) => ({ id, type, numero, statut, montant, kind, periode, echeance, statut_affiche: gestion.statutAffiche({ type, statut, echeance }) })) };
+  return { ...d, ...extra, ...gestion.infosDocument(d, g), liees: liees.filter((x) => x.statut !== 'annulee').map(({ id, type, numero, statut, montant, kind, periode, echeance, prestataire }) => ({ id, type, numero, statut, montant, kind, periode, echeance, prestataire, statut_affiche: gestion.statutAffiche({ type, statut, echeance }) })) };
 });
 route('DELETE', '/gestion/documents/:id', ({ params }) => gestion.deleteBrouillon(params.id));
 
