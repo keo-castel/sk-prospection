@@ -449,16 +449,37 @@ export function validateSms(text, p, { opposition = [] } = {}) {
 // Note d'invitation sans pitch (on vend après l'acceptation). LinkedIn gratuit : 200 caractères au plus pour la note d'invitation (et quelques notes seulement par mois).
 export const LINKEDIN_NOTE_MAX = 200;
 
+// Mise en forme des noms venus de l'annuaire (« Verneuil D'Avre Et D'Iton », « CHRISTOPHE ») pour une note écrite à la main.
+const PETITS_MOTS = /^(?:de|du|des|d|la|le|les|l|et|sur|sous|en|aux|au|lès|lez)$/i;
+function joliNom(t) {
+  return String(t || '').toLowerCase()
+    .replace(/[\p{L}]+/gu, (m, i) => (i > 0 && PETITS_MOTS.test(m) ? m : m.charAt(0).toUpperCase() + m.slice(1)));
+}
+const DEPS_PROCHES = new Set(['27', '76']);
+
+// Note d'invitation : courte, au ton d'une vraie personne, sans pitch (on parle travail après l'acceptation).
+// Plusieurs tournures, choisies selon la fiche, pour ne pas envoyer cinquante fois la même phrase.
 export function buildLinkedInNote(p, sender = DEFAULT_SENDER) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre secteur' };
-  const prenom = dirigeantSur(p.dirigeant)?.prenom ? ` ${p.dirigeant.prenom}` : '';
+  const d = dirigeantSur(p.dirigeant);
+  const bonjour = d?.prenom ? `Bonjour ${joliNom(d.prenom)}` : 'Bonjour';
   const moi = (sender.nom || '').trim().split(/\s+/)[0] || '';
-  // Du plus précis au plus court : on retire la ville, puis le métier, plutôt que de couper une phrase en deux.
-  const versions = [
-    `j'aide les entreprises de ${v.metier}${p.ville ? ` autour de ${p.ville}` : ''} avec leur site et leurs demandes clients.`,
-    `j'aide les entreprises de ${v.metier} avec leur site et leurs demandes clients.`,
-    `j'aide les artisans et les PME avec leur site et leurs demandes clients.`,
-  ].map((c) => `Bonjour${prenom}, ${c} Au plaisir d'échanger avec vous ! ${moi}`.replace(/\s+/g, ' ').trim());
+  const nom = p.nom ? joliNom(p.nom).replace(/\b(Sarl|Sas|Sasu|Eurl|Sa|Snc)\b/g, (x) => x.toUpperCase()) : '';
+  const ville = p.ville ? joliNom(p.ville) : '';
+  const proche = DEPS_PROCHES.has(String(p.departement || p.code_postal || '').slice(0, 2));
+  const base = sender.base || '';
+  const choix = [...String(p.siren || p.id || nom)].reduce((n, c) => n + c.charCodeAt(0), 0);
+  const tournures = proche && base
+    ? [
+      `${bonjour}, je suis à ${base.split(/\s+et\s+/)[0]}, pas très loin de ${ville || 'chez vous'}. Je suis tombé sur ${nom} et je serais content d'échanger avec vous. Belle journée, ${moi}`,
+      `${bonjour}, on est presque voisins : je travaille entre ${base}. Ravi de me connecter avec un dirigeant du coin ! ${moi}`,
+    ]
+    : [
+      `${bonjour}, je suis tombé sur ${nom} en regardant les entreprises de ${v.metier}. Je serais content de vous compter dans mon réseau. Belle journée, ${moi}`,
+      `${bonjour}, je travaille avec des entreprises de ${v.metier} et je suis tombé sur ${nom}. Ravi de me connecter avec vous ! ${moi}`,
+    ];
+  const versions = [tournures[choix % tournures.length], ...tournures, `${bonjour}, ravi de me connecter avec vous ! ${moi}`]
+    .map((t) => t.replace(/\s+/g, ' ').replace(/ ([.,])/g, '$1').replace(/\b(de|que) ([aeiouyhéèêàâîôûAEIOUYHÉÈÊÀÂÎÔÛ])/g, (_, m, c) => `${m.charAt(0)}'${c}`).trim());
   return versions.find((t) => t.length <= LINKEDIN_NOTE_MAX) || versions.at(-1).slice(0, LINKEDIN_NOTE_MAX);
 }
 

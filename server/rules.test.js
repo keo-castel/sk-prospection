@@ -96,10 +96,17 @@ test('LinkedIn : note sous 200 caractères, sans lien, phrase entière', () => {
   const note = buildLinkedInNote({ ...base, nom: 'Une entreprise au nom vraiment très très long pour tester la coupe à trois cents caractères'.repeat(2) }, sender);
   assert.ok(note.length <= LINKEDIN_NOTE_MAX);
   assert.doesNotMatch(note, /https?:/);
-  assert.match(note, /Au plaisir d'échanger avec vous !/);
-  const longue = buildLinkedInNote({ ...base, ville: 'Saint-Pierre-lès-Elbeuf-sur-un-nom-de-commune-très-long-pour-le-test' }, sender);
-  assert.ok(longue.length <= LINKEDIN_NOTE_MAX);
-  assert.doesNotMatch(longue, /Saint-Pierre/);
+  assert.match(note, /Kéo$/, 'signée du prénom');
+  assert.match(note, /^Bonjour [^,]*, .*[.!] Kéo$|^Bonjour, ravi de me connecter avec vous ! Kéo$/);
+  // Entreprise proche : on parle d'être voisins ; ville en majuscules remise au propre, élision faite.
+  const proche = buildLinkedInNote({ ...base, nom: 'ATELIER EXEMPLE', ville: 'ACQUIGNY', departement: '27', siren: '100000000' }, { ...sender, base: 'Vernon et Elbeuf' });
+  assert.ok(proche.length <= LINKEDIN_NOTE_MAX);
+  assert.match(proche, /Vernon/);
+  assert.doesNotMatch(proche, /de Acquigny|ACQUIGNY|ATELIER/);
+  // Deux fiches différentes n'ont pas forcément la même phrase.
+  const tournures = new Set(['1', '2', '3', '4'].map((siren) => buildLinkedInNote({ ...base, siren }, sender).replace(/^Bonjour [^,]*, /, '').slice(0, 30)));
+  assert.ok(tournures.size >= 2);
+  assert.doesNotMatch(note, /j'accompagne|j'aide/);
 });
 
 test('ancrage : le détail cité doit venir du site', () => {
