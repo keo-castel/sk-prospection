@@ -109,6 +109,31 @@ test('e-mail revenu : avec un téléphone la fiche passe dans « À appeler », 
   for (const p of [a, b]) await db.deleteProspect(p.id);
 });
 
+test('e-mail revenu : le site affichait une autre adresse, on la tente avant le téléphone (une seule fois par adresse)', async () => {
+  const c = await db.addProspect({ nom: 'Toitavo', email: 'contact@toitavo-exemple.fr', emails: ['contact@toitavo-exemple.fr', 'toitavo@toitavo-exemple.fr'], telephone: '01 23 45 67 81', canal: 'email', statut: 'envoye', date_envoi: jours(1), objet: 'Votre site', message: 'Bonjour' });
+  const rebond = (uid, adr) => ({ uid, from: 'mailer-daemon@googlemail.com', date: jours(0.3), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', `Address not found: ${adr}`) });
+  await autopilot.syncInbox({ client: fauxImap([rebond(11, 'contact@toitavo-exemple.fr')]) });
+  const r1 = await db.getProspect(c.id);
+  assert.equal(r1.statut, 'approuve', 'le message approuvé repart');
+  assert.equal(r1.email, 'toitavo@toitavo-exemple.fr');
+  assert.ok(!r1.date_envoi && !r1.bounce);
+  assert.deepEqual(r1.emails_ko, ['contact@toitavo-exemple.fr']);
+  assert.equal(r1.rebonds, 1, 'le retour reste compté pour la sécurité de la boîte');
+  // La deuxième adresse revient aussi : plus rien à tenter, téléphone.
+  await db.updateProspect(c.id, { statut: 'envoye', date_envoi: jours(0.2) });
+  await autopilot.syncInbox({ client: fauxImap([rebond(12, 'toitavo@toitavo-exemple.fr')]) });
+  const r2 = await db.getProspect(c.id);
+  assert.equal(r2.statut, 'a_appeler');
+  assert.ok(r2.bounce);
+  assert.deepEqual(r2.emails_ko, ['contact@toitavo-exemple.fr', 'toitavo@toitavo-exemple.fr']);
+  await db.deleteProspect(c.id);
+});
+
+test('adresses du site : celle au nom de l\'entreprise passe avant un contact@ générique', () => {
+  assert.deepEqual(site.rankEmails(['contact@segvo-exemple.fr', 'segvo-exemple@segvo-exemple.fr'], 'segvo-exemple.fr').slice(0, 1), ['segvo-exemple@segvo-exemple.fr']);
+  assert.deepEqual(site.rankEmails(['contact@atelier-exemple.fr', 'info@atelier-exemple.fr'], 'atelier-exemple.fr').length, 2);
+});
+
 test('même entreprise : un mot de marque commun suffit, les mots du métier ne comptent pas', () => {
   const m = adresses.memeEntreprise;
   assert.ok(m('contact@valoris-btp.fr', 'valoris-etancheite.fr'), 'même marque, autre activité');

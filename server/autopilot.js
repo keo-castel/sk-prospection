@@ -415,14 +415,26 @@ export async function syncInbox({ client = null, clients = null } = {}) {
     // Une conversation déjà terminée (fin de séquence) n'a plus rien à envoyer : l'erreur n'y change rien.
     if (watched.find((x) => x.id === id)?.fin_sequence) continue;
     const p = await db.getProspect(id);
-    if (p) await versLeTelephone(p, 'E-mail revenu en erreur (adresse invalide)', { erreur: 'E-mail non distribué (adresse invalide)', bounce: true });
+    if (!p) continue;
+    // Le site affichait une autre adresse : on la tente avant de passer au téléphone (premier e-mail seulement,
+    // l'e-mail approuvé repart tel quel). Les adresses revenues sont gardées pour ne jamais les retenter.
+    const ko = [...new Set([...(p.emails_ko || []), String(p.email || '').toLowerCase()].filter(Boolean))];
+    const suivante = (p.emails || []).find((e) => !ko.includes(String(e).toLowerCase()) && !adresseHorsEntreprise(e));
+    if (suivante && !(p.relances || []).length) {
+      await db.updateProspect(p.id, { email: suivante, emails_ko: ko, statut: 'approuve', date_envoi: null, message_id: null, bounce: false, rebonds: (p.rebonds || 0) + 1, erreur: null },
+        `E-mail revenu (${p.email}) : nouvel essai avec ${suivante}`);
+      await db.activity('standardiste', `${p.nom} : ${p.email} n'existe pas, je réessaie avec ${suivante}, l'autre adresse de son site`);
+      continue;
+    }
+    await versLeTelephone(p, 'E-mail revenu en erreur (adresse invalide)', { erreur: 'E-mail non distribué (adresse invalide)', bounce: true, emails_ko: ko });
   }
   await db.setState('autopilot', { lastInbox: new Date().toISOString(), lectureKo: erreurs.map((e) => e.boite) });
   // Inès traite tout de suite les réponses (classe les refus, vous demande pour les intéressés).
   if (replies.length) await traiterReponses().catch((err) => db.log(`Inès : ${err.message}`, 'error'));
   // Trop d'adresses invalides abîme la réputation de la boîte : pause.
   const lastSent = (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 20 })).filter((p) => p.canal !== 'sms');
-  const rate = lastSent.length ? lastSent.filter((p) => p.bounce).length / lastSent.length : 0;
+  // Une fiche renvoyée à une autre adresse compte toujours : son premier e-mail est bien revenu.
+  const rate = lastSent.length ? lastSent.filter((p) => p.bounce || p.rebonds).length / lastSent.length : 0;
   const st = await db.getState('autopilot');
   // Seulement quand cette relève a trouvé de nouveaux retours : sinon, après correction des adresses et reprise,
   // les mêmes anciens retours remettaient l'autopilote en pause un quart d'heure plus tard.

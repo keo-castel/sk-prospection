@@ -501,7 +501,7 @@ export async function ajusterPlafond(now = new Date()) {
   const semaine = (await db.listProspects({ envoye_apres: new Date(now - 7 * DAY).toISOString(), light: true, limit: 10000 }))
     .filter((p) => p.date_envoi && p.canal !== 'sms');
   if (semaine.length < PLAFOND.minEnvois) return null;
-  const taux = semaine.filter((p) => p.bounce).length / semaine.length;
+  const taux = semaine.filter((p) => p.bounce || p.rebonds).length / semaine.length;
   const cap = Math.round(+s.dailyCap || 0);
   let nouveau = cap;
   if (taux >= PLAFOND.baisseDes && cap > PLAFOND.min && jours >= 3) nouveau = Math.max(PLAFOND.min, cap - PLAFOND.pas);
