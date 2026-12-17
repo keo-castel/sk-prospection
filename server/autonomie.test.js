@@ -291,7 +291,7 @@ test('LinkedIn : cibles utiles d\'abord (déjà écrits, à appeler, en file, Li
   const douteux = await li('Fenwa', { statut: 'approuve', dirigeant: { prenom: 'Marc', nom: 'Lavoine' }, linkedin_url: 'https://www.linkedin.com/in/htut', score: 95 });
   const r = await call('GET', '/linkedin');
   const ordre = r.aInviter.map((p) => p.nom);
-  assert.deepEqual(ordre, ['Alba Rénov', 'Brevia', 'Cerval', 'Dolmen BTP', 'Fenwa'], 'profil douteux en dernier');
+  assert.deepEqual(ordre, ['Cerval', 'Brevia', 'Dolmen BTP', 'Alba Rénov', 'Fenwa'], 'chauds d\'abord, puis tièdes, puis froids ; profil douteux en dernier');
   assert.ok(!ordre.includes('Erlan'), 'une fiche écartée pour une autre raison n\'est pas une cible');
   assert.equal(r.aInviter.find((p) => p.nom === 'Fenwa').linkedin_douteux, true, 'nom absent de l\'adresse du profil');
   assert.equal(r.aInviter.find((p) => p.nom === 'Brevia').linkedin_douteux, false, 'accents encodés décodés');

@@ -2,6 +2,9 @@
 // Le QG ne touche jamais au compte LinkedIn : il prépare la liste, Kéo envoie les invitations à la main.
 import * as db from './db.js';
 import { secteurById } from './sectors.js';
+import { temperature } from './rules.js';
+
+const CHALEUR = { chaud: 0, tiede: 1, froid: 2 };
 
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-z]/g, '');
 
@@ -63,14 +66,14 @@ export function signauxLinkedin(p) {
   return signaux;
 }
 
-// Profils à inviter, dans l'ordre : profils sûrs avant les douteux, puis ceux qui ont le plus de chances d'être actifs,
-// puis la priorité (déjà contactés par e-mail d'abord) et enfin le score.
+// Profils à inviter, dans l'ordre : profils sûrs avant les douteux, puis les chauds, les tièdes et les froids ; à chaleur
+// égale, ceux qui ont le plus de chances d'être actifs, puis la priorité (déjà contactés par e-mail d'abord) et enfin le score.
 export async function aInviter({ limit = 100 } = {}) {
   const fiches = await db.listProspects({ linkedin_statut: 'a_inviter', statut: db.STATUTS.filter((x) => !['stop', 'refuse', 'signe', 'erreur'].includes(x)), order: 'score', light: true, limit: 1000 });
   return fiches
     .map((p) => ({ ...p, linkedin_rang: rangLinkedin(p), linkedin_douteux: profilDouteux(p), linkedin_signaux: signauxLinkedin(p), activite: resumeActivite(p) }))
     .filter((p) => p.linkedin_rang !== null)
-    .sort((a, b) => (a.linkedin_douteux ? 1 : 0) - (b.linkedin_douteux ? 1 : 0) || b.linkedin_signaux.length - a.linkedin_signaux.length || a.linkedin_rang - b.linkedin_rang || (b.score || 0) - (a.score || 0))
+    .sort((a, b) => (a.linkedin_douteux ? 1 : 0) - (b.linkedin_douteux ? 1 : 0) || CHALEUR[temperature(a.score || 0)] - CHALEUR[temperature(b.score || 0)] || b.linkedin_signaux.length - a.linkedin_signaux.length || a.linkedin_rang - b.linkedin_rang || (b.score || 0) - (a.score || 0))
     .slice(0, limit);
 }
 
