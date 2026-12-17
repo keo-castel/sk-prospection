@@ -61,7 +61,7 @@ function Lignes({ lignes = [], acompte, tva, prestataires }) {
       {titre && <p className="d-eyebrow" style={{ marginTop: 14 }}>{titre}</p>}
       <table className="d-table">
         <thead><tr><th>Désignation</th>{par && <th>Par</th>}<th className="n">Qté</th><th className="n">Prix unitaire</th><th className="n">Total</th></tr></thead>
-        <tbody>{ls.map((l, i) => <tr key={i}><td>{l.libelle}</td>{par && <td>{par[l.prestataire || 'principal']}</td>}<td className="n">{l.quantite}</td><td className="n">{euro(l.prix)}</td><td className="n">{euro(l.total ?? l.quantite * l.prix)}</td></tr>)}</tbody>
+        <tbody>{ls.map((l, i) => <tr key={i}><td>{l.libelle}</td>{par && <td>{l.prestataire === 'partage' ? `${par.principal} ${l.part ?? 50} % · ${par.cotraitant} ${100 - (l.part ?? 50)} %` : par[l.prestataire || 'principal']}</td>}<td className="n">{l.quantite}</td><td className="n">{euro(l.prix)}</td><td className="n">{euro(l.total ?? l.quantite * l.prix)}</td></tr>)}</tbody>
       </table>
     </>
   );

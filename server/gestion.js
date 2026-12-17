@@ -28,6 +28,8 @@ export const DEFAULT_GESTION = {
   // Marque commune (pas une entreprise) : en-tête des devis et contrats, nom d'expéditeur des e-mails.
   marque: 'SK Automation',
   // Associé en co-traitance : sa propre micro-entreprise, qui réalise et facture directement sa part.
+  // Partage par défaut des prestations faites à deux : la part du prestataire principal, en %.
+  partage: 50,
   cotraitant: { actif: false, nom: '', mention: 'EI', adresse: '', siret: '', email: '', telephone: '', banque: { titulaire: '', iban: '', bic: '' }, signature: null },
   facturationAuto: true, // factures d'abonnement émises seules le 1er du mois (si le SIRET est renseigné)
   catalogue: [
@@ -58,6 +60,7 @@ export async function updateGestion(patch) {
   };
   next.marque = String(next.marque ?? '').trim();
   next.acompte = Math.max(0, Math.min(100, +next.acompte || 0));
+  next.partage = Math.max(0, Math.min(100, Math.round(Number(next.partage ?? 50))));
   next.delaiPaiement = Math.max(0, Math.min(60, +next.delaiPaiement || 30));
   await db.setState('gestion', next);
   return next;
@@ -77,17 +80,36 @@ export function prestataire(g, id = PRINCIPAL) {
   return { id: PRINCIPAL, ...g.emetteur, banque: g.banque, signature: g.signature };
 }
 const publicP = ({ id, banque, signature, ...p }) => p;
-export const idPrestataire = (l) => (l?.prestataire === COTRAITANT ? COTRAITANT : PRINCIPAL);
+// Une ligne faite à deux (`prestataire: 'partage'`) porte `part` : la part du principal en %, figée au devis.
+export const PARTAGE = 'partage';
+export const idPrestataire = (l) => (l?.prestataire === COTRAITANT ? COTRAITANT : l?.prestataire === PARTAGE ? PARTAGE : PRINCIPAL);
+const partPrincipal = (l) => Math.max(0, Math.min(100, Number(l?.part ?? 50)));
+const totalLigne = (l) => Number(l.total ?? l.quantite * l.prix) || 0;
+// Montant d'une ligne qui revient à un prestataire (le principal arrondi au centime, le co-traitant le reste).
+export function montantPour(l, id) {
+  const t = totalLigne(l);
+  const k = idPrestataire(l);
+  if (k !== PARTAGE) return k === id ? t : 0;
+  const p = round2((t * partPrincipal(l)) / 100);
+  return id === PRINCIPAL ? p : round2(t - p);
+}
 // Prestataires d'un ensemble de lignes, le principal d'abord.
-export const idsPrestataires = (lignes = []) => [PRINCIPAL, COTRAITANT].filter((id) => lignes.some((l) => idPrestataire(l) === id));
+export const idsPrestataires = (lignes = []) => [PRINCIPAL, COTRAITANT].filter((id) => lignes.some((l) => montantPour(l, id) !== 0 || (idPrestataire(l) === id)));
 export function repartition(lignes = []) {
   const out = {};
   for (const id of idsPrestataires(lignes)) {
-    const ls = lignes.filter((l) => idPrestataire(l) === id);
-    const sum = (mode) => round2(ls.filter((l) => (l.mode === 'mensuel') === (mode === 'mensuel')).reduce((t, l) => t + (Number(l.total ?? l.quantite * l.prix) || 0), 0));
+    const sum = (mode) => round2(lignes.filter((l) => (l.mode === 'mensuel') === (mode === 'mensuel')).reduce((t, l) => t + montantPour(l, id), 0));
     out[id] = { unique: sum('unique'), mensuel: sum('mensuel') };
   }
   return out;
+}
+// Lignes de facture d'un prestataire : ses lignes entières, et sa part des lignes faites à deux.
+export function lignesPour(lignes, id) {
+  return lignes.filter((l) => montantPour(l, id) !== 0).map((l) => {
+    if (idPrestataire(l) !== PARTAGE) return { ...l };
+    const pct = id === PRINCIPAL ? partPrincipal(l) : 100 - partPrincipal(l);
+    return { libelle: `${l.quantite > 1 ? `${l.quantite} × ` : ''}${l.libelle} (ma part : ${pct} %)`, quantite: 1, prix: montantPour(l, id), mode: l.mode };
+  });
 }
 
 // Ce qui manque pour émettre une facture valable (au nom du prestataire qui facture).
@@ -188,7 +210,11 @@ export const statutAffiche = (d) => (d.type === 'facture' && d.statut === 'emise
 export async function saveDevis(data, id = null) {
   const g = await gestionSettings();
   const client = await getClient(data.client_id);
-  const lignesIn = (data.lignes || []).map((l) => ({ ...l, prestataire: l.prestataire === COTRAITANT && g.cotraitant.actif ? COTRAITANT : PRINCIPAL }));
+  const lignesIn = (data.lignes || []).map((l) => {
+    const pid = g.cotraitant.actif && [COTRAITANT, PARTAGE].includes(l.prestataire) ? l.prestataire : PRINCIPAL;
+    const { part, ...rest } = l;
+    return { ...rest, prestataire: pid, ...(pid === PARTAGE ? { part: Math.max(0, Math.min(100, Number(part ?? g.partage ?? 50))) } : {}) };
+  });
   const t = totaux(lignesIn);
   if (!t.lignes.length) throw fail(400, 'Ajoute au moins une ligne au devis');
   const fields = {
@@ -286,7 +312,7 @@ export function articlesContrat(devis, g) {
       `${ids.map((id) => noms[id]).join(' et ')}, entrepreneurs individuels indépendants, interviennent en co-traitance sous leur marque commune « ${nomMarque(g)} », qui n'est pas une société. Chacun réalise, facture et encaisse directement la part des prestations qui lui est attribuée à l'article suivant, et n'est responsable que de sa propre part : les Prestataires ne sont pas solidaires entre eux.`,
       `${noms[PRINCIPAL]} est l'interlocuteur unique du Client et coordonne le projet pour le compte des deux Prestataires.`,
     ] }] : []),
-    { titre: 'Prestations', puces: (devis.lignes || []).map((l) => `${l.quantite > 1 ? `${l.quantite} × ` : ''}${l.libelle}${l.mode === 'mensuel' ? ' (service mensuel)' : ''}${co ? ` · réalisé par ${noms[idPrestataire(l)]}` : ''}`) },
+    { titre: 'Prestations', puces: (devis.lignes || []).map((l) => `${l.quantite > 1 ? `${l.quantite} × ` : ''}${l.libelle}${l.mode === 'mensuel' ? ' (service mensuel)' : ''}${co ? (idPrestataire(l) === PARTAGE ? ` · réalisé conjointement (${noms[PRINCIPAL]} : ${partPrincipal(l)} %, ${noms[COTRAITANT]} : ${100 - partPrincipal(l)} %)` : ` · réalisé par ${noms[idPrestataire(l)]}`) : ''}`) },
     { titre: 'Délais et livraison', paras: [`${devis.delai ? `Délai de réalisation prévu : ${devis.delai}. ` : ''}Les délais courent à compter de la réception de l'acompte et des éléments nécessaires (textes, photos, logo, accès). ${LeP} présente son travail au Client pour validation ; le Client dispose de 7 jours pour formuler ses demandes de corrections, comprises dans la limite de deux séries. Sans retour dans ce délai, la livraison est réputée acceptée.`] },
     { titre: 'Obligations du Client', paras: ['Le Client fournit en temps utile les contenus, informations et accès nécessaires, dont il garantit détenir les droits. Il désigne un interlocuteur et valide les étapes dans des délais raisonnables.'] },
     { titre: 'Prix et paiement', paras: paiement },
@@ -330,7 +356,7 @@ export async function factureSolde(devisId) {
   if (factures.some((f) => f.kind === 'solde' && f.statut !== 'annulee')) throw fail(409, 'La facture de solde existe déjà');
   const creees = [];
   for (const pid of idsPrestataires(devis.lignes || [])) {
-    const lignes = (devis.lignes || []).filter((l) => l.mode !== 'mensuel' && idPrestataire(l) === pid).map((l) => ({ ...l }));
+    const lignes = lignesPour((devis.lignes || []).filter((l) => l.mode !== 'mensuel'), pid);
     if (!lignes.length) continue;
     const acomptes = round2(factures.filter((f) => f.kind === 'acompte' && f.statut !== 'annulee' && (f.prestataire || PRINCIPAL) === pid).reduce((t, f) => t + f.montant, 0));
     if (acomptes > 0) lignes.push({ libelle: `Acompte déjà facturé (devis ${devis.numero})`, quantite: 1, prix: -acomptes, mode: 'unique' });
@@ -458,7 +484,7 @@ export async function facturationMensuelle({ baseUrl, now = new Date() } = {}) {
     const mensuelles = (d.lignes || []).filter((l) => l.mode === 'mensuel');
     for (const pid of idsPrestataires(mensuelles)) {
       if (existantes.some((f) => (f.prestataire || PRINCIPAL) === pid)) continue;
-      const lignes = mensuelles.filter((l) => idPrestataire(l) === pid).map((l) => ({ ...l, libelle: `${l.libelle} – ${new Date(`${mois}-01T12:00:00Z`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}` }));
+      const lignes = lignesPour(mensuelles, pid).map((l) => ({ ...l, libelle: `${l.libelle} – ${new Date(`${mois}-01T12:00:00Z`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}` }));
       let f = await createFacture({ client_id: d.client_id, devis_id: d.id, kind: 'mensuelle', lignes, periode: mois, prestataire: pid });
       if (g.facturationAuto && !manquesFacture(g, pid).length) f = await emitFacture(f.id, { baseUrl }).catch(() => f);
       out.push(f);

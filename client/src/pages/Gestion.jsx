@@ -144,8 +144,17 @@ function DevisEditor({ notify, settings, initial, onDone }) {
   const co = settings.cotraitant?.actif;
   const prenom = (n, x) => (n || '').split(' ')[0] || x;
   const nomP = { principal: prenom(settings.emetteur?.nom, 'Toi'), cotraitant: prenom(settings.cotraitant?.nom, 'Associé') };
-  const add = (item) => setD({ ...d, lignes: [...d.lignes, { libelle: item?.libelle || '', quantite: 1, prix: item?.prix || 0, mode: item?.mode || 'unique', prestataire: 'principal' }] });
-  const part = (pid, mode) => d.lignes.filter((l) => (l.prestataire || 'principal') === pid && (l.mode === 'mensuel') === (mode === 'mensuel')).reduce((t, l) => t + l.quantite * l.prix, 0);
+  const pct = Number(settings.partage ?? 50);
+  const add = (item) => setD({ ...d, lignes: [...d.lignes, { libelle: item?.libelle || '', quantite: 1, prix: item?.prix || 0, mode: item?.mode || 'unique', prestataire: co ? 'partage' : 'principal' }] });
+  // Part d'un prestataire : ses lignes, plus sa part des lignes faites à deux (le principal arrondi au centime).
+  const montant = (l, pid) => {
+    const t = (Number(l.quantite) || 0) * (Number(l.prix) || 0);
+    const k = l.prestataire || 'principal';
+    if (k !== 'partage') return k === pid ? t : 0;
+    const p = Math.round(t * (l.part ?? pct)) / 100;
+    return pid === 'principal' ? p : t - p;
+  };
+  const part = (pid, mode) => d.lignes.filter((l) => (l.mode === 'mensuel') === (mode === 'mensuel')).reduce((t, l) => t + montant(l, pid), 0);
   const unique = d.lignes.filter((l) => l.mode !== 'mensuel').reduce((t, l) => t + l.quantite * l.prix, 0);
   const mensuel = d.lignes.filter((l) => l.mode === 'mensuel').reduce((t, l) => t + l.quantite * l.prix, 0);
   const save = async () => {
@@ -181,14 +190,14 @@ function DevisEditor({ notify, settings, initial, onDone }) {
               <td data-label="Qté"><input type="number" inputMode="decimal" min="0" value={l.quantite} onChange={(e) => setLigne(i, { quantite: +e.target.value })} aria-label="Quantité" /></td>
               <td data-label="Prix (€)"><input type="number" inputMode="decimal" min="0" step="0.01" value={l.prix} onChange={(e) => setLigne(i, { prix: +e.target.value })} aria-label="Prix unitaire" /></td>
               <td data-label="Facturation"><select value={l.mode} onChange={(e) => setLigne(i, { mode: e.target.value })} aria-label="Facturation"><option value="unique">Une fois</option><option value="mensuel">Par mois</option></select></td>
-              {co && <td data-label="Réalisé par"><select value={l.prestataire || 'principal'} onChange={(e) => setLigne(i, { prestataire: e.target.value })} aria-label="Réalisé par"><option value="principal">{nomP.principal}</option><option value="cotraitant">{nomP.cotraitant}</option></select></td>}
+              {co && <td data-label="Réalisé par"><select value={l.prestataire || 'principal'} onChange={(e) => setLigne(i, { prestataire: e.target.value })} aria-label="Réalisé par"><option value="partage">À deux ({l.part ?? pct}/{100 - (l.part ?? pct)})</option><option value="principal">{nomP.principal}</option><option value="cotraitant">{nomP.cotraitant}</option></select></td>}
               <td className="suppr"><button className="btn sm ghost" onClick={() => setD({ ...d, lignes: d.lignes.filter((_, j) => j !== i) })} aria-label="Supprimer la ligne">✕</button></td>
             </tr>
           ))}</tbody>
         </table>
       )}
       <div className="row"><Pill tone="copper">Mise en place : {euro(unique)}</Pill>{mensuel > 0 && <Pill tone="copper">Mensuel : {euro(mensuel)}/mois</Pill>}{d.acompte_pct > 0 && unique > 0 && <Pill>Acompte : {euro((unique * d.acompte_pct) / 100)}</Pill>}</div>
-      {co && d.lignes.some((l) => l.prestataire === 'cotraitant') && (
+      {co && d.lignes.some((l) => ['cotraitant', 'partage'].includes(l.prestataire)) && (
         <p className="small">Co-traitance : chacun facture sa part. {['principal', 'cotraitant'].map((pid) => `${nomP[pid]} : ${euro(part(pid, 'unique'))}${part(pid, 'mensuel') ? ` + ${euro(part(pid, 'mensuel'))}/mois` : ''}`).join(' · ')}</p>
       )}
       <div className="grid g3">
@@ -359,6 +368,9 @@ function Reglages({ notify, settings, loadSettings }) {
       <div className="card stack">
         <p className="eyebrow" style={{ margin: 0 }}>Ton associé en co-traitance</p>
         <label className="check"><input type="checkbox" checked={!!c.actif} onChange={(e) => setC('actif', e.target.checked)} /> Vous travaillez à deux : sur chaque ligne d'un devis, tu choisis qui la réalise, et chacun facture sa part depuis sa propre micro-entreprise</label>
+        {c.actif && (
+          <Field label="Partage par défaut d'une prestation faite à deux (ta part, en %)" hint={`Ton associé prend le reste : ${100 - (Number(g.partage ?? 50) || 0)} %. Chaque ligne d'un devis peut aussi être attribuée à l'un de vous seul.`}><input type="number" min="0" max="100" value={g.partage ?? 50} onChange={(e) => setG({ ...g, partage: e.target.value })} /></Field>
+        )}
         {c.actif && (
           <div className="grid g2">
             <div className="stack">
