@@ -42,6 +42,11 @@ export default function LinkedIn({ rules, notify, refresh }) {
           et c'est toi qui envoies. « Inviter » copie la note et ouvre le profil : <b>Se connecter → Ajouter une note → coller → Envoyer</b>, puis « Invitation envoyée ».
           Objectif : {data.objectif} par jour (rester sous 100 par semaine).
         </p>
+        <p className="subtitle small">
+          Avant d'inviter, regarde le profil : une vraie photo, le bon poste dans la bonne entreprise, au moins une cinquantaine de relations.
+          Sinon, « Mauvais profil ou inactif ». En compte gratuit, garde les invitations avec note (3 par mois) pour les profils actifs ;
+          pour les autres, « Envoyer sans note ».
+        </p>
       </div>
 
       <div className="notice info">{doneToday} invitation(s) envoyée(s) aujourd'hui · {left > 0 ? `encore ${left} pour l'objectif` : 'objectif atteint, à demain'}.</div>
@@ -50,7 +55,7 @@ export default function LinkedIn({ rules, notify, refresh }) {
         <p className="eyebrow">À inviter ({data.aInviter.length})</p>
         {!data.aInviter.length ? <Empty>Aucun profil en attente. Les profils sont cherchés pendant la chasse (avec TAVILY_API_KEY) ; tu peux aussi en coller plus bas.</Empty> : (
           <table className="t cartes-tel">
-            <thead><tr><th>Dirigeant</th><th>Entreprise</th><th>Note d'invitation</th><th /></tr></thead>
+            <thead><tr><th>Dirigeant</th><th>Entreprise et activité</th><th>Note d'invitation</th><th /></tr></thead>
             <tbody>
               {data.aInviter.slice(0, Math.max(left, 5)).map((p) => (
                 <tr key={p.id}>
@@ -59,13 +64,17 @@ export default function LinkedIn({ rules, notify, refresh }) {
                     {RANG[p.linkedin_rang] && <div className="small faint">{RANG[p.linkedin_rang]}</div>}
                     {p.linkedin_douteux && <div className="small" style={{ color: 'var(--amber, #b7791f)' }} title="Le nom du dirigeant n'apparaît pas dans l'adresse du profil">Profil à vérifier avant d'inviter</div>}
                   </td>
-                  <td>{p.nom}<div className="small">{p.ville} · <ScorePill score={p.score} temperature={p.temperature} /></div></td>
+                  <td style={{ maxWidth: 360 }}>
+                    <b>{p.nom}</b><div className="small">{p.ville} · <ScorePill score={p.score} temperature={p.temperature} /></div>
+                    {p.activite && <div className="small" style={{ marginTop: 4 }}>{p.activite}</div>}
+                    {(p.linkedin_signaux || []).map((x) => <div key={x} className="small" style={{ color: 'var(--green, #2f855a)' }}>✓ {x}</div>)}
+                  </td>
                   <td className="small" style={{ maxWidth: 420 }}>{p.linkedin_note}</td>
                   <td>
                     <div className="stack" style={{ gap: 6 }}>
                       <button className="btn sm primary" onClick={() => invite(p)}>Inviter</button>
                       <button className="btn sm green" onClick={() => mark(p, 'invite')}>Invitation envoyée</button>
-                      <button className="btn sm ghost" onClick={() => mark(p, 'introuvable')}>Mauvais profil</button>
+                      <button className="btn sm ghost" onClick={() => mark(p, 'introuvable')}>Mauvais profil ou inactif</button>
                     </div>
                   </td>
                 </tr>

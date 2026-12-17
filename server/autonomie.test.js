@@ -291,7 +291,7 @@ test('LinkedIn : cibles utiles d\'abord (déjà écrits, à appeler, en file, Li
   const douteux = await li('Fenwa', { statut: 'approuve', dirigeant: { prenom: 'Marc', nom: 'Lavoine' }, linkedin_url: 'https://www.linkedin.com/in/htut', score: 95 });
   const r = await call('GET', '/linkedin');
   const ordre = r.aInviter.map((p) => p.nom);
-  assert.deepEqual(ordre, ['Alba Rénov', 'Brevia', 'Cerval', 'Fenwa', 'Dolmen BTP']);
+  assert.deepEqual(ordre, ['Alba Rénov', 'Brevia', 'Cerval', 'Dolmen BTP', 'Fenwa'], 'profil douteux en dernier');
   assert.ok(!ordre.includes('Erlan'), 'une fiche écartée pour une autre raison n\'est pas une cible');
   assert.equal(r.aInviter.find((p) => p.nom === 'Fenwa').linkedin_douteux, true, 'nom absent de l\'adresse du profil');
   assert.equal(r.aInviter.find((p) => p.nom === 'Brevia').linkedin_douteux, false, 'accents encodés décodés');
@@ -300,4 +300,18 @@ test('LinkedIn : cibles utiles d\'abord (déjà écrits, à appeler, en file, Li
   assert.equal(reste.cibles, 5);
   assert.equal(reste.reste, 5);
   for (const p of [e, ap, q, seul, ecarte, douteux]) await db.deleteProspect(p.id);
+});
+
+test('LinkedIn : résumé de l\'activité tiré du site et signaux de profil actif', async () => {
+  const l = await import('./linkedin.js');
+  const p = { secteur: 'plomberie', effectif_label: '10 à 19 salariés', apercu_desc: "Atelier Exemple se charge de la vente, de l'installation et du dépannage de vos appareils de chauffage. Faites-nous confiance.", apercu_linkedin: 'https://www.linkedin.com/company/atelier-exemple/' };
+  assert.equal(l.resumeActivite(p), "Atelier Exemple se charge de la vente, de l'installation et du dépannage de vos appareils de chauffage. Faites-nous confiance. · 10 à 19 salariés");
+  // Description trop longue : coupée à la fin d'une phrase.
+  const long = { ...p, apercu_desc: `${'Nous réalisons vos travaux de plomberie et de chauffage dans toute la région. '}${'Devis gratuit et rapide sur simple demande, intervention sous 24 heures. '.repeat(3)}` };
+  assert.equal(l.resumeActivite(long), 'Nous réalisons vos travaux de plomberie et de chauffage dans toute la région. · 10 à 19 salariés');
+  assert.deepEqual(l.signauxLinkedin(p), ['Page LinkedIn affichée sur son site', 'Équipe de 10 à 19 personnes']);
+  // Site muet : on s'en tient au secteur et à la taille, rien d'inventé.
+  assert.equal(l.resumeActivite({ secteur: 'plomberie', effectif_label: '1 ou 2 salariés' }), 'Plombiers & chauffagistes · 1 ou 2 salariés');
+  assert.deepEqual(l.signauxLinkedin({ effectif_label: '1 ou 2 salariés', apercu_linkedin: 'https://www.linkedin.com/in/quelquun', departement: '75' }), []);
+  assert.deepEqual(l.signauxLinkedin({ code_postal: '27400' }), ['Près de chez vous (Eure)']);
 });

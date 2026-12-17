@@ -76,7 +76,11 @@ export function createMemoryStore(dataDir) {
       if (f.limit) list = list.slice(0, f.limit);
       return list.map((p) => {
         const c = clone(p);
-        if (f.light) { delete c.audit; delete c.historique; }
+        if (f.light) {
+          const a = c.audit || {};
+          Object.assign(c, { apercu_desc: a.metaDescription ?? null, apercu_titre: a.title ?? null, apercu_h1: a.h1 ?? null, apercu_linkedin: a.linkedinUrl ?? null });
+          delete c.audit; delete c.historique;
+        }
         return c;
       });
     },

@@ -4,7 +4,9 @@ import { createClient } from '@supabase/supabase-js';
 
 // Colonnes réelles (filtres, tri) ; le reste de la fiche va dans `data` (JSON), l'audit et l'historique à part.
 const COLS = ['siren', 'statut', 'secteur', 'canal', 'score', 'email', 'site_domain', 'date_envoi', 'linkedin_statut', 'a_repondu'];
-const LIGHT = `id,${COLS.join(',')},data,created_at`;
+// Listes allégées : sans l'audit complet, mais avec un aperçu du site (résumé d'activité, page LinkedIn de l'entreprise).
+const APERCU = 'apercu_desc:audit->>metaDescription,apercu_titre:audit->>title,apercu_h1:audit->>h1,apercu_linkedin:audit->>linkedinUrl';
+const LIGHT = `id,${COLS.join(',')},data,created_at,${APERCU}`;
 const PAGE = 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -12,6 +14,7 @@ function toRow(p) {
   const { id, audit, historique, ...rest } = p;
   const row = { data: {} };
   for (const [k, v] of Object.entries(rest)) {
+    if (k.startsWith('apercu_')) continue; // aperçu calculé à la lecture, jamais enregistré
     if (COLS.includes(k)) row[k] = v ?? null;
     else if (k !== 'created_at' && k !== 'updated_at') row.data[k] = v;
   }
