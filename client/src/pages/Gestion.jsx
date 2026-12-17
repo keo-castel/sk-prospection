@@ -372,6 +372,9 @@ function Reglages({ notify, settings, loadSettings }) {
           <Field label="Partage par défaut d'une prestation faite à deux (ta part, en %)" hint={`Ton associé prend le reste : ${100 - (Number(g.partage ?? 50) || 0)} %. Chaque ligne d'un devis peut aussi être attribuée à l'un de vous seul.`}><input type="number" min="0" max="100" value={g.partage ?? 50} onChange={(e) => setG({ ...g, partage: e.target.value })} /></Field>
         )}
         {c.actif && (
+          <Field label="Interlocuteur du client" hint="Nommé dans les contrats comme interlocuteur unique, qui coordonne le projet"><select value={g.interlocuteur || 'principal'} onChange={(e) => setG({ ...g, interlocuteur: e.target.value })}><option value="principal">{g.emetteur?.nom || 'Toi'}</option><option value="cotraitant">{c.nom || 'Ton associé'}</option></select></Field>
+        )}
+        {c.actif && (
           <div className="grid g2">
             <div className="stack">
               <Field label="Nom (prénom nom)"><input value={c.nom} onChange={(e) => setC('nom', e.target.value)} /></Field>

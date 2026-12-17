@@ -75,3 +75,12 @@ test('solde et mensualités : chacun facture sa part, avec « ma part : 50 % »'
   assert.deepEqual(m.map((f) => [f.prestataire, f.montant]), [['principal', 24.5], ['cotraitant', 24.5]]);
   assert.match(m[0].lignes[0].libelle, /^Maintenance \(ma part : 50 %\) – décembre 2026/);
 });
+
+test('contrat : l’associé peut être l’interlocuteur du client', async () => {
+  await call('PATCH', '/gestion/settings', { interlocuteur: 'cotraitant' });
+  const g = await gestion.gestionSettings();
+  const co = gestion.articlesContrat({ ...devis, numero: 'D-TEST' }, g).find((a) => a.titre === 'Co-traitance');
+  assert.match(co.paras[1], /^Bruno Durand \(EI\) est l'interlocuteur unique du Client/);
+  await call('PATCH', '/gestion/settings', { interlocuteur: 'nimporte' });
+  assert.equal((await gestion.gestionSettings()).interlocuteur, 'principal');
+});

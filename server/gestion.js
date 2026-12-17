@@ -30,6 +30,8 @@ export const DEFAULT_GESTION = {
   // Associé en co-traitance : sa propre micro-entreprise, qui réalise et facture directement sa part.
   // Partage par défaut des prestations faites à deux : la part du prestataire principal, en %.
   partage: 50,
+  // Qui parle au client et coordonne le projet, quand on travaille à deux : 'principal' ou 'cotraitant'.
+  interlocuteur: 'principal',
   cotraitant: { actif: false, nom: '', mention: 'EI', adresse: '', siret: '', email: '', telephone: '', banque: { titulaire: '', iban: '', bic: '' }, signature: null },
   facturationAuto: true, // factures d'abonnement émises seules le 1er du mois (si le SIRET est renseigné)
   catalogue: [
@@ -61,6 +63,7 @@ export async function updateGestion(patch) {
   next.marque = String(next.marque ?? '').trim();
   next.acompte = Math.max(0, Math.min(100, +next.acompte || 0));
   next.partage = Math.max(0, Math.min(100, Math.round(Number(next.partage ?? 50))));
+  next.interlocuteur = next.interlocuteur === COTRAITANT ? COTRAITANT : PRINCIPAL;
   next.delaiPaiement = Math.max(0, Math.min(60, +next.delaiPaiement || 30));
   await db.setState('gestion', next);
   return next;
@@ -310,7 +313,7 @@ export function articlesContrat(devis, g) {
     { titre: 'Objet', paras: [`Le présent contrat a pour objet ${devis.objet ? devis.objet.charAt(0).toLowerCase() + devis.objet.slice(1) : 'les prestations décrites dans le devis'}, telles que détaillées dans le devis ${devis.numero || 'joint'}, qui fait partie intégrante du contrat.`] },
     ...(co ? [{ titre: 'Co-traitance', paras: [
       `${ids.map((id) => noms[id]).join(' et ')}, entrepreneurs individuels indépendants, interviennent en co-traitance sous leur marque commune « ${nomMarque(g)} », qui n'est pas une société. Chacun réalise, facture et encaisse directement la part des prestations qui lui est attribuée à l'article suivant, et n'est responsable que de sa propre part : les Prestataires ne sont pas solidaires entre eux.`,
-      `${noms[PRINCIPAL]} est l'interlocuteur unique du Client et coordonne le projet pour le compte des deux Prestataires.`,
+      `${noms[g.interlocuteur === COTRAITANT ? COTRAITANT : PRINCIPAL]} est l'interlocuteur unique du Client et coordonne le projet pour le compte des deux Prestataires.`,
     ] }] : []),
     { titre: 'Prestations', puces: (devis.lignes || []).map((l) => `${l.quantite > 1 ? `${l.quantite} × ` : ''}${l.libelle}${l.mode === 'mensuel' ? ' (service mensuel)' : ''}${co ? (idPrestataire(l) === PARTAGE ? ` · réalisé conjointement (${noms[PRINCIPAL]} : ${partPrincipal(l)} %, ${noms[COTRAITANT]} : ${100 - partPrincipal(l)} %)` : ` · réalisé par ${noms[idPrestataire(l)]}`) : ''}`) },
     { titre: 'Délais et livraison', paras: [`${devis.delai ? `Délai de réalisation prévu : ${devis.delai}. ` : ''}Les délais courent à compter de la réception de l'acompte et des éléments nécessaires (textes, photos, logo, accès). ${LeP} présente son travail au Client pour validation ; le Client dispose de 7 jours pour formuler ses demandes de corrections, comprises dans la limite de deux séries. Sans retour dans ce délai, la livraison est réputée acceptée.`] },
