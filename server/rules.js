@@ -89,6 +89,8 @@ export const DEFAULT_SENDER = {
   telephone: '',
   site: '',
   email: '',
+  appelant: '',
+  base: '',
 };
 
 export function salutation(p) {
@@ -201,25 +203,39 @@ export function doitStopper(p, now = new Date()) {
 }
 
 // ---------- Script d'appel (prospects sans e-mail, ou restés sans réponse à nos e-mails) ----------
+// Les artisans reçoivent beaucoup d'appels d'arnaques : le script s'appuie sur un premier contact écrit quand il y en
+// a un, dit tout de suite qui on est et d'où, ne parle jamais de prix au téléphone et propose de passer en personne.
+// Trois cas : déjà écrit sans réponse (fin de séquence ou autre), e-mail revenu, jamais contacté.
+const siteAffichable = (site) => (/\./.test(site || '') ? String(site).replace(/^https?:\/\//, '').replace(/\/$/, '') : '');
+
 export function callScript(p, sender = DEFAULT_SENDER) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const d = dirigeantSur(p.dirigeant);
   const qui = d ? `${d.prenom} ${d.nom}` : 'le ou la responsable';
-  const constat = CONSTATS[b] ? CONSTATS[b](p, v).replace(/^J'ai consulté/, "J'ai regardé") : `J'accompagne des entreprises de ${v.metier} sur leur site et leur suivi client.`;
-  // Rappel après trois e-mails sans réponse : on s'appuie sur ce premier contact, sans reproche, et on ne propose
-  // pas un e-mail de plus en sortie.
-  const suivi = !!p.fin_sequence;
+  const moi = (sender.appelant || sender.nom || '').trim().split(/\s+/)[0] || '[ton prénom]';
+  const ou = sender.base ? `, on est basés à ${sender.base}` : '';
+  const site = siteAffichable(sender.site);
+  const constat = CONSTATS[b] ? CONSTATS[b](p, v).replace(/^J'ai consulté/, "J'ai regardé") : `J'ai regardé ce que ${p.nom} montre en ligne, et je pense qu'il y a des choses simples à améliorer.`;
+  const revenu = !!(p.bounce || p.adresse_hors);
+  const ecrit = !!(p.fin_sequence || p.date_envoi);
+  const cas = revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
+  const ouverture = {
+    ecrit: `« Je vous ai écrit${p.fin_sequence ? ' il y a quelques semaines' : ' récemment'}${p.objet ? ` (« ${p.objet} »)` : ''} au sujet de votre site. Je me permets d'appeler pour en parler de vive voix, ça prend deux minutes : c'est un bon moment ? »`,
+    revenu: `« J'ai essayé de vous écrire au sujet de votre site, mais mon e-mail m'est revenu : l'adresse ne doit plus fonctionner. Du coup je vous appelle directement, ça prend deux minutes : c'est un bon moment ? »`,
+    froid: `« On fait des sites et des outils pour les entreprises de ${v.metier} du coin. Je ne vous appelle pas pour vous vendre quelque chose au téléphone : j'ai regardé ${p.nom} en ligne et j'ai remarqué un point précis. Je peux vous le dire en deux minutes ? »`,
+  }[cas];
   return [
-    `1. Présentation (10 s)\n« Bonjour, ${sender.nom || '[ton prénom]'} de ${sender.societe}. Je souhaiterais parler à ${qui}, s'il vous plaît. »`,
-    suivi
-      ? `2. Raison de l'appel\n« Je vous ai envoyé un e-mail il y a quelques semaines${p.objet ? ` (« ${p.objet} »)` : ''} et je me permets de vous appeler pour en parler de vive voix. ${constat} »`
-      : `2. Raison de l'appel\n« ${constat} Je vous appelle parce que c'est exactement ce que nous améliorons chez ${sender.societe}. »`,
-    `3. Questions de découverte\n• Aujourd'hui, comment vos nouveaux clients vous trouvent-ils ?\n• Comment suivez-vous vos devis et vos relances ?\n• Qu'est-ce qui vous prend le plus de temps chaque semaine, hors ${v.metier} ?`,
-    `4. Proposition\n« Je vous propose 15 minutes en visio ou à votre bureau pour vous montrer ce que ça donnerait chez vous, sans engagement. Plutôt mardi ou jeudi ? »`,
-    suivi
-      ? `5. Si « pas le temps » / « pas intéressé »\n« Je comprends, je ne vous relancerai pas. Si le sujet revient plus tard, il vous suffit de répondre à mon e-mail. » → « Pas intéressé ».`
-      : `5. Si « pas le temps » / « pas intéressé »\n« Je comprends. Puis-je vous envoyer un e-mail de 5 lignes pour que vous le lisiez quand vous aurez un moment ? » → noter l'adresse e-mail.`,
+    `Avant d'appeler\n• Numéro visible (jamais masqué), toujours le même.\n• Aucun prix au téléphone : le but est seulement d'obtenir un rendez-vous.`,
+    `1. Présentation (15 s)\n« Bonjour, ${moi}, de ${sender.societe}${ou}. Je souhaiterais parler à ${qui}, s'il vous plaît. »\nPuis, avec la bonne personne :\n${ouverture}`,
+    `2. Ce que j'ai vu\n« ${constat} »`,
+    `3. Deux questions\n• Aujourd'hui, comment vos nouveaux clients vous trouvent-ils ?\n• Qu'est-ce qui vous prend le plus de temps chaque semaine, à côté de votre métier ?`,
+    `4. Proposition\n« Je peux passer vous montrer ce que ça donnerait chez vous, 10 minutes, sans engagement. Ou je vous l'envoie par écrit avec des captures, comme vous préférez. Plutôt mardi ou jeudi ? »`,
+    `5. S'il se méfie (« c'est une arnaque ? », « où avez-vous eu mon numéro ? »)\n« Je comprends, vous devez recevoir beaucoup d'appels de ce genre. Votre numéro est sur votre fiche publique. ${site ? `Vous pouvez regarder qui on est sur ${site}, ` : 'On est une vraie entreprise, immatriculée, '}et je ne vous demanderai jamais de payer quoi que ce soit au téléphone : tout passe par un devis écrit. »`,
+    `6. S'il demande le prix\n« Ça dépend vraiment de ce dont vous avez besoin. Je préfère vous montrer d'abord, puis vous envoyer un devis écrit. Rien n'est à payer avant signature. »`,
+    cas === 'froid' || cas === 'revenu'
+      ? `7. Si « pas le temps » / « pas intéressé »\n« Pas de souci. Je peux vous envoyer un message de 5 lignes, pour que vous le lisiez quand vous aurez un moment ? » → noter l'adresse e-mail (ou le portable pour un SMS).`
+      : `7. Si « pas le temps » / « pas intéressé »\n« Je comprends, je ne vous relancerai pas. Si le sujet revient plus tard, il vous suffit de répondre à mon e-mail. » → « Pas intéressé ».`,
   ].join('\n\n');
 }
 
@@ -430,13 +446,20 @@ export function validateSms(text, p, { opposition = [] } = {}) {
 }
 
 // ---------- LinkedIn (semi-automatique : l'outil prépare, la personne clique) ----------
-// Note d'invitation : 300 caractères au plus, sans pitch (on vend après l'acceptation).
-export const LINKEDIN_NOTE_MAX = 300;
+// Note d'invitation sans pitch (on vend après l'acceptation). LinkedIn gratuit : 200 caractères au plus pour la note d'invitation (et quelques notes seulement par mois).
+export const LINKEDIN_NOTE_MAX = 200;
 
 export function buildLinkedInNote(p, sender = DEFAULT_SENDER) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre secteur' };
   const prenom = dirigeantSur(p.dirigeant)?.prenom ? ` ${p.dirigeant.prenom}` : '';
-  return `Bonjour${prenom}, j'accompagne des entreprises de ${v.metier} ${p.ville ? `autour de ${p.ville} ` : ''}sur leur site et leur suivi client. Je serais ravi d'échanger avec vous et de suivre l'actualité de ${p.nom}. ${sender.nom || ''}`.replace(/\s+/g, ' ').trim().slice(0, LINKEDIN_NOTE_MAX);
+  const moi = (sender.nom || '').trim().split(/\s+/)[0] || '';
+  // Du plus précis au plus court : on retire la ville, puis le métier, plutôt que de couper une phrase en deux.
+  const versions = [
+    `j'aide les entreprises de ${v.metier}${p.ville ? ` autour de ${p.ville}` : ''} avec leur site et leurs demandes clients.`,
+    `j'aide les entreprises de ${v.metier} avec leur site et leurs demandes clients.`,
+    `j'aide les artisans et les PME avec leur site et leurs demandes clients.`,
+  ].map((c) => `Bonjour${prenom}, ${c} Au plaisir d'échanger avec vous ! ${moi}`.replace(/\s+/g, ' ').trim());
+  return versions.find((t) => t.length <= LINKEDIN_NOTE_MAX) || versions.at(-1).slice(0, LINKEDIN_NOTE_MAX);
 }
 
 // Message envoyé une fois l'invitation acceptée : le constat et la proposition, en court.

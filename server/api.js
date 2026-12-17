@@ -21,7 +21,7 @@ import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
 import { siteDouteux } from './correspondance.js';
-import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX } from './rules.js';
+import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX, buildLinkedInNote } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -91,7 +91,8 @@ route('GET', '/linkedin', async () => {
     db.settings(),
   ]);
   return {
-    aInviter: aInviter.map(light),
+    // Note recalculée : elle suit toujours le modèle et la limite de LinkedIn du moment (200 caractères en gratuit).
+    aInviter: aInviter.map((p) => ({ ...light(p), linkedin_note: buildLinkedInNote(p, s.sender) })),
     connectes: connectes.map(light),
     invites: invites.map(light),
     sansProfil: sansProfil.filter((p) => p.dirigeant && p.linkedin_statut !== 'introuvable').slice(0, 50).map(light),

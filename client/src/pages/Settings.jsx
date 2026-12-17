@@ -48,7 +48,7 @@ export default function Settings({ status, notify, refresh }) {
       <div className="card stack">
         <p className="eyebrow" style={{ margin: 0 }}>Signature</p>
         <div className="grid g3">
-          {[['nom', 'Prénom et nom'], ['fonction', 'Fonction'], ['societe', 'Société'], ['telephone', 'Téléphone'], ['site', 'Site'], ['email', 'E-mail (affiché)']].map(([k, l]) => (
+          {[['nom', 'Prénom et nom'], ['fonction', 'Fonction'], ['societe', 'Société'], ['telephone', 'Téléphone'], ['site', 'Site'], ['email', 'E-mail (affiché)'], ['appelant', 'Prénom de celui qui appelle'], ['base', 'Basés à (ex. Vernon et Elbeuf)']].map(([k, l]) => (
             <Field key={k} label={l}><input defaultValue={sd[k]} onBlur={(e) => e.target.value !== sd[k] && save({ sender: { [k]: e.target.value } })} /></Field>
           ))}
         </div>

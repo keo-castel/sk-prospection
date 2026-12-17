@@ -151,7 +151,7 @@ test('relance J+4 : même fil (Re:), puis rappel téléphonique après 2 relance
   const fin = await db.getProspect(p.id);
   assert.equal(fin.statut, 'a_appeler');
   assert.ok(fin.fin_sequence);
-  assert.match(fin.script_appel, /Je vous ai envoyé un e-mail il y a quelques semaines/);
+  assert.match(fin.script_appel, /Je vous ai écrit il y a quelques semaines/);
   assert.match(fin.script_appel, /je ne vous relancerai pas/);
 });
 

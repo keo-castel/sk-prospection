@@ -244,3 +244,21 @@ test('ronde : les fiches qui attendent déjà ta réponse n\'empêchent pas de r
   assert.equal(await ines.revoirMessages(2), 1);
   assert.equal((await ines.vue()).questions.length, 5);
 });
+
+test("script d'appel : trois cas, jamais de prix, réponse à la méfiance", () => {
+  const snd = { ...sender, appelant: 'Samba', base: 'Vernon et Elbeuf', site: 'exemple-agence.fr' };
+  const base = { nom: 'Plomberie Dupont', ville: 'Évreux', secteur: 'plomberie', besoins: ['pas_de_site'], dirigeant: { prenom: 'Marc', nom: 'Dupont', qualite: 'Gérant' } };
+  const froid = rules.callScript(base, snd);
+  assert.match(froid, /Bonjour, Samba, de SK Automation, on est basés à Vernon et Elbeuf\. Je souhaiterais parler à Marc Dupont,/);
+  assert.match(froid, /pas pour vous vendre quelque chose au téléphone/);
+  assert.match(froid, /exemple-agence\.fr/);
+  assert.match(froid, /noter l'adresse e-mail/);
+  const revenu = rules.callScript({ ...base, date_envoi: '2026-12-01', bounce: true }, snd);
+  assert.match(revenu, /mon e-mail m'est revenu/);
+  const suivi = rules.callScript({ ...base, date_envoi: '2026-11-01', fin_sequence: true, objet: 'Votre site' }, snd);
+  assert.match(suivi, /Je vous ai écrit il y a quelques semaines \(« Votre site »\)/);
+  assert.match(suivi, /je ne vous relancerai pas/);
+  for (const t of [froid, revenu, suivi]) assert.doesNotMatch(t, /\d+\s?€|euros/);
+  // Sans site web renseigné (ou une ville à la place), on ne cite pas d'adresse bidon.
+  assert.match(rules.callScript(base, { ...snd, site: 'Paris' }), /On est une vraie entreprise, immatriculée/);
+});

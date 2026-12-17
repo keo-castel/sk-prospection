@@ -94,7 +94,7 @@ test('fin de séquence : avec un téléphone, la fiche passe dans « À appeler 
   const a = await db.getProspect(avec.id);
   assert.equal(a.statut, 'a_appeler');
   assert.ok(a.fin_sequence);
-  assert.match(a.script_appel, /Je vous ai envoyé un e-mail il y a quelques semaines \(« Le site de Toitalis »\)/);
+  assert.match(a.script_appel, /Je vous ai écrit il y a quelques semaines \(« Le site de Toitalis »\)/);
   const b = await db.getProspect(sans.id);
   assert.equal(b.statut, 'stop');
   assert.ok(b.fin_sequence);

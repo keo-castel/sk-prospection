@@ -327,7 +327,7 @@ export async function versLeTelephone(p, motif, extra = {}) {
   const tel = p.telephone || (p.phones || [])[0];
   if (tel) {
     const s = await db.settings();
-    await db.updateProspect(p.id, { ...extra, statut: 'a_appeler', canal: 'appel', telephone: tel, script_appel: callScript(p, s.sender) }, `${motif} : passe dans « À appeler »`);
+    await db.updateProspect(p.id, { ...extra, statut: 'a_appeler', canal: 'appel', telephone: tel, script_appel: callScript({ ...p, ...extra }, s.sender) }, `${motif} : passe dans « À appeler »`);
     await db.activity('standardiste', `${p.nom} : ${motif.charAt(0).toLowerCase() + motif.slice(1)}. Je la mets dans la liste d'appels (${tel})`);
   } else {
     await db.updateProspect(p.id, { erreur: motif, ...extra, statut: 'erreur' }, motif);

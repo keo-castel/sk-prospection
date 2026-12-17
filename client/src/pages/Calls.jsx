@@ -11,6 +11,12 @@ const RESULTATS = [
   ['pas_interesse', 'Pas intéressé', 'danger'],
 ];
 
+// Le script est recalculé à l'ouverture : il suit toujours la dernière version et les réglages du moment.
+const charger = async (id) => {
+  const [p, s] = await Promise.all([api.get(`/prospects/${id}`), api.get(`/prospects/${id}/script`).catch(() => null)]);
+  return s?.script ? { ...p, script_appel: s.script } : p;
+};
+
 // Entreprises sans e-mail : script d'appel et compte rendu en un clic.
 export default function Calls({ rules, notify, refresh }) {
   const [list, setList] = useState(null);
@@ -23,12 +29,12 @@ export default function Calls({ rules, notify, refresh }) {
     // D'abord les entreprises qui ont déjà reçu nos e-mails (elles connaissent notre nom), puis par score.
     l.sort((a, b) => (b.fin_sequence ? 1 : 0) - (a.fin_sequence ? 1 : 0) || (b.score || 0) - (a.score || 0));
     setList(l);
-    if (l[0]) setSel(await api.get(`/prospects/${l[0].id}`)); else setSel(null);
+    if (l[0]) setSel(await charger(l[0].id)); else setSel(null);
   }, []);
   useEffect(() => { load(); }, [load]);
 
   const fiche = useRef(null);
-  const open = async (id) => { setSel(await api.get(`/prospects/${id}`)); setNotes(''); setEmail(''); versFiche(fiche); };
+  const open = async (id) => { setSel(await charger(id)); setNotes(''); setEmail(''); versFiche(fiche); };
 
   const report = async (resultat) => {
     if (resultat === 'email' && !email) return notify("Note l'adresse e-mail donnée au téléphone", true);

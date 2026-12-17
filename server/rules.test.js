@@ -92,10 +92,14 @@ test('SMS : court, STOP, expéditeur identifié', () => {
   assert.ok(sms.length <= 300);
 });
 
-test('LinkedIn : note sous 300 caractères, sans lien', () => {
+test('LinkedIn : note sous 200 caractères, sans lien, phrase entière', () => {
   const note = buildLinkedInNote({ ...base, nom: 'Une entreprise au nom vraiment très très long pour tester la coupe à trois cents caractères'.repeat(2) }, sender);
   assert.ok(note.length <= LINKEDIN_NOTE_MAX);
   assert.doesNotMatch(note, /https?:/);
+  assert.match(note, /Au plaisir d'échanger avec vous !/);
+  const longue = buildLinkedInNote({ ...base, ville: 'Saint-Pierre-lès-Elbeuf-sur-un-nom-de-commune-très-long-pour-le-test' }, sender);
+  assert.ok(longue.length <= LINKEDIN_NOTE_MAX);
+  assert.doesNotMatch(longue, /Saint-Pierre/);
 });
 
 test('ancrage : le détail cité doit venir du site', () => {
