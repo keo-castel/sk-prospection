@@ -15,7 +15,7 @@ Règles absolues :
 - Tu ne cites que des faits fournis. Aucun chiffre, aucun résultat client, aucune promesse inventés. Pas de prix.
 - Le constat est prudent : « je n'ai pas trouvé », « il semble », jamais « vous n'avez pas ».
 - Une seule offre mise en avant, liée au constat principal.
-- L'appel à l'action propose un échange de 15 minutes, sans pression.
+- L'appel à l'action est une question fermée, facile à accepter : proposer de lui envoyer un aperçu de ce que cela donnerait pour son entreprise (une maquette ou quelques captures), sans engagement. On ne demande PAS de rendez-vous ni d'appel dans ce premier message. Exemple : « Voulez-vous que je vous envoie un aperçu de ce que cela donnerait pour vous ? »
 - Pas de « cliquez ici », pas de point d'exclamation, pas de mots comme gratuit, promo, urgent, garanti.
 - Objet : 3 à 7 mots, naturel, sans majuscules partout ni emoji (ex. « Le site de Dupont Rénovation »).`;
 
@@ -27,7 +27,7 @@ const SCHEMA = {
     accroche_detail: { type: 'string', description: "Le détail exact repris du site, mot pour mot (vide s'il n'y a pas de site)" },
     constat: { type: 'string', description: '1 à 2 phrases sur le besoin principal, formulé prudemment' },
     solution: { type: 'string', description: '1 à 2 phrases : ce que SK Automation ferait concrètement pour eux' },
-    appel_action: { type: 'string', description: '1 phrase : proposition de 15 minutes' },
+    appel_action: { type: 'string', description: "1 question fermée : proposer d'envoyer un aperçu (maquette ou captures), sans engagement, sans demander d'appel" },
     sms: { type: 'string', description: `Version SMS de ${SMS_MAX} caractères max, commence par Bonjour, cite SK Automation, finit par « STOP pour ne plus recevoir. »` },
     besoin_principal: { type: 'string', enum: Object.keys(BESOINS) },
   },
@@ -116,7 +116,7 @@ export async function suggestReply(p, reponseProspect) {
   if (!aiReady()) throw new Error("Aucune IA configurée : ajoute une clé dans .env pour les suggestions de réponse.");
   const prix = Object.entries(settings.prix).filter(([, v]) => v).map(([k, v]) => `${OFFRES[k].label} : ${v}`).join(' ; ');
   const r = await generateJSON({ tache: 'reponse',
-    system: `${SYSTEM}\n\nCette fois, le prospect a répondu. Tu proposes une réponse courte (40 à 100 mots), qui répond à sa question ou à son objection et propose un appel. ${settings.disponibilites?.trim() ? `Pour l'appel, propose deux créneaux pris uniquement dans ces disponibilités : ${settings.disponibilites.trim()}.` : "Ne propose aucun jour ni aucune heure précis (nos disponibilités ne sont pas connues) : demande-lui le meilleur moment pour l'appeler et le numéro où le joindre."} Si le prospect dit non ou stop : remercie poliment, une phrase, sans insister.`,
+    system: `${SYSTEM}\n\nCette fois, le prospect a répondu. Tu proposes une réponse courte (40 à 100 mots), qui répond à sa question ou à son objection et propose un appel. (La règle « pas de rendez-vous » ne vaut que pour le premier message : ici, l'appel est l'étape suivante.) S'il accepte l'aperçu proposé dans notre premier message : remercie-le, dis que tu le prépares et que tu le lui présentes au téléphone en quelques minutes, et demande-lui le meilleur moment pour l'appeler. ${settings.disponibilites?.trim() ? `Pour l'appel, propose deux créneaux pris uniquement dans ces disponibilités : ${settings.disponibilites.trim()}.` : "Ne propose aucun jour ni aucune heure précis (nos disponibilités ne sont pas connues) : demande-lui le meilleur moment pour l'appeler et le numéro où le joindre."} Si le prospect dit non ou stop : remercie poliment, une phrase, sans insister.`,
     prompt: `${facts(p)}\n\nNotre premier message :\n${p.message}\n\nSa réponse :\n"""${reponseProspect}"""\n\n${prix ? `Nos prix indicatifs (ne les donne que s'il les demande) : ${prix}` : "Nos prix ne sont pas fixés : s'il les demande, explique qu'ils dépendent du besoin et que l'appel sert à chiffrer."}\nSignature à utiliser : ${signature(settings.sender)}`,
     schema: {
       type: 'object',

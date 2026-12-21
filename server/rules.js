@@ -110,14 +110,18 @@ export function signature(sender = DEFAULT_SENDER) {
 
 export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
 
-// Message pas encore parti dont la signature ne porte pas ton nom (écrit avant que tu le renseignes ou le changes dans
-// Réglages) : on remet le bloc de signature à jour, sans toucher au reste. Signature écrite à la main : laissée telle quelle.
+// Message pas encore parti dont la signature n'est plus celle de Réglages (écrit avant que tu renseignes ton nom, ou
+// avant un changement de téléphone ou de site) : on remet le bloc de signature à jour, sans toucher au reste.
+// Seulement le bloc produit par le QG (« Bonne journée, » suivi de la phrase de désinscription) : une signature
+// écrite à la main, ailleurs dans le message, est laissée telle quelle.
 export function resigner(corps, sender = DEFAULT_SENDER) {
-  if (!sender.nom || typeof corps !== 'string' || corps.includes(sender.nom)) return corps;
+  if (!sender.nom || typeof corps !== 'string') return corps;
   const paras = corps.split(/\n\s*\n/);
   const i = paras.findIndex((x) => x.startsWith('Bonne journée,'));
   if (i < 1 || !paras[i + 1]?.startsWith(OPT_OUT.slice(0, 30))) return corps;
-  paras[i] = `Bonne journée,\n${signature(sender)}`;
+  const bloc = `Bonne journée,\n${signature(sender)}`;
+  if (paras[i] === bloc) return corps;
+  paras[i] = bloc;
   return paras.join('\n\n');
 }
 
@@ -158,7 +162,7 @@ export function buildMessage(p, sender = DEFAULT_SENDER) {
     salutation(p),
     CONSTATS[b] ? CONSTATS[b](p, v) : CONSTATS.pas_crm(p, v),
     SOLUTIONS[offre](v),
-    'Seriez-vous disponible pour un court échange de 15 minutes cette semaine ou la suivante ? Je vous montrerai concrètement ce que cela donnerait pour vous.',
+    'Voulez-vous que je vous envoie un aperçu de ce que cela donnerait pour vous ? Quelques captures, sans engagement : vous jugerez sur pièce.',
     `Bonne journée,\n${signature(sender)}`,
     OPT_OUT,
   ].join('\n\n');
@@ -171,7 +175,7 @@ export const STOP_APRES_JOURS = 17;
 
 export function relanceText(p, n, sender = DEFAULT_SENDER) {
   const textes = [
-    `Je me permets de revenir vers vous au sujet de mon message de la semaine dernière. Avez-vous eu le temps d'y jeter un œil ?\n\nUn appel de 15 minutes suffit pour voir si cela peut vous être utile.`,
+    `Je me permets de revenir vers vous au sujet de mon message de la semaine dernière. Avez-vous eu le temps d'y jeter un œil ?\n\nSi vous voulez, je vous prépare un aperçu de ce que cela donnerait pour vous : il suffit de répondre « oui » à cet e-mail.`,
     `Dernier petit message de ma part : si le moment n'est pas le bon, aucun souci, je ne vous relancerai plus.\n\nEt si le sujet vous intéresse plus tard, il vous suffit de répondre à cet e-mail.`,
   ];
   return [salutation(p), textes[Math.min(n, textes.length) - 1], `Bonne journée,\n${signature(sender)}`].join('\n\n');

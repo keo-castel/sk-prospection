@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 
 for (const k of ['GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'TAVILY_API_KEY', 'IMAP_HOST', 'BREVO_API_KEY', 'SUPABASE_URL', 'VITE_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']) delete process.env[k];
 
-const entreprise = (siren, nom, cp, departement) => ({
-  siren, nom_complet: nom, nom_raison_sociale: nom, tranche_effectif_salarie: '02',
+const entreprise = (siren, nom, cp, departement, categorie = 'PME') => ({
+  siren, nom_complet: nom, nom_raison_sociale: nom, tranche_effectif_salarie: '02', categorie_entreprise: categorie,
   siege: { siret: `${siren}00011`, activite_principale: '43.21A', code_postal: cp, libelle_commune: 'VILLE', adresse: `1 RUE X ${cp} VILLE`, ...(departement ? { departement } : {}) },
   dirigeants: [],
 });
@@ -18,7 +18,7 @@ globalThis.fetch = async (url) => {
   const dep = new URL(u).searchParams.get('departement');
   const results = dep === '76'
     ? [entreprise('410000001', 'ORVAL ELEC', '76000'), entreprise('410000002', 'RESEAU SUD ELEC', '13100', '13'), entreprise('410000003', 'VESTRA ELEC', '92100', '92')]
-    : [entreprise('410000004', 'BRENIL ELEC', '27200')];
+    : [entreprise('410000004', 'BRENIL ELEC', '27200'), entreprise('410000005', 'GROUPE VOLTANOR SERVICES', '27000', null, 'GE'), entreprise('410000006', 'TELVA RESEAUX', '27100', null, 'ETI')];
   return new Response(JSON.stringify({ results, total_results: results.length, total_pages: 1 }), { headers: { 'content-type': 'application/json' } });
 };
 test.after(() => { globalThis.fetch = reel; });
@@ -44,6 +44,6 @@ test('siège dans les zones : département, code postal, commune ; Corse et outr
 test('chasse : le siège hors des zones est sauté avant analyse, et le journal le dit', async () => {
   await pipeline.startHunt({ secteurs: ['electricite'], zones: ['76', '27', '92'], max: 10 });
   const st = await db.getState('hunt');
-  assert.equal(st.target, 3, 'Orval (76), Vestra (92, une zone) et Brenil (27) ; Réseau Sud (siège 13) sauté');
+  assert.equal(st.target, 3, 'Orval (76), Vestra (92, une zone) et Brenil (27) ; Réseau Sud (siège 13) sauté, ainsi que la filiale de grand groupe et l\'ETI');
   assert.ok(st.log.some((l) => /1 entreprise sautée : siège hors de tes zones/.test(l.msg || l)), JSON.stringify(st.log));
 });

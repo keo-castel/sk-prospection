@@ -251,6 +251,9 @@ export function siegeDansZones(zones) {
   };
 }
 
+// Catégories de l'annuaire jamais prospectées : grande entreprise (GE) et entreprise de taille intermédiaire (ETI).
+export const GRANDES = ['GE', 'ETI'];
+
 export async function startHunt(params = {}) {
   if (await db.jobsPending('enrich')) throw fail(409, 'Une chasse est déjà en cours');
   const s = await db.settings();
@@ -306,6 +309,9 @@ export async function startHunt(params = {}) {
         seen.add(c.siren);
         // Entreprise en liquidation : ce n'est plus un prospect (ni analyse, ni message à payer).
         if (known.has(c.siren) || c.en_liquidation || echecs[c.siren] >= 2 || got >= perPair) continue;
+        // Filiale d'un grand groupe ou entreprise de taille intermédiaire (l'établissement peut être petit, l'entreprise
+        // ne l'est pas) : le site et les outils se décident au siège, jamais par la personne qu'on contacterait.
+        if (GRANDES.includes(c.categorie)) continue;
         if (!dansZones(c)) { horsZone++; continue; }
         queue.push({ ...c, secteur: sec.id });
         premiereEnFile ??= page;

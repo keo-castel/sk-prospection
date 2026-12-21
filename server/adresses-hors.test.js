@@ -142,3 +142,31 @@ test('même entreprise : un mot de marque commun suffit, les mots du métier ne 
   assert.ok(!m('contact@immobilier-conseil.fr', 'conseil-immobilier-valoris.fr'), 'seuls des mots du métier en commun');
   assert.ok(!m('contact@partenaire-renovim.fr', 'valoris-exemple.fr'));
 });
+
+test('pause sur e-mails revenus : après une reprise, les anciens retours ne remettent plus en pause', async () => {
+  const fiches = [];
+  // 10 e-mails partis il y a 3 jours, dont 2 revenus : 20 %, au-dessus du seuil.
+  for (let i = 0; i < 10; i++) {
+    fiches.push(await db.addProspect({ nom: `Batiflo ${i}`, email: `contact@batiflo-${i}-exemple.fr`, canal: 'email', statut: i < 2 ? 'a_appeler' : 'envoye', date_envoi: jours(3), bounce: i < 2, objet: 'Votre site', message: 'Bonjour' }));
+  }
+  const tard = await db.addProspect({ nom: 'Batiflo tardif', email: 'contact@batiflo-tard-exemple.fr', canal: 'email', statut: 'envoye', date_envoi: jours(3), objet: 'Votre site', message: 'Bonjour' });
+  fiches.push(tard);
+  await autopilot.start();
+  // Un retour tardif d'un e-mail parti AVANT la reprise : l'autopilote continue.
+  const rebond = { uid: 31, from: 'mailer-daemon@googlemail.com', date: jours(0.1), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found: contact@batiflo-tard-exemple.fr') };
+  await autopilot.syncInbox({ client: fauxImap([rebond]) });
+  assert.equal((await db.getState('autopilot')).running, true, 'les anciens envois ne comptent plus après la reprise');
+  // Des envois faits APRÈS la reprise qui reviennent en nombre : là, pause.
+  for (const p of fiches.slice(2, 10)) await db.updateProspect(p.id, { date_envoi: new Date().toISOString(), bounce: false });
+  for (const p of fiches.slice(2, 4)) await db.updateProspect(p.id, { bounce: true, statut: 'a_appeler' });
+  const neuf = await db.addProspect({ nom: 'Batiflo neuf', email: 'contact@batiflo-neuf-exemple.fr', canal: 'email', statut: 'envoye', date_envoi: new Date().toISOString(), objet: 'Votre site', message: 'Bonjour' });
+  const neuf2 = await db.addProspect({ nom: 'Batiflo neuf 2', email: 'contact@batiflo-neuf2-exemple.fr', canal: 'email', statut: 'envoye', date_envoi: new Date().toISOString(), objet: 'Votre site', message: 'Bonjour' });
+  fiches.push(neuf, neuf2);
+  const rebond2 = { uid: 32, from: 'mailer-daemon@googlemail.com', date: new Date().toISOString(), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found: contact@batiflo-neuf-exemple.fr') };
+  await autopilot.syncInbox({ client: fauxImap([rebond2]) });
+  const st = await db.getState('autopilot');
+  assert.equal(st.running, false, 'trop de retours parmi les nouveaux envois : pause');
+  assert.match(st.pausedReason || '', /revenus en erreur/);
+  await autopilot.stop();
+  for (const p of fiches) await db.deleteProspect(p.id);
+});

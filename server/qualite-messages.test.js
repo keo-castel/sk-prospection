@@ -126,6 +126,11 @@ test('signature : remise à jour quand le nom manque, laissée quand elle a ét�
   const main = 'Bonjour,\n\nTexte.\n\nCordialement,\nL\'équipe';
   assert.equal(rules.resigner(main, sender), main, 'forme inconnue : on n\'y touche pas');
   assert.equal(rules.resigner(ancien, { ...sender, nom: '' }), ancien, 'pas de nom dans Réglages : rien à mettre');
+  // Site ou téléphone changé dans Réglages après la rédaction : le bloc est remis à jour, le reste ne bouge pas.
+  const change = rules.resigner(neuf, { ...sender, site: 'exemple-sk.fr' });
+  assert.match(change, /06 00 00 00 00\nexemple-sk\.fr\n\nSi ce n'est pas un sujet/);
+  assert.doesNotMatch(change, /\nParis\n/);
+  assert.equal(change.split('Bonne journée,')[0], neuf.split('Bonne journée,')[0], 'le corps du message est intact');
 });
 
 // ---------- Envoi ----------

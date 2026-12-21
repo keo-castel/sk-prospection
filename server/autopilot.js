@@ -153,7 +153,8 @@ export async function autopilotState() {
 
 export async function start() {
   if (!smtpConfigured()) throw Object.assign(new Error("Configure d'abord la boîte d'envoi (SMTP_HOST, SMTP_USER, SMTP_PASS)"), { status: 400 });
-  await db.setState('autopilot', { running: true, pausedReason: null, nextAt: Date.now(), pannes: 0 });
+  // repriseAt : les e-mails revenus avant la reprise ne peuvent plus remettre en pause (voir syncInbox).
+  await db.setState('autopilot', { running: true, pausedReason: null, nextAt: Date.now(), pannes: 0, repriseAt: new Date().toISOString() });
   await db.log(`Autopilote démarré${(await db.settings()).dryRun ? ' (mode test : les e-mails arrivent dans ta propre boîte)' : ''}`);
 }
 
@@ -432,10 +433,14 @@ export async function syncInbox({ client = null, clients = null } = {}) {
   // Inès traite tout de suite les réponses (classe les refus, vous demande pour les intéressés).
   if (replies.length) await traiterReponses().catch((err) => db.log(`Inès : ${err.message}`, 'error'));
   // Trop d'adresses invalides abîme la réputation de la boîte : pause.
-  const lastSent = (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 20 })).filter((p) => p.canal !== 'sms');
+  // Seuls les e-mails partis depuis la dernière reprise comptent : sans ça, après une pause, aucun nouvel envoi ne
+  // pouvait faire baisser le taux, et chaque ancien retour tardif remettait l'autopilote en pause (blocage complet).
+  const st = await db.getState('autopilot');
+  const depuis = st.repriseAt ? new Date(st.repriseAt).getTime() : 0;
+  const lastSent = (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 20 }))
+    .filter((p) => p.canal !== 'sms' && new Date(p.date_envoi).getTime() >= depuis);
   // Une fiche renvoyée à une autre adresse compte toujours : son premier e-mail est bien revenu.
   const rate = lastSent.length ? lastSent.filter((p) => p.bounce || p.rebonds).length / lastSent.length : 0;
-  const st = await db.getState('autopilot');
   // Seulement quand cette relève a trouvé de nouveaux retours : sinon, après correction des adresses et reprise,
   // les mêmes anciens retours remettaient l'autopilote en pause un quart d'heure plus tard.
   if (bounces.length && st.running && lastSent.length >= 10 && rate > (await db.settings()).maxBounceRate) {
