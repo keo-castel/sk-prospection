@@ -7,6 +7,7 @@ import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress, boi
 import { sendSms, smsConfigured } from './sms.js';
 import { relanceDue, relanceText, doitStopper, mobileOf, resigner, callScript, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
 import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
+import { verificationActive, verifierEmail } from './verif-email.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
 import { traiterReponses } from './ines.js';
@@ -175,6 +176,37 @@ export async function sendFirst(p, opts = {}) {
   try { return await premierEnvoi(p, opts); } finally { await db.unlock(`envoi:${p.id}`); }
 }
 
+// Vérifie l'adresse du premier e-mail (une seule fois par adresse : le résultat est gardé sur la fiche).
+// Renvoie la fiche (éventuellement avec une autre adresse du site, vérifiée), ou 'abandon' si aucune adresse ne tient
+// (la fiche passe alors dans « À appeler », sans que rien ne parte et sans compter comme un e-mail revenu).
+// Service indisponible (crédits épuisés, panne) : l'e-mail part comme avant, et le journal le signale.
+async function adresseVerifiee(p) {
+  if (!verificationActive()) return null;
+  const ko = [...new Set((p.emails_ko || []).map((e) => String(e).toLowerCase()))];
+  const candidates = [p.email, ...(p.emails || [])].filter((e, i, a) => e && a.findIndex((x) => String(x).toLowerCase() === String(e).toLowerCase()) === i)
+    .filter((e) => !ko.includes(String(e).toLowerCase()) && (e === p.email || !adresseHorsEntreprise(e)));
+  for (const email of candidates.slice(0, 3)) {
+    let v = p.email_verif?.email === String(email).toLowerCase() ? p.email_verif : null;
+    if (!v) {
+      try {
+        v = await verifierEmail(email);
+      } catch (err) {
+        await db.log(`${p.nom} : ${err.message}, l'e-mail part sans vérification`, 'warn');
+        return null;
+      }
+    }
+    if (v.verdict !== 'invalide') {
+      if (email === p.email && p.email_verif?.at === v.at) return null;
+      return db.updateProspect(p.id, { email, email_verif: v, emails_ko: ko },
+        email === p.email ? `Adresse vérifiée avant envoi (${v.resultat})` : `Adresse ${p.email} invalide : nouvel essai avec ${email}, vérifiée (${v.resultat})`);
+    }
+    ko.push(String(email).toLowerCase());
+    await db.activity('facteur', `${p.nom} : ${email} n'existe plus, je ne l'écris pas`);
+  }
+  await versLeTelephone(p, 'Adresse e-mail invalide (vérifiée avant envoi, rien n\'est parti)', { emails_ko: ko, email_verif: { email: String(p.email).toLowerCase(), resultat: 'invalid', verdict: 'invalide', at: new Date().toISOString() } });
+  return 'abandon';
+}
+
 async function premierEnvoi(p, { force = false } = {}) {
   const s = await db.settings();
   // La fiche est relue à l'instant : un écran resté ouvert ou une réponse tardive ne doit jamais faire repartir
@@ -229,6 +261,10 @@ async function premierEnvoi(p, { force = false } = {}) {
     await db.activity('facteur', `Mode test : e-mail pour ${p.nom} déposé dans ta boîte`);
     return { test: true };
   }
+  // Adresse vérifiée juste avant d'écrire : une adresse morte ne part pas (autre adresse du site, sinon téléphone).
+  const verif = await adresseVerifiee(p);
+  if (verif === 'abandon') return { verifie: 'invalide' };
+  if (verif) p = verif;
   const r = await sendEmail({ to: p.email, subject: p.objet, text: p.message, senderName: senderName(s), boite: boiteDe(p) });
   await db.countSend('email');
   await db.countSend('premier');
