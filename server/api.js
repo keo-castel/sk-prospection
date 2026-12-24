@@ -1,6 +1,6 @@
 // Toutes les routes /api, indépendantes du serveur : utilisées par la fonction Netlify (netlify/functions/api.mjs)
 // et par le serveur local (server/index.js).
-import { verificationActive, soldeVerification } from './verif-email.js';
+import { servicesVerification, soldeVerification } from './verif-email.js';
 import * as db from './db.js';
 import * as autopilot from './autopilot.js';
 import * as pipeline from './pipeline.js';
@@ -349,7 +349,7 @@ route('POST', '/check', async () => {
     // Une ligne par boîte branchée (deux pendant un changement d'adresse).
     ...(smtpConfigured() ? boitesEnvoi().map((b) => run(`Envoi des e-mails (${fromAddress(b)})`, true, async () => { await verifySmtp(b); return 'connexion acceptée'; }))
       : [run('Envoi des e-mails (SMTP)', false, async () => '')]),
-    run('Vérification des adresses (NeverBounce)', verificationActive(), soldeVerification),
+    ...servicesVerification().map((v) => run(`Vérification des adresses (${v.label}, gratuit)`, true, () => soldeVerification(v.id))),
     ...(imapConfigured() ? boitesLecture().map((b) => run(`Lecture des réponses (${fromAddress(b) || 'IMAP'})`, true, async () => { await verifyImap(b); return 'connexion acceptée'; }))
       : [run('Lecture des réponses (IMAP)', false, async () => '')]),
   ]);

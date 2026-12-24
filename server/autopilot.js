@@ -7,7 +7,7 @@ import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress, boi
 import { sendSms, smsConfigured } from './sms.js';
 import { relanceDue, relanceText, doitStopper, mobileOf, resigner, callScript, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
 import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
-import { verificationActive, verifierEmail } from './verif-email.js';
+import { verificationActive, verifierEmail, adresseSure } from './verif-email.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
 import { traiterReponses } from './ines.js';
@@ -185,15 +185,15 @@ async function adresseVerifiee(p) {
   const ko = [...new Set((p.emails_ko || []).map((e) => String(e).toLowerCase()))];
   const candidates = [p.email, ...(p.emails || [])].filter((e, i, a) => e && a.findIndex((x) => String(x).toLowerCase() === String(e).toLowerCase()) === i)
     .filter((e) => !ko.includes(String(e).toLowerCase()) && (e === p.email || !adresseHorsEntreprise(e)));
+  const log = (m) => db.log(m, 'warn');
   for (const email of candidates.slice(0, 3)) {
+    // Adresse sûre (boîte perso, prénom.nom@) : pas de vérification, on garde le quota gratuit pour les autres.
+    if (adresseSure(email)) return email === p.email ? null : db.updateProspect(p.id, { email, emails_ko: ko }, `Adresse ${p.email} invalide : nouvel essai avec ${email}`);
     let v = p.email_verif?.email === String(email).toLowerCase() ? p.email_verif : null;
     if (!v) {
-      try {
-        v = await verifierEmail(email);
-      } catch (err) {
-        await db.log(`${p.nom} : ${err.message}, l'e-mail part sans vérification`, 'warn');
-        return null;
-      }
+      v = await verifierEmail(email, { log });
+      // Aucun service disponible (quotas du mois épuisés, panne) : l'e-mail part comme avant.
+      if (!v) return email === p.email ? null : db.updateProspect(p.id, { email, emails_ko: ko }, `Adresse ${p.email} invalide : nouvel essai avec ${email} (non vérifiée)`);
     }
     if (v.verdict !== 'invalide') {
       if (email === p.email && p.email_verif?.at === v.at) return null;
