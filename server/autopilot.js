@@ -32,9 +32,24 @@ export function localParts(date, timeZone = 'Europe/Paris') {
   };
 }
 
+// Jours fériés français (AAAA-MM-JJ) : huit dates fixes, et trois qui suivent Pâques (calcul de Meeus).
+const FERIES_FIXES = ['01-01', '05-01', '05-08', '07-14', '08-15', '11-01', '11-11', '12-25'];
+export function jourFerie(ymd) {
+  if (FERIES_FIXES.includes(ymd.slice(5))) return true;
+  const y = +ymd.slice(0, 4);
+  const a = y % 19; const b = Math.floor(y / 100); const c = y % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  const paques = Date.UTC(y, Math.floor(n / 31) - 1, (n % 31) + 1);
+  // Lundi de Pâques, Ascension, lundi de Pentecôte.
+  return [1, 39, 50].some((j) => new Date(paques + j * 86400_000).toISOString().slice(0, 10) === ymd);
+}
+
 export function inWindow(s, now = new Date()) {
-  const { weekday, hour } = localParts(now, s.timezone);
-  if (s.joursOuvres && (weekday === 0 || weekday === 6)) return false;
+  const { weekday, hour, ymd } = localParts(now, s.timezone);
+  if (s.joursOuvres && (weekday === 0 || weekday === 6 || jourFerie(ymd))) return false;
   return hour >= s.activeFrom && hour < s.activeTo;
 }
 

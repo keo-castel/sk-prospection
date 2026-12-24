@@ -175,6 +175,16 @@ test('heures de bureau calculées à l\'heure de Paris', () => {
   assert.equal(autopilot.inWindow(s, new Date('2026-12-05T10:00:00Z')), false); // samedi
 });
 
+test('jours fériés : rien ne part, y compris ceux qui suivent Pâques', () => {
+  const s = { timezone: 'Europe/Paris', joursOuvres: true, activeFrom: 9, activeTo: 18 };
+  assert.equal(autopilot.inWindow(s, new Date('2026-12-25T10:00:00Z')), false); // Noël, un vendredi
+  assert.equal(autopilot.inWindow(s, new Date('2027-01-01T10:00:00Z')), false); // jour de l'an, un vendredi
+  assert.equal(autopilot.inWindow(s, new Date('2026-12-28T10:00:00Z')), true); // lundi ordinaire
+  for (const d of ['2026-04-06', '2026-05-14', '2026-05-25', '2027-03-29', '2027-05-06', '2027-05-17', '2028-04-17']) assert.equal(autopilot.jourFerie(d), true, d);
+  for (const d of ['2026-04-07', '2027-03-28', '2027-03-30', '2026-12-24']) assert.equal(autopilot.jourFerie(d), false, d);
+  assert.equal(autopilot.inWindow({ ...s, joursOuvres: false }, new Date('2026-12-25T10:00:00Z')), true); // option décochée
+});
+
 test('file et verrous : une tâche n\'est donnée qu\'une fois', async () => {
   await db.addJobs([{ type: 'x', payload: {} }]);
   const a = await db.claimJob();
