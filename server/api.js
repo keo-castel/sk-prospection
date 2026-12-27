@@ -18,6 +18,7 @@ import * as comptes from './comptes.js';
 import * as communication from './communication.js';
 import * as linkedin from './linkedin.js';
 import * as apercu from './apercu.js';
+import * as telephone from './telephone.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
@@ -277,25 +278,15 @@ route('POST', '/prospects/:id/apercu', async ({ params, body }) => {
   return { ...fiche(p), apercu_lien: apercu.lienApercu(p, await db.settings()) };
 });
 
-route('POST', '/prospects/:id/appel', async ({ params, body }) => {
-  const p = await mustGet(params.id);
-  const { resultat, notes = '', email = '' } = body;
-  const statut = { rdv: 'rdv', rappeler: 'a_appeler', pas_interesse: 'refuse', email: 'a_valider', injoignable: 'a_appeler' }[resultat] || p.statut;
-  const appels = [...(p.appels || []), { date: new Date().toISOString(), resultat, notes }];
-  await db.updateProspect(p.id, { statut, appels, ...(resultat === 'rdv' ? { a_repondu: true } : {}) }, `Appel : ${resultat}`);
-  // « Envoyez-moi un mail » : on récupère l'adresse et on prépare l'e-mail.
-  if (resultat === 'email' && email) {
-    // Premier e-mail perdu (revenu, ou parti à une adresse qui n'était pas la sienne) : on repart de zéro avec la bonne
-    // adresse, sinon l'envoi serait refusé comme « déjà envoyé ».
-    // Même chose après trois e-mails restés sans réponse : la personne a demandé un e-mail, c'est un nouveau départ.
-    const reprise = p.bounce || p.adresse_hors || p.fin_sequence ? { date_envoi: null, relances: [], bounce: false, adresse_hors: null, rebond_corrige: false, erreur: null, fin_sequence: false } : {};
-    await db.updateProspect(p.id, { email, email_source: 'appel', emails: [email, ...(p.emails || [])], canal: 'email', ...reprise });
-    return pipeline.refresh(p.id, { rewrite: true });
-  }
-  return db.getProspect(p.id);
-});
+// ---------- Mode appel ----------
+route('GET', '/telephone', () => telephone.vue());
+route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
+route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));
+route('POST', '/prospects/:id/appel/annuler', async ({ params }) => fiche(await telephone.annulerAppel(params.id)));
+// « Envoyez-moi ça par e-mail » : le message relu à l'écran part tout de suite.
+route('POST', '/prospects/:id/appel/email', async ({ params, body }) => fiche(await telephone.envoyerSuivi(params.id, body)));
 
-route('GET', '/prospects/:id/script', async ({ params }) => ({ script: callScript(await mustGet(params.id), (await db.settings()).sender) }));
+route('GET', '/prospects/:id/script', async ({ params }) => { const s = await db.settings(); const p = await mustGet(params.id); return { script: callScript(p, s.sender, { lien: apercu.baseApercu(s) ? apercu.lienApercu(p, s) : null }) }; });
 
 route('GET', '/export.csv', async () => {
   const cols = ['nom', 'siren', 'secteur', 'ville', 'code_postal', 'effectif_label', 'dirigeant', 'site', 'email', 'telephone', 'canal', 'score', 'statut', 'besoin_principal', 'date_envoi', 'relances', 'a_repondu', 'notes'];

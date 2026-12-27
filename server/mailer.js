@@ -71,12 +71,13 @@ export async function verifySmtp(boite = null) {
 
 // Texte brut volontairement : un e-mail simple, comme écrit à la main, passe mieux les filtres anti-spam qu'un HTML chargé.
 // boite : celle de la conversation (boiteDe) ; par défaut, la boîte de SK si elle est branchée.
-export async function sendEmail({ to, subject, text, inReplyTo = null, senderName = '', boite = null }) {
+// interne : message du QG à l'équipe (alerte, liste d'appels), sans lien de désinscription.
+export async function sendEmail({ to, subject, text, inReplyTo = null, senderName = '', boite = null, interne = false }) {
   boite = boite && envoiPret(config(boite)) ? boite : boiteParDefaut();
   const from = fromAddress(boite);
   const headers = {};
   // Lien de désinscription en un clic reconnu par Gmail et Outlook (renvoie vers notre boîte).
-  headers['List-Unsubscribe'] = `<mailto:${from}?subject=STOP>`;
+  if (!interne) headers['List-Unsubscribe'] = `<mailto:${from}?subject=STOP>`;
   const info = await smtp(boite).sendMail({
     from: senderName ? { name: senderName, address: from } : from,
     to,

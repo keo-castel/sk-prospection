@@ -17,36 +17,12 @@ import { resumeCouts } from './ai/couts.js';
 import { domaineRecoitMails, domaineEmail, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { siteDouteux } from './correspondance.js';
 import { lienPourEmail } from './apercu.js';
+import { localParts, jourFerie, jourOuvre } from './calendrier.js';
+import { listeDuMatin } from './telephone.js';
+export { localParts, jourFerie };
 
 const INBOX_EVERY_MS = 15 * 60_000;
 const rand = (a, b) => a + Math.random() * (b - a);
-
-// Heure locale (Europe/Paris par défaut), quel que soit le fuseau du serveur.
-export function localParts(date, timeZone = 'Europe/Paris') {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
-    timeZone, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(date).map((x) => [x.type, x.value]));
-  return {
-    weekday: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday),
-    hour: +parts.hour + +parts.minute / 60,
-    ymd: `${parts.year}-${parts.month}-${parts.day}`,
-  };
-}
-
-// Jours fériés français (AAAA-MM-JJ) : huit dates fixes, et trois qui suivent Pâques (calcul de Meeus).
-const FERIES_FIXES = ['01-01', '05-01', '05-08', '07-14', '08-15', '11-01', '11-11', '12-25'];
-export function jourFerie(ymd) {
-  if (FERIES_FIXES.includes(ymd.slice(5))) return true;
-  const y = +ymd.slice(0, 4);
-  const a = y % 19; const b = Math.floor(y / 100); const c = y % 100;
-  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
-  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7;
-  const m = Math.floor((a + 11 * h + 22 * l) / 451);
-  const n = h + l - 7 * m + 114;
-  const paques = Date.UTC(y, Math.floor(n / 31) - 1, (n % 31) + 1);
-  // Lundi de Pâques, Ascension, lundi de Pentecôte.
-  return [1, 39, 50].some((j) => new Date(paques + j * 86400_000).toISOString().slice(0, 10) === ymd);
-}
 
 export function inWindow(s, now = new Date()) {
   const { weekday, hour, ymd } = localParts(now, s.timezone);
@@ -584,6 +560,11 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
   if (aiInfo().configured && local.hour >= 9 && (!marche.date || Date.now() - new Date(marche.date) > 30 * 86400_000) && ap.lastEtudeAsk !== local.ymd) {
     await db.setState('autopilot', { lastEtudeAsk: local.ymd });
     await demanderEtude().catch(() => {});
+  }
+  // Liste d'appels du jour, envoyée à la personne qui appelle (Réglages › Alertes ; rien si l'adresse est vide).
+  if (ap.lastListe !== local.ymd && local.hour >= 8.5 && local.hour < 12 && jourOuvre(local.ymd) && (await db.lock('liste-appels', 300))) {
+    await db.setState('autopilot', { lastListe: local.ymd });
+    await listeDuMatin({ now, baseUrl }).catch((err) => db.log(`Liste d'appels du jour : ${err.message}`, 'error'));
   }
   const sup = await db.getState('supervision');
   const ouvert = (!s.joursOuvres || ![0, 6].includes(local.weekday)) && local.hour >= s.activeFrom - 1 && local.hour < s.activeTo + 1;

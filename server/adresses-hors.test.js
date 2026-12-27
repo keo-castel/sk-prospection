@@ -101,9 +101,11 @@ test('e-mail revenu : avec un téléphone la fiche passe dans « À appeler », 
   assert.equal(rb.statut, 'erreur');
   assert.ok(rb.bounce);
 
-  // À l'appel, l'entreprise donne la bonne adresse : le premier message repartira depuis le début.
-  const apres = await call('POST', `/prospects/${a.id}/appel`, { resultat: 'email', email: 'bonjour@renovim-a-exemple.fr', notes: '' });
-  assert.ok(!apres.date_envoi, 'premier e-mail jamais arrivé : il repart');
+  // À l'appel, l'entreprise donne la bonne adresse : l'e-mail promis part tout de suite, la conversation recommence.
+  const { suivi } = await call('GET', `/telephone/${a.id}`);
+  const apres = await call('POST', `/prospects/${a.id}/appel/email`, { email: 'bonjour@renovim-a-exemple.fr', ...suivi });
+  assert.equal(apres.statut, 'envoye');
+  assert.ok(Date.now() - new Date(apres.date_envoi) < 60_000);
   assert.ok(!apres.bounce);
   assert.equal(apres.email, 'bonjour@renovim-a-exemple.fr');
   for (const p of [a, b]) await db.deleteProspect(p.id);

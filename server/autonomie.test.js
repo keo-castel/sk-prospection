@@ -108,11 +108,13 @@ test('fin de séquence : avec un téléphone, la fiche passe dans « À appeler 
   await autopilot.syncInbox({ client });
   assert.equal((await db.getProspect(avec.id)).statut, 'repondu');
 
-  // Au téléphone, une entreprise restée sans réponse demande un e-mail : nouveau départ, le premier message repartira.
+  // Au téléphone, une entreprise restée sans réponse demande un e-mail : il part tout de suite, nouveau départ.
   const c = await db.addProspect({ ...base, nom: 'Bativo', email: 'contact@bativo-exemple.fr', telephone: '02 35 00 00 03' });
   await autopilot.finDeSequence(c, s);
-  const apres = await call('POST', `/prospects/${c.id}/appel`, { resultat: 'email', email: 'direction@bativo-exemple.fr', notes: '' });
-  assert.ok(!apres.date_envoi);
+  const { suivi } = await call('GET', `/telephone/${c.id}`);
+  const apres = await call('POST', `/prospects/${c.id}/appel/email`, { email: 'direction@bativo-exemple.fr', ...suivi });
+  assert.equal(apres.statut, 'envoye');
+  assert.deepEqual(apres.relances, []);
   assert.ok(!apres.fin_sequence);
   assert.equal(apres.email, 'direction@bativo-exemple.fr');
   for (const p of [avec, sans, coupe, c]) await db.deleteProspect(p.id);

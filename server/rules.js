@@ -236,7 +236,8 @@ export function doitStopper(p, now = new Date()) {
 // Trois cas : déjà écrit sans réponse (fin de séquence ou autre), e-mail revenu, jamais contacté.
 const siteAffichable = (site) => (/\./.test(site || '') ? String(site).replace(/^https?:\/\//, '').replace(/\/$/, '') : '');
 
-export function callScript(p, sender = DEFAULT_SENDER) {
+// lien : son aperçu est prêt à être envoyé pendant l'appel (SMS ou e-mail).
+export function callScript(p, sender = DEFAULT_SENDER, { lien = null } = {}) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const d = dirigeantSur(p.dirigeant);
@@ -247,8 +248,13 @@ export function callScript(p, sender = DEFAULT_SENDER) {
   const constat = CONSTATS[b] ? CONSTATS[b](p, v).replace(/^J'ai consulté/, "J'ai regardé") : `J'ai regardé ce que ${p.nom} montre en ligne, et je pense qu'il y a des choses simples à améliorer.`;
   const revenu = !!(p.bounce || p.adresse_hors);
   const ecrit = !!(p.fin_sequence || p.date_envoi);
-  const cas = revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
+  const rappel = p.rappel_demande; const vu = p.apercu?.premiere_vue; const joint = (p.appels || []).some((a) => a.resultat === 'rappeler');
+  const cas = rappel ? 'demande' : joint ? 'suite' : p.a_repondu ? 'repondu' : vu ? 'vu' : revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
   const ouverture = {
+    demande: `« Vous avez demandé à être rappelé après avoir regardé l'aperçu qu'on a préparé pour ${p.nom}. C'est un bon moment ? »\nPuis : « Qu'est-ce qui vous a plu, et qu'est-ce que vous changeriez ? »`,
+    suite: `« On s'était parlé il y a quelques jours et vous m'aviez dit de vous rappeler. C'est un bon moment ? »`,
+    repondu: `« Vous avez répondu à notre e-mail au sujet de votre site, merci. Je préférais vous appeler, c'est plus simple de vive voix : c'est un bon moment ? »`,
+    vu: `« On vous a envoyé une page qui montre ce que donnerait votre site. Vous avez eu le temps d'y jeter un œil ? »\n• Oui → « Qu'est-ce que vous en avez pensé ? » puis l'écouter jusqu'au bout.\n• Non → « Pas de souci, je vous la renvoie pendant qu'on parle, elle s'ouvre sur le téléphone. »`,
     ecrit: `« Je vous ai écrit${p.fin_sequence ? ' il y a quelques semaines' : ' récemment'}${p.objet ? ` (« ${p.objet} »)` : ''} au sujet de votre site. Je me permets d'appeler pour en parler de vive voix, ça prend deux minutes : c'est un bon moment ? »`,
     revenu: `« J'ai essayé de vous écrire au sujet de votre site, mais mon e-mail m'est revenu : l'adresse ne doit plus fonctionner. Du coup je vous appelle directement, ça prend deux minutes : c'est un bon moment ? »`,
     froid: `« On fait des sites et des outils pour les entreprises de ${v.metier} du coin. Je ne vous appelle pas pour vous vendre quelque chose au téléphone : j'ai regardé ${p.nom} en ligne et j'ai remarqué un point précis. Je peux vous le dire en deux minutes ? »`,
@@ -258,10 +264,12 @@ export function callScript(p, sender = DEFAULT_SENDER) {
     `1. Présentation (15 s)\n« Bonjour, ${moi}, de ${sender.societe}${ou}. Je souhaiterais parler à ${qui}, s'il vous plaît. »\nPuis, avec la bonne personne :\n${ouverture}`,
     `2. Ce que j'ai vu\n« ${constat} »`,
     `3. Deux questions\n• Aujourd'hui, comment vos nouveaux clients vous trouvent-ils ?\n• Qu'est-ce qui vous prend le plus de temps chaque semaine, à côté de votre métier ?`,
-    `4. Proposition\n« Je peux passer vous montrer ce que ça donnerait chez vous, 10 minutes, sans engagement. Ou je vous l'envoie par écrit avec des captures, comme vous préférez. Plutôt mardi ou jeudi ? »`,
+    lien
+      ? `4. Proposition\n« J'ai préparé une page qui montre ce que ça donnerait pour ${p.nom}. Je vous l'envoie tout de suite, par SMS ou par e-mail ? » → bouton « Envoyer l'aperçu », pendant l'appel.\n« Vous la regardez tranquillement, et on en reparle dix minutes. Plutôt mardi ou jeudi ? »`
+      : `4. Proposition\n« Je peux passer vous montrer ce que ça donnerait chez vous, 10 minutes, sans engagement. Ou je vous l'envoie par écrit avec des captures, comme vous préférez. Plutôt mardi ou jeudi ? »`,
     `5. S'il se méfie (« c'est une arnaque ? », « où avez-vous eu mon numéro ? »)\n« Je comprends, vous devez recevoir beaucoup d'appels de ce genre. Votre numéro est sur votre fiche publique. ${site ? `Vous pouvez regarder qui on est sur ${site}, ` : 'On est une vraie entreprise, immatriculée, '}et je ne vous demanderai jamais de payer quoi que ce soit au téléphone : tout passe par un devis écrit. »`,
     `6. S'il demande le prix\n« Ça dépend vraiment de ce dont vous avez besoin. Je préfère vous montrer d'abord, puis vous envoyer un devis écrit. Rien n'est à payer avant signature. »`,
-    cas === 'froid' || cas === 'revenu'
+    ['froid', 'revenu', 'vu'].includes(cas)
       ? `7. Si « pas le temps » / « pas intéressé »\n« Pas de souci. Je peux vous envoyer un message de 5 lignes, pour que vous le lisiez quand vous aurez un moment ? » → noter l'adresse e-mail (ou le portable pour un SMS).`
       : `7. Si « pas le temps » / « pas intéressé »\n« Je comprends, je ne vous relancerai pas. Si le sujet revient plus tard, il vous suffit de répondre à mon e-mail. » → « Pas intéressé ».`,
   ].join('\n\n');

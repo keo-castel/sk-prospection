@@ -19,7 +19,7 @@ export async function prevenir(sujet, texte, { page = 'home', equipe = false } =
     const a = await destinataires({ equipe });
     if (!a.length) return false;
     const lien = process.env.URL ? `\n\nOuvrir le QG : ${process.env.URL}/#${page}` : '';
-    await sendEmail({ to: a.join(', '), subject: sujet, text: `${texte}${lien}\n\n(Message automatique du QG. Réglages › Alertes pour ne plus le recevoir.)`, senderName: 'Le QG' });
+    await sendEmail({ to: a.join(', '), subject: sujet, text: `${texte}${lien}\n\n(Message automatique du QG. Réglages › Alertes pour ne plus le recevoir.)`, senderName: 'Le QG', interne: true });
     return true;
   } catch (err) {
     await db.log(`Alerte par e-mail impossible : ${err.message}`, 'error');

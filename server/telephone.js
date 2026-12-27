@@ -1,0 +1,240 @@
+// Mode appel : qui appeler maintenant, dans quel ordre et pourquoi ; ce qui se passe après chaque appel (rappel daté,
+// injoignable reprogrammé à une autre heure, mauvais numéro, e-mail promis envoyé tout de suite) ; la liste du matin.
+import * as db from './db.js';
+import { smtpConfigured, sendEmail, boiteDe } from './mailer.js';
+import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf } from './rules.js';
+import { siteDouteux } from './correspondance.js';
+import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu } from './apercu.js';
+import { domaineRecoitMails, domaineEmail } from './adresses.js';
+import { localParts, jourOuvre, apresJoursOuvres, instant, jourFr, heureFr } from './calendrier.js';
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const JOUR = 86400_000;
+export const ESSAIS_MAX = 4;
+const telDe = (p) => p.telephone || (p.phones || []).find((t) => !(p.phones_ko || []).includes(t)) || '';
+const dernierAppel = (p) => (p.appels || []).at(-1)?.date || null;
+
+// ---------- File d'appels ----------
+// Pourquoi appeler cette entreprise maintenant ? Le plus chaud d'abord. Renvoie null si ce n'est pas le moment.
+const MOMENT = { matin: 'le matin', midi: 'entre midi et deux', aprem: "l'après-midi", soir: 'en fin de journée', peu_importe: 'quand vous voulez' };
+export function motifAppel(p, now = new Date()) {
+  const depuis = dernierAppel(p);
+  if (p.rappel_le) {
+    if (new Date(p.rappel_le) > now) return null;
+    const prevu = (p.appels || []).at(-1)?.resultat === 'injoignable' ? `Pas joint la dernière fois (essai ${p.injoignable || 1})` : `Rappel prévu le ${jourFr(p.rappel_le)}`;
+    return { rang: p.rappel_demande ? 0 : 1, motif: p.rappel_demande ? `Demande à être rappelé ${MOMENT[p.rappel_demande.moment]?.replace('vous voulez', 'on veut') || ''}`.trim() : prevu };
+  }
+  if (p.rappel_demande && (!depuis || depuis < p.rappel_demande.date)) return { rang: 0, motif: `Demande à être rappelé ${(MOMENT[p.rappel_demande.moment] || '').replace('quand vous voulez', "quand on veut")}`.trim() };
+  if (p.statut === 'repondu' && !depuis) return { rang: 0, motif: 'A répondu à notre e-mail' };
+  const vue = p.apercu?.derniere_vue;
+  if (vue && (!depuis || depuis < vue)) return { rang: 1, motif: `A regardé son aperçu ${now - new Date(vue) < 12 * 3600_000 ? "aujourd'hui" : `le ${jourFr(vue)}`}${p.apercu.essaye ? ', et essayé la démonstration' : ''}` };
+  if (p.statut !== 'a_appeler') return null;
+  if (p.fin_sequence) return { rang: 2, motif: "N'a pas répondu à nos 3 e-mails" };
+  if (p.bounce || p.adresse_hors) return { rang: 3, motif: "Notre e-mail est revenu : demander la bonne adresse" };
+  return { rang: 4, motif: 'Pas d\'adresse e-mail trouvée' };
+}
+
+export async function fileAppels({ now = new Date() } = {}) {
+  const list = await db.listProspects({ statut: ['a_appeler', 'envoye', 'relance', 'repondu', 'rdv'], light: true, limit: 5000 });
+  const file = []; const plusTard = []; const rdv = [];
+  for (const p of list) {
+    if (p.statut === 'rdv') { if (p.rdv_le && new Date(p.rdv_le) > now - 6 * 3600_000) rdv.push(p); continue; }
+    const tel = telDe(p);
+    if (!tel) continue;
+    const ligne = { ...p, telephone: telLisible(tel) };
+    const m = motifAppel(p, now);
+    if (m) file.push({ ...ligne, ...m });
+    else if (p.rappel_le && new Date(p.rappel_le) > now) plusTard.push(ligne);
+  }
+  // Même motif : la chaleur de la fiche (score), puis la plus anciennement contactée.
+  file.sort((a, b) => a.rang - b.rang || (b.score || 0) - (a.score || 0) || String(a.date_envoi || '').localeCompare(String(b.date_envoi || '')));
+  plusTard.sort((a, b) => a.rappel_le.localeCompare(b.rappel_le));
+  rdv.sort((a, b) => a.rdv_le.localeCompare(b.rdv_le));
+  return { file, plusTard, rdv };
+}
+
+// ---------- Compte rendu d'un appel ----------
+export const RESULTATS = ['rdv', 'rappeler', 'injoignable', 'pas_interesse', 'mauvais_numero', 'email'];
+
+// Pas joint : on réessaie un autre jour ouvré, à une autre heure (matin puis fin d'après-midi, puis midi).
+export function prochainEssai(n, now = new Date()) {
+  const { ymd, hour } = localParts(now);
+  const matin = hour < 12;
+  const heure = n === 1 ? (matin ? 17 : 9) : n === 2 ? 12 : matin ? 16 : 10;
+  // Premier essai du matin : on retente le jour même en fin de journée.
+  const jour = n === 1 && matin && jourOuvre(ymd) ? ymd : apresJoursOuvres(ymd, n === 1 ? 1 : 2);
+  return instant(jour, heure, heure === 12 ? 15 : 0);
+}
+
+const dateValide = (v, now) => {
+  const d = v ? new Date(v) : null;
+  if (!d || Number.isNaN(d.getTime())) return null;
+  if (d < now - JOUR) throw fail(400, 'Cette date est déjà passée');
+  if (d > now.getTime() + 366 * JOUR) throw fail(400, 'Cette date est trop lointaine');
+  return d.toISOString();
+};
+
+export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, telephone = '' } = {}, { now = new Date() } = {}) {
+  if (!RESULTATS.includes(resultat) || resultat === 'email') throw fail(400, "Résultat d'appel inconnu");
+  const p = await db.getProspect(id);
+  if (!p) throw fail(404, 'Fiche introuvable');
+  // Double clic : le même résultat noté il y a quelques secondes n'est pas compté deux fois.
+  const dernier = (p.appels || []).at(-1);
+  if (dernier && dernier.resultat === resultat && now - new Date(dernier.date) < 5000) return p;
+  const appels = [...(p.appels || []), { date: now.toISOString(), resultat, notes: String(notes || '').slice(0, 4000), statut_avant: p.statut }];
+  let patch = { appels, rappel_le: null };
+  let action;
+  if (resultat === 'rdv') {
+    const le = dateValide(rdv, now);
+    patch = { ...patch, statut: 'rdv', a_repondu: true, rdv_le: le, injoignable: 0 };
+    action = le ? `RDV pris le ${jourFr(le)} à ${heureFr(le)}` : 'RDV pris au téléphone';
+  } else if (resultat === 'rappeler') {
+    const le = dateValide(rappel, now) || instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString();
+    // On l'a eu au téléphone : les relances par e-mail s'arrêtent, c'est toi qui le rappelles.
+    patch = { ...patch, statut: p.statut === 'repondu' ? 'repondu' : 'a_appeler', rappel_le: le, injoignable: 0 };
+    action = `À rappeler le ${jourFr(le)} vers ${heureFr(le)}`;
+  } else if (resultat === 'injoignable') {
+    const n = (p.injoignable || 0) + 1;
+    const chaud = p.statut === 'repondu' || !!p.rappel_demande || !!p.apercu?.derniere_vue;
+    if (n >= ESSAIS_MAX && !chaud) {
+      patch = { ...patch, injoignable: n, statut: 'ecarte', raison_ecart: `Injoignable (${n} appels)` };
+      action = `Injoignable après ${n} appels : on arrête`;
+    } else {
+      const le = prochainEssai(Math.min(n, 3), now).toISOString();
+      patch = { ...patch, injoignable: n, rappel_le: le };
+      action = `Injoignable (essai ${n}) : nouvel essai le ${jourFr(le)} vers ${heureFr(le)}`;
+    }
+  } else if (resultat === 'pas_interesse') {
+    patch = { ...patch, statut: 'refuse' };
+    action = 'Appel : pas intéressé';
+  } else {
+    // Mauvais numéro : on passe au suivant, ou au numéro donné par la personne.
+    const ko = [...new Set([...(p.phones_ko || []), telDe(p)].filter(Boolean))];
+    const nouveau = telephone ? telLisible(String(telephone).replace(/[^\d+]/g, '').replace(/^(?:\+|00)33/, '0')) : (p.phones || []).find((t) => !ko.includes(t)) || null;
+    patch = { ...patch, phones_ko: ko, telephone: nouveau, phones: [...new Set([...(nouveau ? [nouveau] : []), ...(p.phones || []).filter((t) => !ko.includes(t))])] };
+    action = `Mauvais numéro (${ko.at(-1) || '—'})${nouveau ? ` : on essaie le ${nouveau}` : ''}`;
+    // Plus de numéro : la fiche garde sa conversation par e-mail si elle en a une, sinon elle sort de la liste.
+    if (!nouveau && p.statut === 'a_appeler') patch = { ...patch, statut: p.fin_sequence ? 'stop' : 'ecarte', ...(p.fin_sequence ? {} : { raison_ecart: 'Mauvais numéro, pas d\'autre contact' }) };
+  }
+  const apres = await db.updateProspect(p.id, patch, `${action}${notes ? ` · ${String(notes).slice(0, 160)}` : ''}`);
+  await db.countSend('appel').catch(() => {});
+  if (['rdv', 'rappeler', 'pas_interesse'].includes(resultat)) await db.countSend('appel_joint').catch(() => {});
+  if (resultat === 'rdv') { await db.countSend('appel_rdv').catch(() => {}); await db.activity('standardiste', `📅 RDV pris avec ${p.nom} !`); }
+  return apres;
+}
+
+// Dernier compte rendu annulé (mauvais bouton) : la fiche revient comme avant l'appel.
+export async function annulerAppel(id) {
+  const p = await db.getProspect(id);
+  const dernier = (p?.appels || []).at(-1);
+  if (!dernier?.statut_avant || Date.now() - new Date(dernier.date) > 15 * 60_000) throw fail(409, "Il n'y a pas d'appel récent à annuler");
+  if (dernier.resultat === 'email') throw fail(409, "L'e-mail est déjà parti : rien à annuler");
+  return db.updateProspect(p.id, {
+    appels: p.appels.slice(0, -1), statut: dernier.statut_avant, rappel_le: null, raison_ecart: null,
+    ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (p.injoignable || 1) - 1) } : {}),
+    ...(dernier.resultat === 'rdv' ? { rdv_le: null, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
+  }, 'Appel annulé (erreur de bouton)');
+}
+
+export async function compteurs() {
+  const jours = [0, 1, 2, 3, 4, 5, 6].map((n) => new Date(Date.now() - n * JOUR).toISOString().slice(0, 10));
+  const lire = async (k) => Promise.all(jours.map((j) => db.sentOn(j, k)));
+  const [appel, joint, rdv] = await Promise.all([lire('appel'), lire('appel_joint'), lire('appel_rdv')]);
+  const somme = (l) => l.reduce((a, b) => a + (b || 0), 0);
+  return { jour: { appels: appel[0] || 0, joints: joint[0] || 0, rdv: rdv[0] || 0 }, semaine: { appels: somme(appel), joints: somme(joint), rdv: somme(rdv) } };
+}
+
+export async function vue({ now = new Date() } = {}) {
+  const [f, c, s] = await Promise.all([fileAppels({ now }), compteurs(), db.settings()]);
+  const avecLien = (p) => { const { contenu, ...a } = p.apercu || {}; const { audit, historique, message_ia, message, script_appel, ...reste } = p; delete a.secret; return { ...reste, ...(p.apercu ? { apercu: a, apercu_lien: lienApercu(p, s) } : {}) }; };
+  return { file: f.file.map(avecLien), plusTard: f.plusTard.map(avecLien), rdv: f.rdv.map(avecLien), compteurs: c };
+}
+
+// Tout ce qu'il faut pour un appel : le script à jour, l'aperçu prêt à envoyer, le SMS à partir du téléphone.
+export async function preparation(id) {
+  const s = await db.settings();
+  let p = await db.getProspect(id);
+  if (!p) throw fail(404, 'Fiche introuvable');
+  if (!p.apercu?.contenu && !['stop', 'refuse'].includes(p.statut) && !siteDouteux(p)) p = await preparerApercu(p.id).catch(() => p);
+  const lien = baseApercu(s) ? lienApercu(p, s) : null;
+  const qui = await interlocuteur(s);
+  return {
+    script: callScript(p, s.sender, { lien }), apercu_lien: lien,
+    mobile: mobileOf(p) || null,
+    sms: lien ? `Bonjour, ${qui.prenom} de ${s.sender.societe}. Comme convenu, l'aperçu préparé pour ${p.nom} : ${lien}` : null,
+    email: p.bounce || p.adresse_hors ? '' : p.email || '',
+    ...(await messageApresAppel(p, s, lien)),
+  };
+}
+
+// ---------- « Envoyez-moi ça par e-mail » ----------
+// Écrit à la demande du prospect, pendant ou juste après l'appel : il part tout de suite, sans faire la queue derrière
+// les premiers messages. Le texte est relu et modifiable à l'écran.
+export async function messageApresAppel(p, s, lien) {
+  const qui = await interlocuteur(s);
+  const corps = [
+    salutation(p),
+    `Merci pour votre temps au téléphone. Comme promis, ${lien ? `voici la page qui montre ce que cela donnerait pour ${p.nom} :\n${lien}` : `un mot pour garder notre contact : nous aidons les entreprises comme ${p.nom} avec leur site, le suivi de leurs clients et leurs relances.`}`,
+    lien ? "Elle s'ouvre sur un téléphone, sans rien installer. Dites-moi ce que vous en pensez, et ce que vous changeriez." : 'Dites-moi ce qui vous serait le plus utile, et je vous prépare un exemple concret.',
+    `Pour en parler : ${qui.prenom}, ${qui.telephone}. Rien n'est à payer avant un devis écrit et signé.`,
+    `Bonne journée,\n${signature(s.sender)}`,
+    OPT_OUT,
+  ].join('\n\n');
+  return { suivi: { objet: `L'aperçu pour ${p.nom}`, message: corps } };
+}
+
+export async function envoyerSuivi(id, { email = '', objet = '', message = '', notes = '' } = {}, { now = new Date() } = {}) {
+  const p = await db.getProspect(id);
+  if (!p) throw fail(404, 'Fiche introuvable');
+  const a = String(email).trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(a)) throw fail(400, "Note l'adresse e-mail donnée au téléphone");
+  if (!String(objet).trim() || String(message).trim().length < 20) throw fail(400, 'Le message est vide');
+  if (/\[[^\]\n]{2,40}\]/.test(message)) throw fail(400, 'Il reste un champ à compléter dans le message');
+  if (!smtpConfigured()) throw fail(409, "La boîte d'envoi n'est pas réglée");
+  const s = await db.settings();
+  if (s.dryRun) throw fail(409, 'Mode test activé (Réglages) : aucun e-mail ne part');
+  if (await db.isOpposed(a)) throw fail(409, "Cette adresse est dans la liste d'opposition");
+  if ((await domaineRecoitMails(domaineEmail(a))) === false) throw fail(400, `L'adresse ${a} ne peut pas recevoir d'e-mails : fais-la répéter`);
+  if (!(await db.lock(`suivi:${p.id}`, 30))) throw fail(409, 'Cet e-mail vient déjà de partir');
+  const r = await sendEmail({ to: a, subject: String(objet).trim().slice(0, 150), text: String(message), senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), boite: boiteDe(p.date_envoi && !p.bounce ? p : {}) });
+  await db.countSend('email').catch(() => {});
+  if (r.boite === 'sk') await db.countSend('boite_sk').catch(() => {});
+  await db.countSend('appel').catch(() => {});
+  await db.countSend('appel_joint').catch(() => {});
+  const garde = ['repondu', 'rdv', 'devis', 'signe'].includes(p.statut);
+  // Nouveau départ avec la bonne adresse : les relances suivront ce message, et les réponses y seront rattachées.
+  const apres = await db.updateProspect(p.id, {
+    email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], canal: 'email', objet: String(objet).trim(), message: String(message), message_ia: String(message),
+    statut: garde ? p.statut : 'envoye', date_envoi: now.toISOString(), message_id: r.messageId, boite: r.boite, relances: [], bounce: false, rebond_corrige: false, adresse_hors: null, erreur: null, fin_sequence: false, apres_appel: true,
+    rappel_le: garde ? instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString() : null, injoignable: 0,
+    appels: [...(p.appels || []), { date: now.toISOString(), resultat: 'email', notes: String(notes || '').slice(0, 4000), statut_avant: p.statut }],
+  }, `E-mail envoyé pendant l'appel à ${a}`);
+  await db.activity('facteur', `E-mail promis au téléphone envoyé à ${p.nom} ✉️`);
+  return apres;
+}
+
+// ---------- Liste du matin ----------
+export async function listeDuMatin({ now = new Date(), baseUrl = '', max = 12 } = {}) {
+  const s = await db.settings();
+  const to = String(s.alertes?.appelant || '').split(/[\s,;]+/).filter((e) => /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(e));
+  if (!to.length || !smtpConfigured()) return false;
+  const { ymd } = localParts(now);
+  // Les rappels prévus plus tard dans la journée en font partie.
+  const { file, rdv } = await fileAppels({ now: instant(ymd, 19) });
+  const rdvJour = rdv.filter((p) => localParts(new Date(p.rdv_le)).ymd === ymd);
+  if (!file.length && !rdvJour.length) return false;
+  const prenom = (s.sender.appelant || '').trim().split(/\s+/)[0] || '';
+  const liste = file.slice(0, max);
+  const contact = (p) => (p.dirigeant?.nom ? ` (${p.dirigeant.prenom || ''} ${p.dirigeant.nom})`.replace('( ', '(') : '');
+  const texte = [
+    `Bonjour${prenom ? ` ${prenom}` : ''},`,
+    rdvJour.length ? `RDV aujourd'hui\n${rdvJour.map((p) => `• ${heureFr(p.rdv_le)} : ${p.nom}${contact(p)}, ${telLisible(telDe(p)) || 'pas de numéro'}`).join('\n')}` : null,
+    liste.length ? `À appeler aujourd'hui, dans cet ordre\n${liste.map((p, i) => `${i + 1}. ${p.nom}${contact(p)}, ${p.ville || ''}\n   ${p.telephone}\n   ${p.motif}`).join('\n')}` : null,
+    file.length > max ? `${file.length - max} autres attendent dans le QG.` : null,
+    baseUrl ? `Script, aperçu à envoyer et compte rendu en un clic : ${baseUrl}/#calls` : null,
+    '(Message automatique du QG, les jours ouvrés. Réglages › Alertes pour l\'arrêter.)',
+  ].filter(Boolean).join('\n\n');
+  await sendEmail({ to: to.join(', '), subject: `${liste.length} appel${liste.length > 1 ? 's' : ''} pour aujourd'hui${rdvJour.length ? ` et ${rdvJour.length} RDV` : ''}`, text: texte, senderName: 'Le QG', interne: true });
+  await db.activity('standardiste', `Liste d'appels du jour envoyée (${liste.length})`);
+  return true;
+}
