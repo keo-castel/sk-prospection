@@ -2,7 +2,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, CANAL_LABELS, fmtDate, fmtTime, annulerStatut } from './api.js';
 import { Pill, StatutPill, ScorePill, Checks, Field, Spinner, copy, googleUrl, linkedinSearchUrl } from './ui.jsx';
+import { adresseWeb, lienLinkedin } from '../../partage/liens.js';
 
+// Adresse lue sur un site inconnu : cliquable seulement si c'est une vraie adresse web.
+const Lien = ({ href, children }) => (href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>);
 const yesNo = (v) => (v ? 'oui' : 'non');
 
 export function CompanyCard({ p, rules, notify, onChange }) {
@@ -37,8 +40,8 @@ export function CompanyCard({ p, rules, notify, onChange }) {
       <div className="signals">
         <div>Dirigeant : <b>{p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '—'}</b>{p.dirigeant?.qualite ? ` (${p.dirigeant.qualite})` : ''}</div>
         <div>Créée : <b>{p.date_creation ? new Date(p.date_creation).getFullYear() : '—'}</b></div>
-        <div>Site : {p.site ? <a href={p.site} target="_blank" rel="noreferrer">{p.site.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</a> : <b>aucun trouvé</b>}</div>
-        <div>LinkedIn : {p.linkedin_url ? <a href={p.linkedin_url} target="_blank" rel="noreferrer">profil</a> : <b>—</b>}</div>
+        <div>Site : {p.site ? <Lien href={adresseWeb(p.site)}>{p.site.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</Lien> : <b>aucun trouvé</b>}</div>
+        <div>LinkedIn : {lienLinkedin(p.linkedin_url) ? <Lien href={lienLinkedin(p.linkedin_url)}>profil</Lien> : <b>—</b>}</div>
         <div>Téléphone : <b>{(p.phones || []).join(' · ') || '—'}</b></div>
         <div>Ajouté : <b>{fmtDate(p.date_ajout)}</b>{p.source ? ` (${p.source})` : ''}</div>
       </div>

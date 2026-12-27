@@ -1,4 +1,5 @@
 import { env } from './env.js';
+import { profilLinkedin } from '../partage/liens.js';
 // Recherche du site officiel d'une entreprise via Tavily (clé TAVILY_API_KEY, 1 000 recherches gratuites par mois).
 // Sans clé, la chasse demande le site à l'IA (Claude ou Gemini avec recherche web) ou laisse la case vide.
 
@@ -89,11 +90,11 @@ export async function findLinkedIn(p) {
   const norm = (s) => (s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
   const data = await tavily({ query: `${p.dirigeant.prenom} ${p.dirigeant.nom} ${p.nom} ${p.ville || ''} LinkedIn`, max_results: 5, include_domains: ['linkedin.com'] });
   for (const r of data.results || []) {
-    const m = (r.url || '').match(/^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[^/?#]+/i);
-    if (!m) continue;
+    const lien = profilLinkedin(r.url);
+    if (!lien) continue;
     const title = norm(r.title);
     if (title.includes(norm(p.dirigeant.nom)) && (!p.dirigeant.prenom || title.includes(norm(p.dirigeant.prenom)))) {
-      return m[0].replace(/^https?:\/\/[a-z]{2,3}\./i, 'https://www.');
+      return `https://www.linkedin.com/in/${new URL(lien).pathname.split('/')[2]}`;
     }
   }
   return null;

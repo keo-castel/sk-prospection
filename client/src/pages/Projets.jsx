@@ -6,6 +6,7 @@ import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, copy } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
+import { adresseWeb } from '../../../partage/liens.js';
 
 const TONE = { brief: '', pret: 'copper', lance: 'ok', a_relire: 'copper', livre: 'ok', annule: '' };
 const dateFr = (iso) => (iso ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
@@ -122,8 +123,8 @@ function Retouches({ p, v, notify, load, fermer }) {
         </div>
         {(p.apercu_url || p.pr_url) && (
           <div className="small row" style={{ gap: 12, flexWrap: 'wrap' }}>
-            {p.apercu_url && <a href={p.apercu_url} target="_blank" rel="noreferrer">Tester l'aperçu ↗</a>}
-            {p.pr_url && <a href={p.pr_url} target="_blank" rel="noreferrer">Voir la pull request ↗</a>}
+            {p.apercu_url && <a href={adresseWeb(p.apercu_url)} target="_blank" rel="noreferrer">Tester l'aperçu ↗</a>}
+            {p.pr_url && <a href={adresseWeb(p.pr_url)} target="_blank" rel="noreferrer">Voir la pull request ↗</a>}
           </div>
         )}
         <label className="small"><b>Ce que Karim doit changer</b></label>
@@ -176,9 +177,9 @@ function Projet({ p, v, notify, load }) {
           </details>
         )
       )}
-      {session && <div className="small">Dernière session : {dateFr(session.lance_le)} · <a href={session.url} target="_blank" rel="noreferrer">Regarder Karim travailler ↗</a></div>}
-      {p.apercu_url && <div className="small"><a className="btn sm" href={p.apercu_url} target="_blank" rel="noreferrer">Tester le site ↗</a> <span style={{ opacity: 0.7 }}>aperçu Netlify, mis à jour à chaque retouche</span></div>}
-      {p.pr_url && <div className="small">Travail rendu : <a href={p.pr_url} target="_blank" rel="noreferrer">{p.pr_url.replace('https://github.com/', '')} ↗</a>{p.resume ? ` · ${p.resume}` : ''}</div>}
+      {session && <div className="small">Dernière session : {dateFr(session.lance_le)} · <a href={adresseWeb(session.url)} target="_blank" rel="noreferrer">Regarder Karim travailler ↗</a></div>}
+      {p.apercu_url && <div className="small"><a className="btn sm" href={adresseWeb(p.apercu_url)} target="_blank" rel="noreferrer">Tester le site ↗</a> <span style={{ opacity: 0.7 }}>aperçu Netlify, mis à jour à chaque retouche</span></div>}
+      {p.pr_url && <div className="small">Travail rendu : <a href={adresseWeb(p.pr_url)} target="_blank" rel="noreferrer">{p.pr_url.replace('https://github.com/', '')} ↗</a>{p.resume ? ` · ${p.resume}` : ''}</div>}
       <div className="row" style={{ flexWrap: 'wrap' }}>
         {p.statut === 'pret' && <button className="btn primary" disabled={busy || !v.config.pret} title={v.config.pret ? '' : "Branche d'abord Karim"} onClick={() => act(() => api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin }), 'Karim est lancé 🚀')}>Lancer Karim</button>}
         {p.statut === 'lance' && <button className="btn sm" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/statut`, { statut: 'a_relire' }), 'Projet à relire')}>Karim a fini : à relire</button>}

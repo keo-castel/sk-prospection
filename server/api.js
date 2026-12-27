@@ -24,6 +24,7 @@ import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
 import { siteDouteux } from './correspondance.js';
+import { adresseWeb, lienLinkedin } from '../partage/liens.js';
 import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX, buildLinkedInNote } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -106,11 +107,18 @@ route('GET', '/linkedin', async () => {
   };
 });
 
+// Adresse collée à la main : une vraie page LinkedIn, ou rien.
+const lienAttendu = (url) => {
+  if (!url) return null;
+  const lien = lienLinkedin(url);
+  if (!lien) throw fail(400, 'Adresse LinkedIn attendue, par exemple https://www.linkedin.com/in/prenom-nom');
+  return lien;
+};
 route('POST', '/prospects/:id/linkedin', async ({ params, body }) => {
   const { statut, url } = body;
   const p = await mustGet(params.id);
   const patch = {};
-  if (url !== undefined) Object.assign(patch, { linkedin_url: url || null, linkedin_statut: url ? 'a_inviter' : p.linkedin_statut });
+  if (url !== undefined) { const lien = lienAttendu(url); Object.assign(patch, { linkedin_url: lien, linkedin_statut: lien ? 'a_inviter' : p.linkedin_statut }); }
   if (statut) patch.linkedin_statut = statut;
   if (statut === 'invite') patch.linkedin_invite_at = new Date().toISOString();
   if (statut === 'repondu' && ['envoye', 'relance', 'a_valider', 'approuve', 'a_appeler'].includes(p.statut)) Object.assign(patch, { statut: 'repondu', a_repondu: true });
@@ -162,6 +170,8 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   let oppositionAjoutee = false;
   if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
   if ('email' in patch) patch.email_source = patch.email ? 'manuel' : null;
+  if ('linkedin_url' in patch) patch.linkedin_url = lienAttendu(patch.linkedin_url);
+  if (patch.site) { patch.site = adresseWeb(patch.site); if (!patch.site) throw fail(400, 'Adresse de site invalide, par exemple https://www.exemple.fr'); }
   // Site tapé ou corrigé à la main : c'est toi qui l'as choisi, il n'est plus « trouvé par la recherche ».
   if ('site' in patch && memeSite(patch.site) !== memeSite(p.site)) Object.assign(patch, { site_source: patch.site ? 'manuel' : null, relance_suspendue: null });
   // Nouvelle adresse après un rebond : le premier e-mail n'est jamais arrivé, il pourra repartir (« Remettre en file »).

@@ -3,6 +3,7 @@
 import { estPrestataire, adresseHorsEntreprise } from './adresses.js';
 import { lire } from './reseau.js';
 import { lireHtml, parcourir, borne } from './html.js';
+import { lienLinkedin } from '../partage/liens.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
@@ -221,7 +222,7 @@ export function analyzeHtml(html, { url, finalUrl, loadMs = null, bytes = null, 
     realisations: REALISATIONS.test(linksText),
     estimation: ESTIMATION.test(linksText) || ESTIMATION.test(text.slice(0, 5000)),
     socials: Object.entries(SOCIAL).filter(([, re]) => re.test(raw)).map(([k]) => k),
-    linkedinUrl: $('a[href*="linkedin.com/in/"], a[href*="linkedin.com/company/"]').first().attr('href') || null,
+    linkedinUrl: $('a[href*="linkedin.com/"]').toArray().map((x) => lienLinkedin($(x).attr('href'))).find(Boolean) || null,
     wordCount: text ? text.split(' ').length : 0,
     text,
     links: usefulLinks($, final || 'https://x.invalid'),

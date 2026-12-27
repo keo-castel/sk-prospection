@@ -3,6 +3,7 @@
 import * as db from './db.js';
 import { secteurById } from './sectors.js';
 import { temperature } from './rules.js';
+import { lienLinkedin, profilLinkedin } from '../partage/liens.js';
 
 const CHALEUR = { chaud: 0, tiede: 1, froid: 2 };
 
@@ -22,7 +23,7 @@ export function rangLinkedin(p) {
 // Profil à vérifier : le nom de famille du dirigeant n'apparaît pas dans l'adresse du profil (« /in/htut »),
 // ou l'adresse n'est pas celle d'un profil. Les accents encodés (« br%C3%A9ville ») sont décodés avant de comparer.
 export function profilDouteux(p) {
-  const url = String(p.linkedin_url || '');
+  const url = profilLinkedin(p.linkedin_url) || '';
   const m = url.match(/linkedin\.com\/in\/([^/?#]+)/i);
   if (!m) return true;
   let slug = m[1];
@@ -60,7 +61,7 @@ const PROCHES = { 27: 'Eure', 76: 'Seine-Maritime' };
 const dep = (p) => String(p.departement || p.code_postal || '').slice(0, 2);
 export function signauxLinkedin(p) {
   const signaux = [];
-  if (/linkedin\.com\/company\//i.test(p.apercu_linkedin || '')) signaux.push('Page LinkedIn affichée sur son site');
+  if (/\/company\//i.test(lienLinkedin(p.apercu_linkedin) || '')) signaux.push('Page LinkedIn affichée sur son site');
   if (PROCHES[dep(p)]) signaux.push(`Près de chez vous (${PROCHES[dep(p)]})`);
   if (EFFECTIF_MIN[p.effectif_label]) signaux.push(`Équipe de ${p.effectif_label.replace(' salariés', '')} personnes`);
   return signaux;

@@ -6,6 +6,7 @@ import { Spinner, Empty, Pill } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 import { euro, dateFr } from '../gestion/format.js';
+import { adresseWeb } from '../../../partage/liens.js';
 
 const CATALOGUE = { 'site-vitrine': 'Site vitrine', 'site-devis': 'Formulaire de devis connecté', crm: 'Mise en place du CRM', automatisation: 'Automatisation sur mesure', maintenance: 'Maintenance (par mois)', 'crm-abonnement': 'CRM et automatisations (par mois)' };
 const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
@@ -84,7 +85,7 @@ export default function Marche({ notify, go }) {
                 <tr key={o.offre}>
                   <td><b>{o.offre}</b><div className="small">{o.mode === 'mensuel' ? 'par mois' : 'une fois'}</div></td>
                   <td className="court" data-label="Bas">{euro(o.bas)}</td><td className="court" data-label="Médian"><b>{euro(o.median)}</b></td><td className="court" data-label="Haut">{euro(o.haut)}</td>
-                  <td className="small">{o.commentaire}{o.sources?.length ? <div style={{ marginTop: 4 }}>{o.sources.slice(0, 3).map((u) => <a key={u} href={u} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>{host(u)}</a>)}</div> : null}</td>
+                  <td className="small">{o.commentaire}{o.sources?.length ? <div style={{ marginTop: 4 }}>{o.sources.map(adresseWeb).filter(Boolean).slice(0, 3).map((u) => <a key={u} href={u} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>{host(u)}</a>)}</div> : null}</td>
                 </tr>
               ))}</tbody>
             </table>

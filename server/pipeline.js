@@ -4,6 +4,7 @@
 import * as db from './db.js';
 import { searchCompanies, resolveZone, getCompany } from './sirene.js';
 import { auditSite, rankEmails, normalizeUrl, domainOf } from './site.js';
+import { profilLinkedin } from '../partage/liens.js';
 import { matchScore, SEUIL_SITE } from './correspondance.js';
 import { searchConfigured, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
@@ -65,8 +66,7 @@ async function findWebsiteInner(company, log) {
 async function linkedinFor(p, log) {
   let url = null;
   try { url = await findLinkedIn(p); } catch (err) { log?.(`Recherche LinkedIn : ${err.message}`); }
-  if (!url && /linkedin\.com\/in\//i.test(p.audit?.linkedinUrl || '')) url = p.audit.linkedinUrl;
-  return url;
+  return profilLinkedin(url) || profilLinkedin(p.audit?.linkedinUrl);
 }
 
 const linkedinTexts = (p, sender) => ({ linkedin_note: buildLinkedInNote(p, sender), linkedin_message: buildLinkedInMessage(p, sender) });
