@@ -2,7 +2,7 @@
 // injoignable reprogrammé à une autre heure, mauvais numéro, e-mail promis envoyé tout de suite) ; la liste du matin.
 import * as db from './db.js';
 import { smtpConfigured, sendEmail, boiteDe } from './mailer.js';
-import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf } from './rules.js';
+import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf, adresseValide } from './rules.js';
 import { siteDouteux } from './correspondance.js';
 import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu } from './apercu.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
@@ -74,15 +74,22 @@ const dateValide = (v, now) => {
   return d.toISOString();
 };
 
-export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, telephone = '' } = {}, { now = new Date() } = {}) {
+// Ce que le compte rendu va changer sur la fiche, gardé avec l'appel : « Annuler » remet tout comme avant.
+const avant = (p, patch) => Object.fromEntries(Object.keys(patch).filter((k) => k !== 'appels').map((k) => [k, p[k] ?? null]));
+
+// cle : identifiant tiré par le téléphone pour ce compte rendu. S'il est renvoyé après une coupure de réseau alors que
+// le premier envoi était bien arrivé, il n'est pas compté deux fois. fait_le : l'heure du vrai appel.
+export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, telephone = '', cle = '', fait_le: fait = null } = {}, { now = new Date() } = {}) {
   if (!RESULTATS.includes(resultat) || resultat === 'email') throw fail(400, "Résultat d'appel inconnu");
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
   // Double clic : le même résultat noté il y a quelques secondes n'est pas compté deux fois.
   const dernier = (p.appels || []).at(-1);
+  if (cle && (p.appels || []).some((a) => a.cle === cle)) return p;
   if (dernier && dernier.resultat === resultat && now - new Date(dernier.date) < 5000) return p;
-  const appels = [...(p.appels || []), { date: now.toISOString(), resultat, notes: String(notes || '').slice(0, 4000), statut_avant: p.statut }];
-  let patch = { appels, rappel_le: null };
+  const heure = fait && new Date(fait) <= now && now - new Date(fait) < 2 * JOUR ? new Date(fait).toISOString() : now.toISOString();
+  const appel = { date: heure, resultat, notes: String(notes || '').slice(0, 4000), statut_avant: p.statut, ...(cle ? { cle: String(cle).slice(0, 60) } : {}) };
+  let patch = { rappel_le: null };
   let action;
   if (resultat === 'rdv') {
     const le = dateValide(rdv, now);
@@ -90,8 +97,9 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
     action = le ? `RDV pris le ${jourFr(le)} à ${heureFr(le)}` : 'RDV pris au téléphone';
   } else if (resultat === 'rappeler') {
     const le = dateValide(rappel, now) || instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString();
-    // On l'a eu au téléphone : les relances par e-mail s'arrêtent, c'est toi qui le rappelles.
-    patch = { ...patch, statut: p.statut === 'repondu' ? 'repondu' : 'a_appeler', rappel_le: le, injoignable: 0 };
+    // On l'a eu au téléphone : les relances par e-mail s'arrêtent, c'est toi qui le rappelles (et Inès n'envoie pas la
+    // réponse qu'elle avait préparée).
+    patch = { ...patch, statut: p.statut === 'repondu' ? 'repondu' : 'a_appeler', rappel_le: le, injoignable: 0, ...(p.statut === 'repondu' ? { suite_le: heure } : {}) };
     action = `À rappeler le ${jourFr(le)} vers ${heureFr(le)}`;
   } else if (resultat === 'injoignable') {
     const n = (p.injoignable || 0) + 1;
@@ -112,11 +120,13 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
     const ko = [...new Set([...(p.phones_ko || []), telDe(p)].filter(Boolean))];
     const nouveau = telephone ? telLisible(String(telephone).replace(/[^\d+]/g, '').replace(/^(?:\+|00)33/, '0')) : (p.phones || []).find((t) => !ko.includes(t)) || null;
     patch = { ...patch, phones_ko: ko, telephone: nouveau, phones: [...new Set([...(nouveau ? [nouveau] : []), ...(p.phones || []).filter((t) => !ko.includes(t))])] };
-    action = `Mauvais numéro (${ko.at(-1) || '—'})${nouveau ? ` : on essaie le ${nouveau}` : ''}`;
+    action = `Mauvais numéro (${ko.at(-1) || 'inconnu'})${nouveau ? ` : on essaie le ${nouveau}` : ''}`;
     // Plus de numéro : la fiche garde sa conversation par e-mail si elle en a une, sinon elle sort de la liste.
     if (!nouveau && p.statut === 'a_appeler') patch = { ...patch, statut: p.fin_sequence ? 'stop' : 'ecarte', ...(p.fin_sequence ? {} : { raison_ecart: 'Mauvais numéro, pas d\'autre contact' }) };
   }
-  const apres = await db.updateProspect(p.id, patch, `${action}${notes ? ` · ${String(notes).slice(0, 160)}` : ''}`);
+  // Un seul appel s'annule, le dernier : les précédents n'ont plus besoin de leur « avant ».
+  const appels = [...(p.appels || []).map(({ avant: _, ...a }) => a), { ...appel, avant: avant(p, patch) }];
+  const apres = await db.updateProspect(p.id, { ...patch, appels }, `${action}${notes ? ` · ${String(notes).slice(0, 160)}` : ''}`);
   await db.countSend('appel').catch(() => {});
   if (['rdv', 'rappeler', 'pas_interesse'].includes(resultat)) await db.countSend('appel_joint').catch(() => {});
   if (resultat === 'rdv') { await db.countSend('appel_rdv').catch(() => {}); await db.activity('standardiste', `📅 RDV pris avec ${p.nom} !`); }
@@ -124,15 +134,19 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
 }
 
 // Dernier compte rendu annulé (mauvais bouton) : la fiche revient comme avant l'appel.
-export async function annulerAppel(id) {
+export async function annulerAppel(id, { cle = '' } = {}) {
   const p = await db.getProspect(id);
   const dernier = (p?.appels || []).at(-1);
+  // Un autre appel a été noté depuis (l'autre téléphone, par exemple) : ce n'est pas celui-là qu'on veut effacer.
+  if (cle && dernier?.cle !== cle) throw fail(409, "Il n'y a pas d'appel récent à annuler");
   if (!dernier?.statut_avant || Date.now() - new Date(dernier.date) > 15 * 60_000) throw fail(409, "Il n'y a pas d'appel récent à annuler");
   if (dernier.resultat === 'email') throw fail(409, "L'e-mail est déjà parti : rien à annuler");
   return db.updateProspect(p.id, {
     appels: p.appels.slice(0, -1), statut: dernier.statut_avant, rappel_le: null, raison_ecart: null,
-    ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (p.injoignable || 1) - 1) } : {}),
-    ...(dernier.resultat === 'rdv' ? { rdv_le: null, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
+    ...(dernier.avant || {
+      ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (p.injoignable || 1) - 1) } : {}),
+      ...(dernier.resultat === 'rdv' ? { rdv_le: null, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
+    }),
   }, 'Appel annulé (erreur de bouton)');
 }
 
@@ -157,13 +171,22 @@ export async function preparation(id) {
   if (!p) throw fail(404, 'Fiche introuvable');
   if (!p.apercu?.contenu && !['stop', 'refuse'].includes(p.statut) && !siteDouteux(p)) p = await preparerApercu(p.id).catch(() => p);
   const lien = baseApercu(s) ? lienApercu(p, s) : null;
-  const qui = await interlocuteur(s);
   return {
     script: callScript(p, s.sender, { lien }), apercu_lien: lien,
-    mobile: mobileOf(p) || null,
-    sms: lien ? `Bonjour, ${qui.prenom} de ${s.sender.societe}. Comme convenu, l'aperçu préparé pour ${p.nom} : ${lien}` : null,
+    ...(await smsApercu(p, s)),
     email: p.bounce || p.adresse_hors ? '' : p.email || '',
     ...(await messageApresAppel(p, s, lien)),
+  };
+}
+
+// SMS qui accompagne l'aperçu : il part du téléphone de celui qui appelle. Rien tant que l'adresse publique des aperçus
+// n'est pas réglée : un lien vers le QG n'inspire pas confiance.
+export async function smsApercu(p, s) {
+  const lien = baseApercu(s) ? lienApercu(p, s) : null;
+  const qui = await interlocuteur(s);
+  return {
+    mobile: mobileOf(p) || null,
+    sms: lien ? `Bonjour, ${qui.prenom} de ${s.sender.societe}. Comme convenu, l'aperçu préparé pour ${p.nom} : ${lien}` : null,
   };
 }
 
@@ -187,7 +210,7 @@ export async function envoyerSuivi(id, { email = '', objet = '', message = '', n
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
   const a = String(email).trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(a)) throw fail(400, "Note l'adresse e-mail donnée au téléphone");
+  if (!adresseValide(a)) throw fail(400, "Note l'adresse e-mail donnée au téléphone");
   if (!String(objet).trim() || String(message).trim().length < 20) throw fail(400, 'Le message est vide');
   if (/\[[^\]\n]{2,40}\]/.test(message)) throw fail(400, 'Il reste un champ à compléter dans le message');
   if (!smtpConfigured()) throw fail(409, "La boîte d'envoi n'est pas réglée");

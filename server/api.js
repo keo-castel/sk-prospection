@@ -19,12 +19,14 @@ import * as communication from './communication.js';
 import * as linkedin from './linkedin.js';
 import * as apercu from './apercu.js';
 import * as telephone from './telephone.js';
+import * as accueil from './accueil.js';
+import { envoyerReponse, questionDe } from './reponse.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
 import { siteDouteux } from './correspondance.js';
-import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX, buildLinkedInNote } from './rules.js';
+import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX, buildLinkedInNote, adresseValide } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -61,7 +63,7 @@ export async function handle({ method, path, query = {}, body = {}, meta = {} })
 }
 
 // Listes : sans l'audit, l'historique ni le contenu de l'aperçu (seulement s'il a été vu).
-const light = ({ audit, historique, message_ia, apercu: ap, ...p }) => ({ ...p, ...(ap ? { apercu: { vues: ap.vues || 0, premiere_vue: ap.premiere_vue || null, derniere_vue: ap.derniere_vue || null, essaye: !!ap.essaye } } : {}), relance_due: relanceDue(p) });
+const light = ({ audit, historique, message_ia, apercu: ap, ...p }) => ({ ...p, ...(ap ? { apercu: { vues: ap.vues || 0, premiere_vue: ap.premiere_vue || null, derniere_vue: ap.derniere_vue || null, essaye: !!ap.essaye } } : {}), relance_due: relanceDue(p), a_traiter: accueil.aTraiter(p) });
 const mustGet = async (id) => {
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
@@ -72,11 +74,15 @@ const mustGet = async (id) => {
 route('GET', '/rules', () => ({ SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES, BESOINS, RAISONS_ECART, RAISONS_MODIF, STATUTS: db.STATUTS, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX }));
 
 route('GET', '/status', async () => {
-  const [stats, ap, hunt, s] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState(), db.settings()]);
+  const [stats, ap, hunt, s, reponses] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState(), db.settings(), accueil.reponsesATraiter()]);
+  stats.aTraiter = reponses.length; // pastille de Suivi : les réponses qui attendent, pas le total depuis le début
   // Coût de l'IA du mois, pour la pastille de l'en-tête (null si la table ne répond pas : l'en-tête n'en souffre pas).
   const coutMois = await db.coutsIA(32).then((rows) => resumeCouts(rows, db.jourIA()).mois).catch(() => null);
   return { ai: aiInfo(), coutIA: coutMois === null ? null : { mois: coutMois, budget: +s.budgetIA || 0 }, search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length }, projets: await projets.resume(), appels: await appels.resume(), communication: await communication.resume() };
 });
+
+// Accueil : tout ce qu'il y a à faire maintenant, en un seul appel.
+route('GET', '/accueil', () => accueil.vue());
 
 // Coût de l'IA calculé par le QG (jetons × grille officielle) ; la facture qui fait foi est dans la console Anthropic.
 route('GET', '/ia/couts', async () => {
@@ -129,20 +135,30 @@ route('GET', '/prospects', async ({ query }) => {
       .filter((p) => relanceDue(p) > 0).map(light);
   }
   if (statut === 'en_cours') f.statut = ['envoye', 'relance'];
-  else if (statut === 'chauds') f.statut = ['repondu', 'rdv', 'devis'];
+  else if (statut === 'chauds') {
+    // Conversations : ce qui attend une réponse d'abord, puis la dernière nouvelle (la base ne sait trier que par envoi).
+    const list = await db.listProspects({ ...f, offset: 0, limit: 5000, statut: ['repondu', 'rdv', 'devis'] });
+    return list.sort(accueil.parUrgence).slice(f.offset, f.offset + limit).map(light);
+  }
   else if (statut) f.statut = statut;
   return (await db.listProspects(f)).map(light);
 });
 
 route('GET', '/prospects/:id', async ({ params }) => {
   const p = await mustGet(params.id);
-  return { ...fiche(p), ...(p.apercu ? { apercu_lien: apercu.lienApercu(p, await db.settings()) } : {}) };
+  return { ...(await avecApercu(p)), ...(p.statut === 'repondu' ? { question: await questionDe(p.id) } : {}) };
 });
 
 route('POST', '/prospects', ({ body }) => pipeline.addManual(body));
 
 const memeSite = (u) => String(u || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
-const fiche = (p) => ({ ...p, relance_due: relanceDue(p), site_douteux: siteDouteux(p) });
+const fiche = (p) => ({ ...p, relance_due: relanceDue(p), site_douteux: siteDouteux(p), a_traiter: accueil.aTraiter(p) });
+// Avec le lien privé de l'aperçu, et de quoi l'envoyer par SMS (seulement une fois l'adresse publique réglée).
+const avecApercu = async (p) => {
+  if (!p.apercu) return fiche(p);
+  const s = await db.settings();
+  return { ...fiche(p), apercu_lien: apercu.lienApercu(p, s), apercu_public: !!apercu.baseApercu(s), ...(await telephone.smsApercu(p, s)) };
+};
 
 // « C'est bien son site » : tu as vérifié, le doute est levé pour de bon (message, relances, script d'appel).
 route('POST', '/prospects/:id/site-ok', async ({ params }) => {
@@ -161,6 +177,7 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   if (['repondu', 'rdv', 'devis', 'signe'].includes(statut)) patch.a_repondu = true;
   let oppositionAjoutee = false;
   if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
+  if (patch.email && !adresseValide(patch.email)) throw fail(400, `« ${patch.email} » n'est pas une adresse e-mail complète (exemple : contact@entreprise.fr)`);
   if ('email' in patch) patch.email_source = patch.email ? 'manuel' : null;
   // Site tapé ou corrigé à la main : c'est toi qui l'as choisi, il n'est plus « trouvé par la recherche ».
   if ('site' in patch && memeSite(patch.site) !== memeSite(p.site)) Object.assign(patch, { site_source: patch.site ? 'manuel' : null, relance_suspendue: null });
@@ -275,14 +292,17 @@ route('POST', '/prospects/:id/suggest', async ({ params, body }) => {
 // Aperçu préparé pour ce prospect (page privée) : créé au premier clic, refait à la demande, même lien.
 route('POST', '/prospects/:id/apercu', async ({ params, body }) => {
   const p = await apercu.preparerApercu(params.id, { refaire: !!body.refaire });
-  return { ...fiche(p), apercu_lien: apercu.lienApercu(p, await db.settings()) };
+  return avecApercu(p);
 });
+
+// Répondre à un prospect depuis sa fiche (referme la question d'Inès s'il y en a une).
+route('POST', '/prospects/:id/repondre', async ({ params, body }) => fiche(await envoyerReponse(params.id, body)));
 
 // ---------- Mode appel ----------
 route('GET', '/telephone', () => telephone.vue());
 route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
 route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));
-route('POST', '/prospects/:id/appel/annuler', async ({ params }) => fiche(await telephone.annulerAppel(params.id)));
+route('POST', '/prospects/:id/appel/annuler', async ({ params, body }) => fiche(await telephone.annulerAppel(params.id, body)));
 // « Envoyez-moi ça par e-mail » : le message relu à l'écran part tout de suite.
 route('POST', '/prospects/:id/appel/email', async ({ params, body }) => fiche(await telephone.envoyerSuivi(params.id, body)));
 
