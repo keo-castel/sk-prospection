@@ -223,8 +223,8 @@ test('lecture du site actuel à travers Le QG : jeton du projet, sites du projet
     vus.push(url);
     assert.equal(init.redirect, 'manual');
     const x = pages[url];
-    if (!x) return { status: 404, headers: new Headers({ 'content-type': 'text/plain' }), text: async () => 'introuvable' };
-    return { status: x.status, headers: new Headers({ ...(x.type ? { 'content-type': x.type } : {}), ...(x.location ? { location: x.location } : {}) }), text: async () => String(x.body), arrayBuffer: async () => x.body };
+    if (!x) return new Response('introuvable', { status: 404, headers: { 'content-type': 'text/plain' } });
+    return new Response(x.body ?? null, { status: x.status, headers: { ...(x.type ? { 'content-type': x.type } : {}), ...(x.location ? { location: x.location } : {}) } });
   };
   await assert.rejects(projets.lireSite('jeton-inconnu', 'https://lafricaine.fr/', { fetchImpl }), /introuvable/);
   await assert.rejects(projets.lireSite(d.token, 'https://autre-site.example/', { fetchImpl }), /hors des sites du projet/);
