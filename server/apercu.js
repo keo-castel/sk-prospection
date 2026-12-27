@@ -127,13 +127,13 @@ export async function lienPourEmail(p, s) {
 }
 
 // ---------- Page publique ----------
-async function parCle(cle) {
+async function parCle(cle, { fermee = false } = {}) {
   const id = idDeCle(cle);
   if (!id) return null;
   const p = await db.getProspect(id).catch(() => null);
   if (!p?.apercu?.secret || !p.apercu.contenu || !memeSecret(p.apercu.secret, cle.slice(22))) return null;
-  // Refus ou opposition : la page disparaît.
-  return ['stop', 'refuse'].includes(p.statut) ? null : p;
+  // Refus ou opposition : la page disparaît (seul « ne plus me contacter » marche encore depuis une page restée ouverte).
+  return !fermee && ['stop', 'refuse'].includes(p.statut) ? null : p;
 }
 
 // Qui appeler ? L'interlocuteur des clients (Samba) s'il a un numéro, sinon l'expéditeur.
@@ -179,38 +179,61 @@ export async function noterVue(cle, { essai = false } = {}) {
   return { ok: true };
 }
 
-const MOMENTS = { matin: 'le matin', midi: 'entre midi et deux', aprem: "l'après-midi", soir: 'en fin de journée', peu_importe: 'quand vous voulez' };
+// Moments proposés sur la page. Object.hasOwn : « constructor » ou « toString » ne sont pas des moments.
+export const MOMENTS = { matin: 'le matin', midi: 'entre midi et deux', aprem: "l'après-midi", soir: 'en fin de journée', peu_importe: 'quand vous voulez' };
+export const momentValide = (m) => (typeof m === 'string' && Object.hasOwn(MOMENTS, m) ? m : 'peu_importe');
+
+// Le lien peut circuler (transféré, ouvert par n'importe qui) : au plus trois demandes par jour et par fiche, sinon une
+// personne malveillante enverrait une alerte à l'équipe toutes les trente secondes.
+export const RAPPELS_PAR_JOUR = 3;
+// Numéros surtaxés ou à revenus partagés : personne ne demande à être rappelé dessus.
+const SURTAXE = /^08[129]/;
+// Une adresse web ou e-mail dans le message d'un inconnu ne part pas dans l'e-mail d'alerte de l'équipe : c'est la porte
+// d'un hameçonnage. Le texte complet reste sur la fiche.
+const ADRESSE = /(?:https?:\/\/|www\.)\S+|[^\s@]+@[^\s@]+\.[a-z]{2,}|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?/gi;
+export const sansLiens = (t) => String(t || '').replace(ADRESSE, '[adresse retirée, visible sur la fiche]');
 
 // « Rappelez-moi » en bas de la page : la fiche devient une réponse chaude, en tête des appels.
 export async function demanderRappel(cle, { telephone = '', moment = '', message = '' } = {}) {
   const p = await parCle(cle);
   if (!p) throw fail(404, "Cet aperçu n'est plus disponible");
-  const chiffres = String(telephone).replace(/\(0\)/g, '').replace(/[^\d+]/g, '').replace(/^(?:\+|00)33/, '0');
+  const texte = (v, max) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, max) : '');
+  const chiffres = texte(telephone, 40).replace(/\(0\)/g, '').replace(/[^\d+]/g, '').replace(/^(?:\+|00)33/, '0');
   if (!/^0[1-9]\d{8}$/.test(chiffres)) throw fail(400, 'Ce numéro ne semble pas complet : dix chiffres, par exemple 06 12 34 56 78');
+  if (SURTAXE.test(chiffres)) throw fail(400, 'Ce numéro est surtaxé : indiquez un fixe ou un mobile');
   if (!(await db.lock(`apercu-rappel:${p.id}`, 30))) return { ok: true };
+  const hier = new Date(Date.now() - 86400_000).toISOString();
+  const recentes = (Array.isArray(p.apercu.rappels) ? p.apercu.rappels : []).filter((d) => d > hier);
+  if (recentes.length >= RAPPELS_PAR_JOUR) throw fail(429, 'Votre demande est déjà bien notée : nous vous rappelons');
   const tel = telLisible(chiffres);
-  const quand = MOMENTS[moment] || MOMENTS.peu_importe;
-  const note = propre(String(message).replace(/[<>]/g, ''), 500);
+  const choix = momentValide(moment);
+  const quand = MOMENTS[choix];
+  const note = propre(texte(message, 2000).replace(/[<>]/g, ''), 500);
   await db.updateProspect(p.id, {
-    telephone: tel, phones: [...new Set([tel, ...(p.phones || [])])],
-    rappel_demande: { date: now(), moment: MOMENTS[moment] ? moment : 'peu_importe', message: note },
+    telephone: tel, phones: [...new Set([tel, ...(p.phones || [])])].slice(0, 10),
+    apercu: { ...p.apercu, rappels: [...recentes, now()] },
+    rappel_demande: { date: now(), moment: choix, message: note },
     ...(['rdv', 'devis', 'signe'].includes(p.statut) ? {} : { statut: 'repondu' }),
     a_repondu: true, date_reponse: now(), ines_vu: true, rappel_le: null,
     reponse_extrait: `Demande à être rappelé ${quand} au ${tel} (depuis son aperçu)${note ? ` : ${note}` : ''}`,
   }, `Demande à être rappelé ${quand} (depuis son aperçu)`);
   await db.log(`🔥 ${p.nom} demande à être rappelé (aperçu)`);
   await db.activity('standardiste', `🔥 ${p.nom} demande à être rappelé !`);
-  await prevenir(`🔥 ${p.nom} demande à être rappelé`, `${p.nom}${p.ville ? ` (${p.ville})` : ''} a regardé son aperçu et demande un appel ${quand}.\n\nNuméro : ${tel}${note ? `\nSon message : « ${note} »` : ''}\n\nLa fiche est en tête de « À appeler ».`, { page: 'calls', equipe: true });
+  await prevenir(`🔥 ${p.nom} demande à être rappelé`, `${p.nom}${p.ville ? ` (${p.ville})` : ''} a regardé son aperçu et demande un appel ${quand}.\n\nNuméro : ${tel}${note ? `\nSon message : « ${sansLiens(note)} »` : ''}\n\nLa fiche est en tête de « À appeler ».`, { page: 'calls', equipe: true });
   return { ok: true };
 }
 
-// « Supprimer cet aperçu et ne plus me contacter » : opposition immédiate, la page n'existe plus.
+// « Supprimer cet aperçu et ne plus me contacter » : opposition immédiate, la page n'existe plus. Un devis envoyé ou un
+// client signé garde son statut (un clic d'inconnu sur un lien transféré ne doit pas défaire une affaire) : l'équipe est
+// prévenue et voit avec lui.
 export async function refuserApercu(cle) {
-  const p = await parCle(cle);
+  const p = await parCle(cle, { fermee: true });
   if (!p) return { ok: true };
   if (p.email) await db.addOpposition(p.email);
-  await db.updateProspect(p.id, { statut: 'stop', apercu: null }, 'Ne veut plus être contacté (depuis son aperçu)');
+  const affaire = ['devis', 'signe'].includes(p.statut);
+  await db.updateProspect(p.id, { ...(affaire ? {} : { statut: 'stop' }), apercu: null, rappel_demande: null, rappel_le: null }, 'Ne veut plus être contacté (depuis son aperçu)');
   await db.log(`${p.nom} ne veut plus être contacté (depuis son aperçu)`);
+  if (affaire) await prevenir(`${p.nom} a supprimé son aperçu`, `${p.nom} a cliqué sur « Supprimer cette page et ne plus me contacter ». Sa fiche garde son statut (${p.statut === 'signe' ? 'signé' : 'devis envoyé'}), mais plus aucun e-mail de prospection ne partira à son adresse. Appelle-le pour savoir s'il s'agit d'une erreur.`, { page: 'calls', equipe: true });
   return { ok: true };
 }
 

@@ -4,7 +4,7 @@ import * as db from './db.js';
 import { smtpConfigured, sendEmail, boiteDe } from './mailer.js';
 import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf } from './rules.js';
 import { siteDouteux } from './correspondance.js';
-import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu } from './apercu.js';
+import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu, MOMENTS, momentValide } from './apercu.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
 import { localParts, jourOuvre, apresJoursOuvres, instant, jourFr, heureFr } from './calendrier.js';
 
@@ -16,15 +16,16 @@ const dernierAppel = (p) => (p.appels || []).at(-1)?.date || null;
 
 // ---------- File d'appels ----------
 // Pourquoi appeler cette entreprise maintenant ? Le plus chaud d'abord. Renvoie null si ce n'est pas le moment.
-const MOMENT = { matin: 'le matin', midi: 'entre midi et deux', aprem: "l'après-midi", soir: 'en fin de journée', peu_importe: 'quand vous voulez' };
+// Le moment vient d'une page publique : une valeur inconnue ne doit jamais empêcher la file de s'afficher.
+const momentDemande = (p) => MOMENTS[momentValide(p.rappel_demande?.moment)].replace('vous voulez', 'on veut');
 export function motifAppel(p, now = new Date()) {
   const depuis = dernierAppel(p);
   if (p.rappel_le) {
     if (new Date(p.rappel_le) > now) return null;
     const prevu = (p.appels || []).at(-1)?.resultat === 'injoignable' ? `Pas joint la dernière fois (essai ${p.injoignable || 1})` : `Rappel prévu le ${jourFr(p.rappel_le)}`;
-    return { rang: p.rappel_demande ? 0 : 1, motif: p.rappel_demande ? `Demande à être rappelé ${MOMENT[p.rappel_demande.moment]?.replace('vous voulez', 'on veut') || ''}`.trim() : prevu };
+    return { rang: p.rappel_demande ? 0 : 1, motif: p.rappel_demande ? `Demande à être rappelé ${momentDemande(p)}` : prevu };
   }
-  if (p.rappel_demande && (!depuis || depuis < p.rappel_demande.date)) return { rang: 0, motif: `Demande à être rappelé ${(MOMENT[p.rappel_demande.moment] || '').replace('quand vous voulez', "quand on veut")}`.trim() };
+  if (p.rappel_demande && (!depuis || depuis < p.rappel_demande.date)) return { rang: 0, motif: `Demande à être rappelé ${momentDemande(p)}` };
   if (p.statut === 'repondu' && !depuis) return { rang: 0, motif: 'A répondu à notre e-mail' };
   const vue = p.apercu?.derniere_vue;
   if (vue && (!depuis || depuis < vue)) return { rang: 1, motif: `A regardé son aperçu ${now - new Date(vue) < 12 * 3600_000 ? "aujourd'hui" : `le ${jourFr(vue)}`}${p.apercu.essaye ? ', et essayé la démonstration' : ''}` };
@@ -54,6 +55,11 @@ export async function fileAppels({ now = new Date() } = {}) {
 }
 
 // ---------- Compte rendu d'un appel ----------
+// Pendant l'appel, l'entreprise a pu demander à ne plus être contactée (bouton de l'aperçu, réponse « stop ») : ni le
+// compte rendu ni l'e-mail promis ne la remettent dans le circuit. Sans opposition, « stop » n'est qu'une fin de séquence.
+async function verifierOpposition(p) {
+  if (p.statut === 'stop' && p.email && (await db.isOpposed(p.email))) throw fail(409, `${p.nom} ne veut plus être contacté : la fiche est fermée`);
+}
 export const RESULTATS = ['rdv', 'rappeler', 'injoignable', 'pas_interesse', 'mauvais_numero', 'email'];
 
 // Pas joint : on réessaie un autre jour ouvré, à une autre heure (matin puis fin d'après-midi, puis midi).
@@ -81,6 +87,7 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
   // Double clic : le même résultat noté il y a quelques secondes n'est pas compté deux fois.
   const dernier = (p.appels || []).at(-1);
   if (dernier && dernier.resultat === resultat && now - new Date(dernier.date) < 5000) return p;
+  if (resultat !== 'pas_interesse') await verifierOpposition(p);
   const appels = [...(p.appels || []), { date: now.toISOString(), resultat, notes: String(notes || '').slice(0, 4000), statut_avant: p.statut }];
   let patch = { appels, rappel_le: null };
   let action;
@@ -129,6 +136,7 @@ export async function annulerAppel(id) {
   const dernier = (p?.appels || []).at(-1);
   if (!dernier?.statut_avant || Date.now() - new Date(dernier.date) > 15 * 60_000) throw fail(409, "Il n'y a pas d'appel récent à annuler");
   if (dernier.resultat === 'email') throw fail(409, "L'e-mail est déjà parti : rien à annuler");
+  await verifierOpposition(p);
   return db.updateProspect(p.id, {
     appels: p.appels.slice(0, -1), statut: dernier.statut_avant, rappel_le: null, raison_ecart: null,
     ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (p.injoignable || 1) - 1) } : {}),
@@ -187,10 +195,11 @@ export async function envoyerSuivi(id, { email = '', objet = '', message = '', n
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
   const a = String(email).trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(a)) throw fail(400, "Note l'adresse e-mail donnée au téléphone");
+  if (!/^[^\s@,;<>"()]+@[^\s@,;<>"()]+\.[a-z]{2,}$/.test(a)) throw fail(400, "Note l'adresse e-mail donnée au téléphone");
   if (!String(objet).trim() || String(message).trim().length < 20) throw fail(400, 'Le message est vide');
   if (/\[[^\]\n]{2,40}\]/.test(message)) throw fail(400, 'Il reste un champ à compléter dans le message');
   if (!smtpConfigured()) throw fail(409, "La boîte d'envoi n'est pas réglée");
+  await verifierOpposition(p);
   const s = await db.settings();
   if (s.dryRun) throw fail(409, 'Mode test activé (Réglages) : aucun e-mail ne part');
   if (await db.isOpposed(a)) throw fail(409, "Cette adresse est dans la liste d'opposition");
