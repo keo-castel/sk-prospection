@@ -34,7 +34,7 @@ function fromRow(r) {
 
 function check({ data, error, count }) {
   if (error) {
-    if (error.code === '23505') throw Object.assign(new Error('Déjà dans la base (même SIREN)'), { status: 409 });
+    if (error.code === '23505') throw Object.assign(new Error(/documents_/.test(error.message || '') ? 'Ce numéro de document existe déjà : réessaie' : 'Déjà dans la base (même SIREN)'), { status: 409 });
     if (/relation .* does not exist|schema cache/i.test(error.message)) throw new Error("Tables absentes : exécute supabase/schema.sql dans l'éditeur SQL de Supabase");
     throw new Error(`Base de données : ${error.message}`);
   }
@@ -187,12 +187,18 @@ export function createSupabaseStore({ url, key }) {
       return cliFrom(check(await sb.from('clients').update({ ...row, updated_at: new Date().toISOString() }).eq('id', id).select('*').single()));
     },
     async docList(f = {}) {
-      let q = sb.from('documents').select('*').order('created_at', { ascending: false }).limit(1000);
-      if (f.type) q = q.eq('type', f.type);
-      if (f.client_id) q = q.eq('client_id', f.client_id);
-      if (f.devis_id) q = q.eq('devis_id', f.devis_id);
-      if (f.statut) q = Array.isArray(f.statut) ? q.in('statut', f.statut) : q.eq('statut', f.statut);
-      return check(await q).map(docFrom);
+      // Par pages : la base rend 1 000 lignes au plus par lecture, et un total calculé sur une partie serait faux.
+      const out = [];
+      for (let de = 0; ; de += PAGE) {
+        let q = sb.from('documents').select('*').order('created_at', { ascending: false }).order('id').range(de, de + PAGE - 1);
+        if (f.type) q = q.eq('type', f.type);
+        if (f.client_id) q = q.eq('client_id', f.client_id);
+        if (f.devis_id) q = q.eq('devis_id', f.devis_id);
+        if (f.statut) q = Array.isArray(f.statut) ? q.in('statut', f.statut) : q.eq('statut', f.statut);
+        const page = check(await q).map(docFrom);
+        out.push(...page);
+        if (page.length < PAGE) return out;
+      }
     },
     async docGet(id) { return UUID.test(id || '') ? docFrom(check(await sb.from('documents').select('*').eq('id', id).maybeSingle())) : null; },
     async docByToken(token) { return /^[A-Za-z0-9_-]{20,}$/.test(token || '') ? docFrom(check(await sb.from('documents').select('*').eq('token', token).maybeSingle())) : null; },

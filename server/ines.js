@@ -12,6 +12,9 @@ import { validate, signatureAJour } from './pipeline.js';
 import { resigner, controleReponse } from './rules.js';
 import { lienPourEmail } from './apercu.js';
 import * as gestion from './gestion.js';
+import * as compta from './compta.js';
+import { niveauSuivant } from './impayes.js';
+import { jourCourt, nomMois, paiementPossibleLe, retractationJusquau } from './fiscal.js';
 import * as projets from './projets.js';
 import { env } from './env.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
@@ -388,28 +391,63 @@ async function retirerAuto(id, motif) {
     : { ...x, auto_at: null })) });
 }
 
-// ---------- 3. Gestion : devis sans réponse, acomptes à émettre, factures en retard ----------
+// ---------- 3. Gestion : devis sans réponse, factures à émettre, e-mails non partis, retards, seuils et Urssaf ----------
 // Inès envoie seule la première relance d'un devis (5 jours sans signature) et le premier rappel d'une facture en
 // retard, si ses réglages le permettent et que l'adresse du QG est connue (lien de signature). Ensuite, elle demande.
 export async function surveillerGestion({ baseUrl = '' } = {}) {
   const r = await reglages();
+  // D'abord finir ce qu'une coupure a laissé en plan (signature sans contrat, solde attendu…).
+  for (const x of await gestion.rattraper().catch(async (err) => { await db.activity('superviseur', `Rattrapage de la gestion interrompu : ${err.message.slice(0, 100)}`, 'error'); return []; })) await journal("J'ai terminé ce qui était resté en plan", x);
   const docs = await gestion.listDocuments({});
   const clients = Object.fromEntries((await gestion.listClients()).map((c) => [c.id, c]));
+  const nomDe = (d) => clients[d.client_id]?.nom || 'ce client';
   const ilYaPlusDe = (date, jours) => !date || Date.now() - new Date(date) > jours * DAY;
+  await fermerQuestionsGestion(docs);
   for (const d of docs.filter((x) => x.type === 'devis' && x.statut === 'envoye' && x.envoye_at && ilYaPlusDe(x.envoye_at, 5) && ilYaPlusDe((x.relances || []).at(-1), 5))) {
+    // Devis expiré : le client ne pourrait plus le signer. On propose de le renvoyer avec une nouvelle date.
+    if (gestion.statutAffiche(d) === 'expire') {
+      await demander({ type: 'devis', ref: d.id, cle: `devis_expire:${d.id}:${d.expire_le}`, titre: `Le devis ${d.numero} de ${nomDe(d)} a expiré : je le renvoie ?`, detail: `Valable jusqu'au ${jourCourt(d.expire_le)}, jamais signé (${gestion.euro(d.total_unique)}${d.total_mensuel ? ` + ${gestion.euro(d.total_mensuel)}/mois` : ''}). Si je le renvoie, la date de validité est repoussée.`, options: [{ id: 'renvoyer', label: 'Oui, renvoie-le', tone: 'primary' }, { id: 'refuse', label: 'Il a refusé', tone: 'danger' }, { id: 'attendre', label: 'Attendre' }] });
+      continue;
+    }
     if (r.relancerDevis && baseUrl && !(d.relances || []).length && clients[d.client_id]?.email) {
       try {
         await gestion.relancerDevis(d.id, { baseUrl });
-        await journal(`J'ai relancé ${clients[d.client_id].nom} pour le devis ${d.numero}`, '5 jours sans signature, première relance');
+        await journal(`J'ai relancé ${nomDe(d)} pour le devis ${d.numero}`, '5 jours sans signature, première relance');
         continue;
       } catch (err) { await db.activity('superviseur', `Relance du devis ${d.numero} impossible : ${err.message.slice(0, 100)}`, 'error'); }
     }
     await demander({ type: 'devis', ref: d.id, titre: `Relancer ${clients[d.client_id]?.nom || 'le client'} pour le devis ${d.numero} ?`, detail: `Envoyé le ${new Date(d.envoye_at).toLocaleDateString('fr-FR')}, pas encore signé (${gestion.euro(d.total_unique)}${d.total_mensuel ? ` + ${gestion.euro(d.total_mensuel)}/mois` : ''}).`, options: [{ id: 'relancer', label: 'Oui, relance-le', tone: 'primary' }, { id: 'refuse', label: 'Il a refusé', tone: 'danger' }, { id: 'attendre', label: 'Attendre' }] });
   }
   for (const f of docs.filter((x) => x.type === 'facture' && ['acompte', 'solde'].includes(x.kind) && x.statut === 'brouillon')) {
+    // Signé après un rendez-vous sur place : rien à réclamer pendant 7 jours, la question attend.
+    const devis = docs.find((x) => x.id === f.devis_id);
+    if (devis?.retractation && devis.signe_client?.signe_le && gestion.aujourdhui() < paiementPossibleLe(devis.signe_client.signe_le)) continue;
     const solde = f.kind === 'solde';
     await demander({ type: 'acompte', ref: f.id, titre: `Émettre la facture ${solde ? 'de solde' : "d'acompte"} de ${clients[f.client_id]?.nom || 'ce client'} (${gestion.euro(f.montant)}) ?`, detail: solde ? 'Le projet est livré ; la facture de solde attend d\'être émise et envoyée.' : 'Le devis est signé ; la facture d\'acompte attend d\'être émise et envoyée.', options: [{ id: 'emettre', label: 'Émettre et envoyer', tone: 'primary' }, { id: 'attendre', label: 'Plus tard' }] });
   }
+  // Factures d'abonnement restées en brouillon : bloquées (adresse manquante…), mois oublié, ou envoi automatique coupé.
+  const moisEnCours = gestion.aujourdhui().slice(0, 7);
+  for (const f of docs.filter((x) => x.type === 'facture' && x.kind === 'mensuelle' && x.statut === 'brouillon')) {
+    const ancien = f.periode < moisEnCours;
+    await demander({ type: 'facture', ref: f.id, cle: `mensuelle:${f.id}`, urgence: f.blocage ? 'haute' : 'normale', titre: `${ancien ? 'Mois pas encore facturé' : "Facture d'abonnement à envoyer"} : ${nomDe(f)}, ${nomMois(f.periode)} (${gestion.euro(f.montant)})`, detail: f.blocage ? `Je n'ai pas pu l'émettre : ${f.blocage}` : ancien ? "Ce mois n'avait pas été facturé. Je l'envoie maintenant, ou je l'oublie pour de bon ?" : 'Elle est prête, en brouillon.', options: [{ id: 'emettre', label: 'Émettre et envoyer', tone: 'primary' }, { id: 'supprimer', label: 'Ne pas facturer ce mois', tone: 'danger' }, { id: 'attendre', label: 'Plus tard' }] });
+  }
+  // Facture émise mais e-mail non parti : trois essais, puis je demande.
+  for (const f of docs.filter((x) => x.type === 'facture' && x.statut === 'emise' && (x.envoi?.statut === 'erreur' || (x.envoi?.statut === 'a_envoyer' && Date.now() - new Date(x.envoi.le) > 15 * 60_000)))) {
+    if (f.envoi.statut === 'erreur' && f.envoi.essais < 3 && baseUrl) {
+      try { await gestion.renvoyerFacture(f.id, { baseUrl }); await journal(`J'ai renvoyé la facture ${f.numero} à ${nomDe(f)}`, "le premier e-mail n'était pas parti"); continue; } catch { /* noté sur la facture, on réessaie à la prochaine ronde */ }
+      if (f.envoi.essais + 1 < 3) continue;
+    }
+    await demander({ type: 'facture', ref: f.id, cle: `envoi:${f.id}`, urgence: 'haute', titre: `La facture ${f.numero} n'est peut-être pas arrivée chez ${nomDe(f)}`, detail: `Elle est bien émise, mais l'e-mail ${f.envoi.statut === 'erreur' ? `n'est pas parti (${f.envoi.erreur || 'erreur inconnue'})` : "a été interrompu : je ne sais pas s'il est parti"}.`, options: [{ id: 'renvoyer', label: "Renvoyer l'e-mail", tone: 'primary' }, { id: 'fait', label: "Je l'ai envoyée moi-même" }, { id: 'attendre', label: 'Plus tard' }] });
+  }
+  await surveillerRetards({ docs, clients, r, baseUrl, ilYaPlusDe });
+  for (const q of await compta.rappels().catch(async (err) => { await db.activity('superviseur', `Seuils et Urssaf : contrôle interrompu (${err.message.slice(0, 100)})`, 'error'); return []; })) {
+    const pose = await demander({ ...q, options: q.type === 'urssaf' ? [{ id: 'fait', label: "C'est déclaré", tone: 'green' }, { id: 'attendre', label: 'Me le rappeler' }] : [{ id: 'vu', label: "J'ai compris", tone: 'primary' }] });
+    if (pose && q.type === 'seuil') await compta.seuilSignale(q.cle);
+  }
+}
+
+// Factures impayées : le premier rappel part seul ; ensuite je propose un texte de plus en plus ferme, et tu décides.
+async function surveillerRetards({ docs, clients, r, baseUrl, ilYaPlusDe }) {
   for (const f of docs.filter((x) => gestion.statutAffiche(x) === 'en_retard' && ilYaPlusDe((x.rappels || []).at(-1), 7))) {
     if (r.rappelerPaiements && baseUrl && !(f.rappels || []).length && clients[f.client_id]?.email) {
       try {
@@ -418,14 +456,49 @@ export async function surveillerGestion({ baseUrl = '' } = {}) {
         continue;
       } catch (err) { await db.activity('superviseur', `Rappel de la facture ${f.numero} impossible : ${err.message.slice(0, 100)}`, 'error'); }
     }
-    await demander({ type: 'retard', ref: f.id, urgence: 'haute', titre: `Facture ${f.numero} en retard (${gestion.euro(f.montant)}) : je relance ${clients[f.client_id]?.nom || 'le client'} ?`, detail: `Échéance dépassée le ${new Date(f.echeance).toLocaleDateString('fr-FR')}.`, options: [{ id: 'relancer', label: 'Envoyer un rappel', tone: 'primary' }, { id: 'payee', label: 'Elle est payée', tone: 'green' }, { id: 'attendre', label: 'Attendre' }] });
+    const nom = clients[f.client_id]?.nom || 'le client';
+    const payee = { id: 'payee', label: 'Elle est payée', tone: 'green' };
+    const p = await gestion.proposerRelance(f.id, { baseUrl });
+    if (!p.niveau) {
+      await demander({ type: 'retard', ref: f.id, cle: `retard:${f.id}:apres:${gestion.aujourdhui().slice(0, 7)}`, urgence: 'haute', titre: `Facture ${f.numero} toujours impayée malgré la mise en demeure (${gestion.euro(f.montant)})`, detail: `${nom} n'a pas réglé. La suite se passe hors du QG : un conciliateur de justice (gratuit), ou une injonction de payer demandée au tribunal. Je n'envoie plus rien.`, options: [payee, { id: 'attendre', label: 'Attendre' }] });
+      continue;
+    }
+    const calcul = p.niveau === 3 ? ` Pénalités : ${gestion.euro(p.penalites.penalites)} (${p.penalites.jours} jours à ${String(p.penalites.taux).replace('.', ',')} % par an), plus 40 €.${p.penalites.aConfirmer ? " Le taux légal a changé depuis : vérifie-le sur service-public.gouv.fr avant d'envoyer." : ''} Une mise en demeure a plus de poids en lettre recommandée : tu peux aussi imprimer ce texte.` : '';
+    await demander({ type: 'retard', ref: f.id, cle: `retard:${f.id}:${p.niveau}`, urgence: 'haute', titre: `Facture ${f.numero} en retard (${gestion.euro(f.montant)}) : j'envoie une ${p.niveau === 1 ? 'première relance' : p.nom} à ${nom} ?`, detail: `Échéance dépassée depuis le ${jourCourt(f.echeance)}${(f.rappels || []).length ? `, ${f.rappels.length} message${f.rappels.length > 1 ? 's' : ''} déjà envoyé${f.rappels.length > 1 ? 's' : ''}` : ''}. Relis le texte, corrige-le si tu veux : rien ne part sans toi.${calcul}`, objet: p.objet, texte: p.texte, options: [{ id: 'relancer', label: p.niveau === 3 ? 'Envoyer la mise en demeure' : 'Envoyer ce message', tone: 'primary' }, payee, { id: 'attendre', label: 'Attendre' }] });
   }
+}
+
+// Questions devenues sans objet (facture payée, émise ou supprimée depuis l'onglet Gestion) : refermées.
+async function fermerQuestionsGestion(docs) {
+  const st = await state();
+  const valable = (q) => {
+    const d = docs.find((x) => x.id === q.ref);
+    if (q.type === 'devis') return d?.statut === 'envoye' && (gestion.statutAffiche(d) === 'expire' ? q.key === `devis_expire:${d.id}:${d.expire_le}` : !q.key.startsWith('devis_expire:'));
+    if (q.type === 'acompte') return d?.statut === 'brouillon';
+    if (q.type === 'facture') return q.key.startsWith('mensuelle:') ? d?.statut === 'brouillon' : d?.statut === 'emise' && d.envoi?.statut !== 'envoye';
+    // Une question par étape : celle d'avant se ferme quand la relance est partie (d'ici ou depuis Gestion).
+    if (q.type === 'retard') return d?.statut === 'emise' && q.key.startsWith(`retard:${d.id}:${niveauSuivant(d) || 'apres'}`);
+    return true;
+  };
+  const perimees = new Set(st.questions.filter((q) => q.statut === 'ouverte' && !valable(q)).map((q) => q.id));
+  if (perimees.size) await save({ questions: st.questions.map((q) => (perimees.has(q.id) ? { ...q, statut: 'traitee', reponse: { choix: 'auto', date: now(), resultat: 'Déjà réglé depuis l\'onglet Gestion' } } : q)) });
 }
 
 // ---------- 4. Projets de Karim : feu vert, suivi, livraison ----------
 async function acompteRegle(devisId) {
-  const f = (await gestion.listDocuments({ type: 'facture', devis_id: devisId })).filter((x) => x.kind === 'acompte' && x.statut !== 'annulee');
-  if (!f.length) return { ok: true, label: "pas d'acompte prévu" };
+  const devis = await gestion.getDocument(devisId).catch(() => null);
+  // Signé après un rendez-vous sur place : sans demande de démarrage anticipé, on attend la fin du délai de rétractation.
+  if (devis?.retractation && !devis.demarrage_anticipe && devis.signe_client?.signe_le) {
+    const jusquau = retractationJusquau(devis.signe_client.signe_le);
+    if (gestion.aujourdhui() <= jusquau) return { ok: false, label: `le client peut encore se rétracter jusqu'au ${jourCourt(jusquau)} et n'a pas demandé à commencer avant` };
+  }
+  const tous = (await gestion.listDocuments({ type: 'facture', devis_id: devisId })).filter((x) => x.kind === 'acompte');
+  const f = tous.filter((x) => x.statut !== 'annulee');
+  if (!f.length) {
+    // Prévu au devis mais jamais préparé (signature interrompue) : ce n'est pas « pas d'acompte ».
+    if (!tous.length && devis && gestion.acomptesPrevus(devis).length) return { ok: false, label: "facture d'acompte pas encore préparée" };
+    return { ok: true, label: tous.length ? 'acompte annulé' : "pas d'acompte prévu" };
+  }
   if (f.every((x) => x.statut === 'payee')) return { ok: true, label: 'acompte reçu ✅' };
   return { ok: false, label: f.some((x) => x.statut === 'brouillon') ? "facture d'acompte pas encore émise" : "acompte pas encore payé" };
 }
@@ -533,6 +606,10 @@ export async function travail({ limit, baseUrl = process.env.URL || '' } = {}) {
 }
 
 // ---------- Vos réponses ----------
+async function emettreFacture(id, baseUrl) {
+  const f = await gestion.emitFacture(id, { baseUrl });
+  return `Facture ${f.numero} émise${f.envoye ? ' et envoyée' : f.erreur_envoi ? ", mais l'e-mail n'est pas parti : je réessaie à la prochaine ronde" : ''}`;
+}
 export async function repondre(id, { choix, texte, objet, baseUrl, auto = false }) {
   const st = await state();
   const q = st.questions.find((x) => x.id === id);
@@ -590,8 +667,16 @@ export async function repondre(id, { choix, texte, objet, baseUrl, auto = false 
   } else if (q.type === 'devis') {
     if (choix === 'relancer') { await gestion.relancerDevis(q.ref, { baseUrl }); resultat = 'Devis relancé'; }
     if (choix === 'refuse') { await gestion.refuserDevis(q.ref); resultat = 'Devis classé refusé'; }
+    if (choix === 'renvoyer') { const d = await gestion.sendDevis(q.ref, { baseUrl }); if (d.erreur_envoi) throw fail(502, `Le devis est prolongé, mais l'e-mail n'est pas parti : ${d.erreur_envoi}`); resultat = `Devis ${d.numero} ${d.envoye ? 'renvoyé' : "prolongé (pas d'e-mail : envoie le lien au client)"}, valable jusqu'au ${jourCourt(d.expire_le)}`; }
   } else if (q.type === 'acompte') {
-    if (choix === 'emettre') { const f = await gestion.emitFacture(q.ref, { baseUrl }); resultat = `Facture ${f.numero} émise${f.envoye ? ' et envoyée' : ''}`; }
+    if (choix === 'emettre') resultat = await emettreFacture(q.ref, baseUrl);
+  } else if (q.type === 'facture') {
+    if (choix === 'emettre') resultat = await emettreFacture(q.ref, baseUrl);
+    if (choix === 'renvoyer') { const x = await gestion.renvoyerFacture(q.ref, { baseUrl }); resultat = `Facture renvoyée à ${x.a}`; }
+    if (choix === 'fait') { await gestion.envoyeeAutrement(q.ref); resultat = 'Noté : facture envoyée par tes soins'; }
+    if (choix === 'supprimer') { await gestion.deleteBrouillon(q.ref); resultat = 'Brouillon supprimé : ce mois ne sera pas facturé'; }
+  } else if (q.type === 'urssaf') {
+    if (choix === 'fait') { await compta.declarer(q.ref); resultat = 'Déclaration Urssaf notée comme faite'; }
   } else if (q.type === 'projet') {
     if (choix === 'lancer') { await projets.lancer(q.ref, { baseUrl, par: 'vous' }); resultat = 'Karim est lancé sur le projet'; }
   } else if (q.type === 'projet_fin') {
@@ -600,8 +685,8 @@ export async function repondre(id, { choix, texte, objet, baseUrl, auto = false 
     if (choix === 'livrer') { const p = await projets.livrer(q.ref); resultat = `Projet livré${p.fait.length ? ` : ${p.fait.join(', ')}` : ''}`; }
     if (choix === 'corriger') { await projets.lancer(q.ref, { baseUrl, corrections: texte, par: 'vous' }); resultat = 'Corrections envoyées à Karim'; }
   } else if (q.type === 'retard') {
-    if (choix === 'relancer') { await gestion.relancePaiement(q.ref, { baseUrl }); resultat = 'Rappel de paiement envoyé'; }
-    if (choix === 'payee') { await gestion.markPaid(q.ref); resultat = 'Facture marquée payée'; }
+    if (choix === 'relancer') { const x = await gestion.relancePaiement(q.ref, { baseUrl, objet: objet || q.objet, texte: texte || q.texte }); resultat = x.niveau === 1 ? 'Rappel de paiement envoyé' : x.niveau === 2 ? 'Relance ferme envoyée' : 'Mise en demeure envoyée'; }
+    if (choix === 'payee') { const x = await gestion.markPaid(q.ref); resultat = `Facture ${x.numero} marquée payée à la date d'aujourd'hui (date et moyen à corriger dans Gestion si besoin)`; }
   }
   const fresh = await state();
   await save({ questions: fresh.questions.map((x) => (x.id === id ? { ...x, statut: 'traitee', reponse: { choix, date: now(), resultat } } : x)) });

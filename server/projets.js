@@ -14,7 +14,6 @@ import { normalizeUrl } from './site.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const now = () => new Date().toISOString();
-const today = () => now().slice(0, 10);
 
 export const STATUTS = {
   brief: 'Cahier des charges en cours',
@@ -290,7 +289,7 @@ function faits({ devis, client, prospect, appels = [], compte = null, projet = n
     devis ? `Devis signé ${devis.numero} : ${devis.objet}` : `Pas de devis : ${projet?.type === 'demo' ? 'maquette de démonstration, pour montrer au prospect ce qu\'on peut faire pour lui' : 'projet convenu directement, sans devis'}`,
     ...lignes,
     devis?.delai ? `Délai prévu : ${devis.delai}` : null,
-    devis?.notes ? `Notes du devis : ${devis.notes}` : null,
+    devis?.notes && !/^Préparé par Awa/.test(devis.notes) ? `Notes du devis : ${devis.notes}` : null,
     projet?.demande ? `\nDemande (elle fixe le périmètre : rien de plus) :\n${projet.demande}` : null,
     compte?.analyse ? `\nAnalyse du compte (Awa) : ${compte.analyse.resume}${compte.analyse.forces?.length ? `\nPoints forts : ${compte.analyse.forces.join(' ; ')}` : ''}${compte.analyse.manques?.length ? `\nCe qui lui manque : ${compte.analyse.manques.join(' ; ')}` : ''}` : null,
     projet?.sources?.length ? `Pages en ligne du client (son identité actuelle, à reprendre) : ${projet.sources.join(' ')}` : compte?.liens?.length ? `Liens fournis : ${compte.liens.join(' ')}` : null,
@@ -516,10 +515,18 @@ export async function livrer(id) {
   const fait = [];
   const devis = p.devis_id ? await gestion.getDocument(p.devis_id) : null;
   if (devis?.total_unique > 0) {
-    try { const f = await gestion.factureSolde(devis.id); fait.push(`facture de solde préparée (${gestion.euro(f.montant)})`); } catch (err) { if (err.status !== 409) throw err; }
+    try {
+      const { factures } = await gestion.factureSolde(devis.id, { acheveeLe: gestion.aujourdhui() });
+      const total = gestion.euro(factures.reduce((t, f) => t + f.montant, 0));
+      fait.push(factures.length > 1 ? `${factures.length} factures de solde préparées (${total})` : `facture de solde préparée (${total})`);
+    } catch (err) {
+      if (err.status !== 409) throw err;
+      // Acompte jamais émis : le solde se prépare tout seul dès qu'il l'est, avec la date de livraison d'aujourd'hui.
+      if (err.code === 'acompte_brouillon') { await gestion.attendreSolde(devis.id, gestion.aujourdhui()); fait.push("facture de solde prête dès que l'acompte sera émis"); }
+    }
   }
   if (devis?.total_mensuel > 0 && !devis.abonnement?.actif) {
-    await gestion.setAbonnement(devis.id, { actif: true, debut: today() });
+    await gestion.setAbonnement(devis.id, { actif: true, debut: gestion.aujourdhui() });
     fait.push(`abonnement démarré (${gestion.euro(devis.total_mensuel)}/mois)`);
   }
   const out = await maj(id, { statut: 'livre', livre_le: now() }, `Livré${fait.length ? ` : ${fait.join(', ')}` : ''}`);
