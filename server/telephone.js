@@ -24,6 +24,8 @@ export function motifAppel(p, now = new Date()) {
     const prevu = (p.appels || []).at(-1)?.resultat === 'injoignable' ? `Pas joint la dernière fois (essai ${p.injoignable || 1})` : `Rappel prévu le ${jourFr(p.rappel_le)}`;
     return { rang: p.rappel_demande ? 0 : 1, motif: p.rappel_demande ? `Demande à être rappelé ${MOMENT[p.rappel_demande.moment]?.replace('vous voulez', 'on veut') || ''}`.trim() : prevu };
   }
+  const d = p.demande_site;
+  if (d && (!depuis || depuis < d.date)) return { rang: -1, motif: `Demande reçue depuis notre site${d.besoin ? ` : ${d.besoin.charAt(0).toLowerCase()}${d.besoin.slice(1)}` : ''}` };
   if (p.rappel_demande && (!depuis || depuis < p.rappel_demande.date)) return { rang: 0, motif: `Demande à être rappelé ${(MOMENT[p.rappel_demande.moment] || '').replace('quand vous voulez', "quand on veut")}`.trim() };
   if (p.statut === 'repondu' && !depuis) return { rang: 0, motif: 'A répondu à notre e-mail' };
   const vue = p.apercu?.derniere_vue;

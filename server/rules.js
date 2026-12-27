@@ -254,7 +254,7 @@ export function callScript(p, sender = DEFAULT_SENDER, { lien = null } = {}) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const d = dirigeantSur(p.dirigeant);
-  const qui = d ? `${d.prenom} ${d.nom}` : 'le ou la responsable';
+  const qui = p.demande_site?.nom || (d ? `${d.prenom} ${d.nom}` : 'le ou la responsable');
   const moi = (sender.appelant || sender.nom || '').trim().split(/\s+/)[0] || '[ton prénom]';
   const ou = sender.base ? `, on est basés à ${sender.base}` : '';
   const site = siteAffichable(sender.site);
@@ -262,8 +262,10 @@ export function callScript(p, sender = DEFAULT_SENDER, { lien = null } = {}) {
   const revenu = !!(p.bounce || p.adresse_hors);
   const ecrit = !!(p.fin_sequence || p.date_envoi);
   const rappel = p.rappel_demande; const vu = p.apercu?.premiere_vue; const joint = (p.appels || []).some((a) => a.resultat === 'rappeler');
-  const cas = rappel ? 'demande' : joint ? 'suite' : p.a_repondu ? 'repondu' : vu ? 'vu' : revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
+  const site_ = p.demande_site && !(p.appels || []).some((a) => a.date > p.demande_site.date && a.resultat !== 'injoignable') ? p.demande_site : null;
+  const cas = site_ ? 'site' : rappel ? 'demande' : joint ? 'suite' : p.a_repondu ? 'repondu' : vu ? 'vu' : revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
   const ouverture = {
+    site: `« Vous nous avez laissé une demande sur notre site${site_?.besoin ? ` (« ${site_.besoin} »)` : ''}, merci. C'est un bon moment pour en parler ? »\nPuis : « Racontez-moi ce qui vous a donné envie de nous écrire. » et l'écouter jusqu'au bout.${site_?.message ? `\nSon message : « ${site_.message} »` : ''}`,
     demande: `« Vous avez demandé à être rappelé après avoir regardé l'aperçu qu'on a préparé pour ${p.nom}. C'est un bon moment ? »\nPuis : « Qu'est-ce qui vous a plu, et qu'est-ce que vous changeriez ? »`,
     suite: `« On s'était parlé il y a quelques jours et vous m'aviez dit de vous rappeler. C'est un bon moment ? »`,
     repondu: `« Vous avez répondu à notre e-mail au sujet de votre site, merci. Je préférais vous appeler, c'est plus simple de vive voix : c'est un bon moment ? »`,

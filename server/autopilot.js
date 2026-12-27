@@ -604,6 +604,7 @@ export async function needsWorker(now = new Date()) {
   if (await db.jobsPending('analyse-compte')) return 'analyse de compte';
   if (await db.jobsPending('posts-semaine')) return 'posts de la semaine';
   if (await db.jobsPending('finances')) return 'chiffres des entreprises';
+  if (await db.jobsPending('demande')) return 'demande reçue depuis le site';
   if (await db.jobsPending('entretien')) return 'entretien des fiches';
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday))) return 'chasse du jour';

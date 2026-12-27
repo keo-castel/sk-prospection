@@ -507,6 +507,7 @@ export async function processJobs({ deadline, concurrency = 3 } = {}) {
         else if (job.type === 'brief-appel') await (await import('./appels.js')).runBriefAppel(job.payload.id);
         else if (job.type === 'analyse-appel') await (await import('./appels.js')).runAnalyseAppel(job.payload.id, job.payload);
         else if (job.type === 'analyse-compte') await (await import('./comptes.js')).runAnalyse(job.payload.id);
+        else if (job.type === 'demande') await (await import('./demandes.js')).completerDemande(job.payload.id);
         else if (job.type === 'entretien') await entretien({ deadline: Math.min(deadline - 90_000, Date.now() + 8 * 60_000) });
         else if (job.type === 'posts-semaine') await (await import('./communication.js')).runPosts(job.payload);
         await db.jobDone(job.id);
