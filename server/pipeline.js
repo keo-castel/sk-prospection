@@ -8,7 +8,7 @@ import { matchScore, SEUIL_SITE } from './correspondance.js';
 import { searchConfigured, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
 import { secteurById, secteurFromNaf } from './sectors.js';
-import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, resigner, BESOINS } from './rules.js';
+import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, resigner, proposerApercu, BESOINS } from './rules.js';
 import { smsConfigured } from './sms.js';
 import { runEtude } from './marche.js';
 import { garderJoignables } from './adresses.js';
@@ -86,13 +86,17 @@ export async function validate(p) {
   return validateMessage({ objet: p.objet, corps: p.message }, p, { sender: s.sender, opposition });
 }
 
-// Avant de relire ou d'envoyer un message : signature à jour (nom renseigné ou changé dans Réglages après la rédaction).
+// Avant de relire ou d'envoyer un message : signature à jour (nom renseigné ou changé dans Réglages après la rédaction),
+// et question finale à jour (proposer un aperçu, pas un rendez-vous) si le texte est celui du QG. Un message que tu as
+// réécrit à la main garde ta question.
 export async function signatureAJour(p) {
   if (p.canal === 'sms' || !p.message) return p;
   const { sender } = await db.settings();
-  const message = resigner(p.message, sender);
+  const texteDuQg = !p.date_envoi && (p.message === p.message_ia || !!p.approuve_par);
+  const aJour = (t) => (texteDuQg ? proposerApercu(resigner(t, sender)) : resigner(t, sender));
+  const message = aJour(p.message);
   if (message === p.message) return p;
-  return db.updateProspect(p.id, { message, ...(p.message_ia ? { message_ia: resigner(p.message_ia, sender) } : {}) }, 'Signature mise à jour');
+  return db.updateProspect(p.id, { message, ...(p.message_ia ? { message_ia: aJour(p.message_ia) } : {}) }, proposerApercu(p.message) !== p.message && texteDuQg ? 'Question finale mise à jour : on propose un aperçu' : 'Signature mise à jour');
 }
 
 // Approbation automatique : validateur OK et aucun avertissement (détail non retrouvé, chiffre douteux…).

@@ -17,6 +17,7 @@ import * as appels from './appels.js';
 import * as comptes from './comptes.js';
 import * as communication from './communication.js';
 import * as linkedin from './linkedin.js';
+import * as apercu from './apercu.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
@@ -46,6 +47,8 @@ export async function handle({ method, path, query = {}, body = {}, meta = {} })
     const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
     try {
       const out = await r.handler({ params, query, body: body || {}, meta });
+      // Page publique (aperçu d'un prospect) : du HTML avec ses propres en-têtes.
+      if (out?.html != null) return { status: out.status || 200, text: out.html, headers: out.headers };
       if (out?.csv != null) return { status: 200, text: out.csv, headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${out.filename}"` } };
       return { status: 200, json: out ?? { ok: true } };
     } catch (err) {
@@ -56,7 +59,8 @@ export async function handle({ method, path, query = {}, body = {}, meta = {} })
   return { status: 404, json: { error: 'Route inconnue' } };
 }
 
-const light = ({ audit, historique, message_ia, ...p }) => ({ ...p, relance_due: relanceDue(p) });
+// Listes : sans l'audit, l'historique ni le contenu de l'aperçu (seulement s'il a été vu).
+const light = ({ audit, historique, message_ia, apercu: ap, ...p }) => ({ ...p, ...(ap ? { apercu: { vues: ap.vues || 0, premiere_vue: ap.premiere_vue || null, derniere_vue: ap.derniere_vue || null, essaye: !!ap.essaye } } : {}), relance_due: relanceDue(p) });
 const mustGet = async (id) => {
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
@@ -131,7 +135,7 @@ route('GET', '/prospects', async ({ query }) => {
 
 route('GET', '/prospects/:id', async ({ params }) => {
   const p = await mustGet(params.id);
-  return fiche(p);
+  return { ...fiche(p), ...(p.apercu ? { apercu_lien: apercu.lienApercu(p, await db.settings()) } : {}) };
 });
 
 route('POST', '/prospects', ({ body }) => pipeline.addManual(body));
@@ -263,7 +267,14 @@ route('POST', '/prospects/:id/suggest', async ({ params, body }) => {
   if (body.reponse) {
     await db.updateProspect(p.id, { reponse_extrait: body.reponse, a_repondu: true, statut: ['envoye', 'relance', 'a_valider', 'approuve'].includes(p.statut) ? 'repondu' : p.statut }, 'Réponse enregistrée');
   }
-  return suggestReply(await db.getProspect(p.id), texte);
+  const frais = await db.getProspect(p.id);
+  return suggestReply(frais, texte, { lien: await apercu.lienPourEmail(frais, await db.settings()) });
+});
+
+// Aperçu préparé pour ce prospect (page privée) : créé au premier clic, refait à la demande, même lien.
+route('POST', '/prospects/:id/apercu', async ({ params, body }) => {
+  const p = await apercu.preparerApercu(params.id, { refaire: !!body.refaire });
+  return { ...fiche(p), apercu_lien: apercu.lienApercu(p, await db.settings()) };
 });
 
 route('POST', '/prospects/:id/appel', async ({ params, body }) => {
@@ -349,6 +360,7 @@ route('POST', '/check', async () => {
     // Une ligne par boîte branchée (deux pendant un changement d'adresse).
     ...(smtpConfigured() ? boitesEnvoi().map((b) => run(`Envoi des e-mails (${fromAddress(b)})`, true, async () => { await verifySmtp(b); return 'connexion acceptée'; }))
       : [run('Envoi des e-mails (SMTP)', false, async () => '')]),
+    run('Lien des aperçus', !!apercu.baseApercu(await db.settings()), async () => apercu.testerLien(await db.settings())),
     ...servicesVerification().map((v) => run(`Vérification des adresses (${v.label}, gratuit)`, true, () => soldeVerification(v.id))),
     ...(imapConfigured() ? boitesLecture().map((b) => run(`Lecture des réponses (${fromAddress(b) || 'IMAP'})`, true, async () => { await verifyImap(b); return 'connexion acceptée'; }))
       : [run('Lecture des réponses (IMAP)', false, async () => '')]),
@@ -416,6 +428,11 @@ route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPa
 
 // ---------- Pages publiques du client (lien privé, sans connexion) ----------
 route('GET', '/public/sante', () => autopilot.sante().catch(() => ({ ok: false })));
+// Aperçu d'un prospect : la page, la visite, « rappelez-moi », « ne plus me contacter ».
+route('GET', '/public/apercu/:cle', ({ params }) => apercu.afficher(params.cle));
+route('POST', '/public/apercu/:cle/vu', ({ params, body }) => apercu.noterVue(params.cle, { essai: !!body.essai }));
+route('POST', '/public/apercu/:cle/rappel', ({ params, body }) => apercu.demanderRappel(params.cle, body));
+route('POST', '/public/apercu/:cle/stop', ({ params }) => apercu.refuserApercu(params.cle));
 route('GET', '/public/doc/:token', ({ params }) => gestion.publicDocument(params.token));
 route('POST', '/public/doc/:token/sign', async ({ params, body, meta }) => {
   const out = await gestion.signDevis(params.token, { ...body, ip: meta.ip, userAgent: meta.userAgent });

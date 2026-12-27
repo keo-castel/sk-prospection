@@ -125,6 +125,25 @@ export function resigner(corps, sender = DEFAULT_SENDER) {
   return paras.join('\n\n');
 }
 
+// Question finale d'un premier e-mail : proposer un aperçu, facile à accepter, plutôt qu'un rendez-vous téléphonique.
+// Les messages rédigés avant ce choix demandent encore « 15 minutes au téléphone » : leur question est remplacée au
+// moment de partir, sans repayer l'IA. Le reste du message (l'accroche, le constat, la solution) ne bouge pas.
+export const QUESTION_APERCU = 'Voulez-vous que je vous envoie un aperçu de ce que cela donnerait pour vous, sans engagement ?';
+const DEMANDE_APPEL = /\b(?:10|15|20|30|dix|quinze|vingt|trente) (?:petites )?min(?:utes)?\b|au t[ée]l[ée]phone|\b(?:bref|court|petit|rapide)? ?(?:[ée]change|appel|cr[ée]neau|rendez-vous)\b|en (?:parler|discuter|[ée]changer)/i;
+export function proposerApercu(corps) {
+  if (typeof corps !== 'string') return corps;
+  const paras = corps.split(/\n\s*\n/);
+  const i = paras.findIndex((x) => x.startsWith('Bonne journée,'));
+  if (i < 2) return corps;
+  const para = paras[i - 1].trim();
+  // Seule la dernière phrase change, et seulement si elle demande un appel (« Seriez-vous disponible… ? », « je vous propose… »).
+  const phrases = para.match(/[^.?!]+[.?!]+/g) || [];
+  const question = (phrases.at(-1) || '').trim();
+  if (!(question.endsWith('?') || /je vous propose/i.test(question)) || !para.endsWith(question) || /aper[çc]u|maquette/i.test(para) || !DEMANDE_APPEL.test(question)) return corps;
+  paras[i - 1] = [para.slice(0, -question.length).trim(), QUESTION_APERCU].filter(Boolean).join(' ');
+  return paras.join('\n\n');
+}
+
 // Phrases d'accroche par besoin : constats prudents (« je n'ai pas trouvé » plutôt que « vous n'avez pas »).
 const CONSTATS = {
   pas_de_site: (p, v) => `En cherchant une entreprise de ${v.metier} à ${p.ville || 'votre secteur'}, je suis tombé sur ${p.nom}, mais je n'ai pas trouvé de site internet à votre nom.`,
@@ -173,9 +192,14 @@ export function buildMessage(p, sender = DEFAULT_SENDER) {
 export const RELANCE_JOURS = [4, 10]; // J+4 puis J+10 après le premier envoi
 export const STOP_APRES_JOURS = 17;
 
-export function relanceText(p, n, sender = DEFAULT_SENDER) {
-  const textes = [
-    `Je me permets de revenir vers vous au sujet de mon message de la semaine dernière. Avez-vous eu le temps d'y jeter un œil ?\n\nSi vous voulez, je vous prépare un aperçu de ce que cela donnerait pour vous : il suffit de répondre « oui » à cet e-mail.`,
+// lien : adresse de l'aperçu préparé pour cette entreprise (server/apercu.js). Sans lien, on propose de le préparer.
+export function relanceText(p, n, sender = DEFAULT_SENDER, { lien = null } = {}) {
+  const le = p.date_envoi ? ` du ${new Date(p.date_envoi).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', timeZone: 'Europe/Paris' })}` : '';
+  const textes = lien ? [
+    `Je me permets de revenir vers vous au sujet de mon message${le}.\n\nPlutôt que de longues explications, j'ai préparé une page qui montre ce que cela donnerait pour ${p.nom}. Vous pouvez la regarder et l'essayer sur votre téléphone, sans rien installer :\n${lien}\n\nDites-moi ce que vous en pensez, même en deux mots : il suffit de répondre à cet e-mail.`,
+    `Dernier petit message de ma part : si le moment n'est pas le bon, aucun souci, je ne vous relancerai plus.\n\nL'aperçu préparé pour ${p.nom} reste en ligne si vous voulez y jeter un œil :\n${lien}\n\nEt si le sujet vous intéresse plus tard, il vous suffit de répondre à cet e-mail.`,
+  ] : [
+    `Je me permets de revenir vers vous au sujet de mon message${le}. Avez-vous eu le temps d'y jeter un œil ?\n\nSi vous voulez, je vous prépare un aperçu de ce que cela donnerait pour vous : il suffit de répondre « oui » à cet e-mail.`,
     `Dernier petit message de ma part : si le moment n'est pas le bon, aucun souci, je ne vous relancerai plus.\n\nEt si le sujet vous intéresse plus tard, il vous suffit de répondre à cet e-mail.`,
   ];
   return [salutation(p), textes[Math.min(n, textes.length) - 1], `Bonne journée,\n${signature(sender)}`].join('\n\n');
@@ -368,8 +392,9 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
 // Retourne la liste des problèmes ; vide : envoyable.
 const JOUR_HEURE = /(?<![\p{L}])(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|demain)(?![\p{L}])|\b\d{1,2}\s?h(?:\s?\d{2})?\b|\b\d{1,2}:\d{2}\b/iu;
 const PRIX = /\d[\d\s.,]*\s?(?:€|euros?\b|eur\b|ht\b|ttc\b)|€/i;
-export function controleReponse(texte, { prix = {}, disponibilites = '', nom = '' } = {}) {
-  const t = String(texte || '');
+// lien : l'aperçu de ce prospect, seul lien autorisé dans une réponse automatique.
+export function controleReponse(texte, { prix = {}, disponibilites = '', nom = '', lien = '' } = {}) {
+  const t = lien ? String(texte || '').split(lien).join('') : String(texte || '');
   const pb = [];
   const n = words(t);
   if (n < 20 || n > 140) pb.push(`longueur (${n} mots)`);

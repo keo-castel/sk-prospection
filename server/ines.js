@@ -10,6 +10,7 @@ import { suggestReply, writeMessage } from './ai/tasks.js';
 import { sendEmail, smtpConfigured, imapConfigured, fromAddress, dejaEcrit, boiteDe } from './mailer.js';
 import { validate, signatureAJour } from './pipeline.js';
 import { resigner, controleReponse } from './rules.js';
+import { lienPourEmail } from './apercu.js';
 import * as gestion from './gestion.js';
 import * as projets from './projets.js';
 import { env } from './env.js';
@@ -310,8 +311,10 @@ export async function traiterReponses() {
   for (const p of list) {
     let intention = STOP.test(p.reponse_extrait) ? 'stop' : NON.test(p.reponse_extrait) ? 'pas_interesse' : 'autre';
     let proposition = null;
+    let lien = null;
     if (aiInfo().configured && intention === 'autre') {
-      try { const s = await suggestReply(p, p.reponse_extrait); intention = s.intention; proposition = s.reponse; } catch { /* IA indisponible : question sans proposition */ }
+      lien = await lienPourEmail(p, await db.settings());
+      try { const s = await suggestReply(p, p.reponse_extrait, { lien }); intention = s.intention; proposition = s.reponse; } catch { /* IA indisponible : question sans proposition */ }
     }
     await db.updateProspect(p.id, { ines_vu: true });
     if (intention === 'stop' && r.classerRefus) {
@@ -330,7 +333,7 @@ export async function traiterReponses() {
     // de ta part (ou si tu lui as déjà répondu depuis ta boîte). Objection, demande ambiguë : toujours à toi.
     const s = await db.settings();
     const auto = r.repondreSansMoi && !!p.email && smtpConfigured() && imapConfigured() && ['interesse', 'question'].includes(intention)
-      && !!proposition && !controleReponse(proposition, { prix: s.prix, disponibilites: s.disponibilites, nom: s.sender.nom }).length;
+      && !!proposition && !controleReponse(proposition, { prix: s.prix, disponibilites: s.disponibilites, nom: s.sender.nom, lien }).length;
     const autoAt = auto ? new Date(Date.now() + DELAI_REPONSE_AUTO).toISOString() : null;
     const heure = autoAt && new Date(autoAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: s.timezone || 'Europe/Paris' });
     await demander({

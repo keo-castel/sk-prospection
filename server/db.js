@@ -51,7 +51,10 @@ export const DEFAULT_SETTINGS = {
   // Prix affichés dans Closing (laissés vides tant que SK Automation ne les a pas fixés).
   prix: { site: '', crm: '', automation: '' },
   // Alertes graves et résumé du soir par e-mail (adresse vide : la boîte d'envoi elle-même).
-  alertes: { email: '', parEmail: true, resume: true },
+  alertes: { email: '', parEmail: true, resume: true, appelant: '' },
+  // Aperçu envoyé aux prospects (server/apercu.js). base : adresse publique (https://skautomation.fr/apercu), vide tant
+  // que le site ne la relaie pas ; actif : les relances et les réponses d'Inès peuvent contenir le lien.
+  apercu: { actif: true, base: '' },
 };
 
 let current = null;
@@ -84,6 +87,7 @@ const merge = (v) => ({
   dailyHunt: { ...DEFAULT_SETTINGS.dailyHunt, ...v?.dailyHunt },
   prix: { ...DEFAULT_SETTINGS.prix, ...v?.prix },
   alertes: { ...DEFAULT_SETTINGS.alertes, ...v?.alertes },
+  apercu: { ...DEFAULT_SETTINGS.apercu, ...v?.apercu },
 });
 export async function settings() {
   if (settingsCache && Date.now() - settingsCache.at < 3000) return settingsCache.value;
@@ -93,7 +97,9 @@ export async function settings() {
 }
 export async function updateSettings(patch) {
   const s = merge(await store().kvGet('settings'));
-  const next = merge({ ...s, ...patch, sender: { ...s.sender, ...patch.sender }, hunt: { ...s.hunt, ...patch.hunt }, dailyHunt: { ...s.dailyHunt, ...patch.dailyHunt }, prix: { ...s.prix, ...patch.prix }, alertes: { ...s.alertes, ...patch.alertes } });
+  const next = merge({ ...s, ...patch, sender: { ...s.sender, ...patch.sender }, hunt: { ...s.hunt, ...patch.hunt }, dailyHunt: { ...s.dailyHunt, ...patch.dailyHunt }, prix: { ...s.prix, ...patch.prix }, alertes: { ...s.alertes, ...patch.alertes }, apercu: { ...s.apercu, ...patch.apercu } });
+  next.apercu.base = String(next.apercu.base || '').trim().replace(/\/+$/, '');
+  if (next.apercu.base && !/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(?:\/[\w-]+)*$/i.test(next.apercu.base)) throw Object.assign(new Error("L'adresse des aperçus doit commencer par https:// (exemple : https://skautomation.fr/apercu)"), { status: 400 });
   next.dailyCap = Math.max(1, Math.min(80, +next.dailyCap || 40));
   next.relanceCap = Math.max(0, Math.min(120, Number.isFinite(+next.relanceCap) ? Math.round(+next.relanceCap) : 40));
   next.smsDailyCap = Math.max(0, Math.min(100, +next.smsDailyCap || 0));

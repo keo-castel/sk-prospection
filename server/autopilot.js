@@ -16,6 +16,7 @@ import { aiInfo } from './ai/providers.js';
 import { resumeCouts } from './ai/couts.js';
 import { domaineRecoitMails, domaineEmail, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { siteDouteux } from './correspondance.js';
+import { lienPourEmail } from './apercu.js';
 
 const INBOX_EVERY_MS = 15 * 60_000;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -338,11 +339,13 @@ async function relancer(p) {
     return null;
   }
   const n = relanceDue(p) || (p.relances || []).length + 1;
-  const text = relanceText(p, n, s.sender);
   if (await db.isOpposed(p.email)) {
     await db.updateProspect(p.id, { statut: 'stop' }, "Relance annulée : liste d'opposition");
     return null;
   }
+  // La relance montre l'aperçu préparé pour cette entreprise (si l'adresse publique des aperçus est réglée).
+  const lien = s.dryRun ? null : await lienPourEmail(p, s);
+  const text = relanceText(p, n, s.sender, { lien });
   if (s.dryRun) {
     await sendEmail({ to: fromAddress(), subject: `[TEST relance ${n} → ${p.email}] Re: ${p.objet}`, text, senderName: senderName(s) });
     await db.updateProspect(p.id, { test_at: new Date().toISOString() }, `Relance ${n} de test`);
