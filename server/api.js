@@ -46,15 +46,20 @@ export async function handle({ method, path, query = {}, body = {}, meta = {} })
     if (r.method !== method) continue;
     const m = path.match(r.re);
     if (!m) continue;
-    const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+    let params;
+    // « % » isolé dans une adresse : la faute vient de la demande, pas du QG (sans ce filet, le serveur local s'arrêtait).
+    try { params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])])); } catch { return { status: 400, json: { error: 'Adresse invalide' } }; }
     try {
       const out = await r.handler({ params, query, body: body || {}, meta });
       // Page publique (aperçu d'un prospect) : du HTML avec ses propres en-têtes.
       if (out?.html != null) return { status: out.status || 200, text: out.html, headers: out.headers };
       if (out?.csv != null) return { status: 200, text: out.csv, headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${out.filename}"` } };
+      if (out?.entetes) return { status: 200, json: out.json, headers: out.entetes };
       return { status: 200, json: out ?? { ok: true } };
     } catch (err) {
       if (!err.status) console.error(err);
+      // Erreur imprévue sur une page publique : le détail (nom de table, réponse d'un service) reste dans les journaux.
+      if (!err.status && path.startsWith('/public/')) return { status: 500, json: { error: 'Une erreur est survenue. Réessayez dans un instant.' } };
       return { status: err.status || 500, json: { error: err.message, ...(err.extra || {}) } };
     }
   }
@@ -300,7 +305,10 @@ route('GET', '/prospects/:id/script', async ({ params }) => { const s = await db
 
 route('GET', '/export.csv', async () => {
   const cols = ['nom', 'siren', 'secteur', 'ville', 'code_postal', 'effectif_label', 'dirigeant', 'site', 'email', 'telephone', 'canal', 'score', 'statut', 'besoin_principal', 'date_envoi', 'relances', 'a_repondu', 'notes'];
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  // Un texte lu sur un site inconnu peut commencer par « = » : Excel l'exécuterait comme une formule. L'apostrophe en
+  // fait un simple texte (les nombres restent des nombres).
+  const texte = (v) => (/^\s*[=+\-@\t\r]/.test(v) && !/^-?\d+(?:[.,]\d+)?$/.test(v) ? `'${v}` : v);
+  const esc = (v) => `"${texte(String(v ?? '')).replace(/"/g, '""')}"`;
   const rows = (await db.listProspects({ light: true, limit: 50000 })).map((p) => cols.map((c) => esc(
     c === 'dirigeant' ? (p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '') : c === 'relances' ? (p.relances || []).length : p[c],
   )).join(';'));
@@ -428,7 +436,16 @@ route('POST', '/gestion/factures/:id/emit', ({ params, body }) => gestion.emitFa
 route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPaid(params.id, body.date));
 
 // ---------- Pages publiques du client (lien privé, sans connexion) ----------
-route('GET', '/public/sante', () => autopilot.sante().catch(() => ({ ok: false })));
+// Lue par le veilleur toutes les demi-heures : une réponse sert une minute (réseau de Netlify), une lecture de la base
+// trente secondes au plus, même si quelqu'un l'appelle en boucle.
+const santeRecente = { le: 0, valeur: null };
+route('GET', '/public/sante', async () => {
+  if (!santeRecente.valeur || Date.now() - santeRecente.le > 30_000) Object.assign(santeRecente, { le: Date.now(), valeur: autopilot.sante().catch(() => null) });
+  const etat = await santeRecente.valeur;
+  // Lecture ratée : rien n'est gardé, le prochain essai du veilleur relit vraiment.
+  if (!etat) { santeRecente.valeur = null; return { ok: false }; }
+  return { json: etat, entetes: { 'Cache-Control': 'no-store', 'Netlify-CDN-Cache-Control': 'public, durable, max-age=60', 'Netlify-Vary': 'query=v' } };
+});
 // Aperçu d'un prospect : la page, la visite, « rappelez-moi », « ne plus me contacter ».
 route('GET', '/public/apercu/:cle', ({ params }) => apercu.afficher(params.cle));
 route('POST', '/public/apercu/:cle/vu', ({ params, body }) => apercu.noterVue(params.cle, { essai: !!body.essai }));

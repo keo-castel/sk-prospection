@@ -7,5 +7,6 @@ export default defineConfig({
   envDir: '..',
   plugins: [react()],
   build: { outDir: '../dist', emptyOutDir: true },
-  server: { port: 5174, proxy: { '/api': 'http://localhost:3002' } },
+  // 127.0.0.1 : le serveur local n'écoute que là (« localhost » peut mener à ::1).
+  server: { port: 5174, proxy: { '/api': 'http://127.0.0.1:3002' } },
 });

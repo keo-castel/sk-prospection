@@ -1,7 +1,7 @@
 [build]
   command = "npm run build"
   publish = "dist"
-  # Pas de mise en ligne (15 crédits Netlify) quand seuls la documentation, les tests ou le SQL changent.
+  # Pas de mise en ligne quand seuls la documentation, les tests ou le SQL changent.
   ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)README.md' ':(exclude)supabase' ':(exclude)server/*.test.js' ':(exclude)scripts' ':(exclude)Lancer.bat' ':(exclude).env.example' ':(exclude).github' ':(exclude).claude' ':(exclude)CLAUDE.md'"
 
 [build.environment]
@@ -11,7 +11,7 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
   # Modules livrés tels quels (chargements dynamiques que l'empaqueteur ne suit pas toujours).
-  external_node_modules = ["@anthropic-ai/sdk", "@google/genai", "@supabase/supabase-js", "cheerio", "imapflow", "nodemailer"]
+  external_node_modules = ["@anthropic-ai/sdk", "@google/genai", "@supabase/supabase-js", "cheerio", "parse5-htmlparser2-tree-adapter", "imapflow", "nodemailer"]
 
 # Application d'une seule page : toutes les adresses servent index.html (l'API /api/* est prise par la fonction).
 [[redirects]]

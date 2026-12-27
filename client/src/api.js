@@ -11,7 +11,7 @@ async function call(method, url, body) {
   const res = await fetch(`/api${url}`, { method, headers: await headers(!!body), body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
   // data : détails utiles à l'écran (ex. un refus du validateur qu'on peut lever).
-  if (!res.ok) throw Object.assign(new Error(data.error || `Erreur ${res.status}`), { data });
+  if (!res.ok) throw Object.assign(new Error(data.error || (res.status === 429 ? "Trop de demandes d'affilée : attends une minute, puis réessaie" : `Erreur ${res.status}`)), { data });
   return data;
 }
 
