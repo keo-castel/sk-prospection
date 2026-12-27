@@ -17,8 +17,9 @@ import { resumeCouts } from './ai/couts.js';
 import { domaineRecoitMails, domaineEmail, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { siteDouteux } from './correspondance.js';
 import { lienPourEmail } from './apercu.js';
-import { localParts, jourFerie, jourOuvre } from './calendrier.js';
+import { localParts, jourFerie, jourOuvre, lundiDe } from './calendrier.js';
 import { listeDuMatin } from './telephone.js';
+import { suivreRdv } from './rdv.js';
 export { localParts, jourFerie };
 
 const INBOX_EVERY_MS = 15 * 60_000;
@@ -565,6 +566,15 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
   if (ap.lastListe !== local.ymd && local.hour >= 8.5 && local.hour < 12 && jourOuvre(local.ymd) && (await db.lock('liste-appels', 300))) {
     await db.setState('autopilot', { lastListe: local.ymd });
     await listeDuMatin({ now, baseUrl }).catch((err) => db.log(`Liste d'appels du jour : ${err.message}`, 'error'));
+  }
+  // Rendez-vous : confirmations écrites en attente, rappels de la veille.
+  if (await db.lock('rdv', 60)) await suivreRdv({ now }).catch((err) => db.log(`Suivi des RDV : ${err.message}`, 'error'));
+  // Lundi matin (ou premier jour ouvré de la semaine) : bilan de la semaine écoulée, avec les conseils chiffrés.
+  const semaine = lundiDe(local.ymd);
+  if (ap.lastBilanSemaine !== semaine && local.hour >= 8 && jourOuvre(local.ymd) && (await db.lock('bilan-semaine', 300))) {
+    await db.setState('autopilot', { lastBilanSemaine: semaine });
+    const { bilanSemaine } = await import('./resultats.js');
+    await bilanSemaine({ now }).catch((err) => db.log(`Bilan de la semaine : ${err.message}`, 'error'));
   }
   // Entretien des fiches une fois par jour ouvré : refus de prospection au registre, contacts retrouvés dans les listes publiques.
   if (ap.lastEntretien !== local.ymd && local.hour >= 8 && jourOuvre(local.ymd) && (await db.lock('entretien', 300))) {

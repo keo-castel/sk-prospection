@@ -279,6 +279,7 @@ route('POST', '/prospects/:id/apercu', async ({ params, body }) => {
 });
 
 // ---------- Mode appel ----------
+route('GET', '/resultats', async () => (await import('./resultats.js')).resultats());
 route('GET', '/telephone', () => telephone.vue());
 route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
 route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));
