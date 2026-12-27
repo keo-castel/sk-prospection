@@ -4,6 +4,7 @@ import { secteurById, OFFRES } from './sectors.js';
 import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { dirigeantSur } from './sirene.js';
 import { siteDouteux } from './correspondance.js';
+import { SOURCES_PUBLIQUES } from './annuaires.js';
 
 // ---------- Besoins ----------
 // poids : importance dans le score. mention : le besoin peut servir d'accroche dans le premier message.
@@ -109,6 +110,18 @@ export function signature(sender = DEFAULT_SENDER) {
 }
 
 export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
+
+// D'où vient l'adresse, quand elle sort d'une liste publique : dit une fois, juste après la phrase de désinscription.
+// L'information est due à la personne (RGPD, article 14), et une source connue rassure. Rien si l'adresse vient du site.
+const MENTIONS = [...new Set(Object.values(SOURCES_PUBLIQUES).map((x) => x.mention))];
+export function mentionSource(corps, p) {
+  if (typeof corps !== 'string') return corps;
+  const mention = SOURCES_PUBLIQUES[p?.sources_contact?.[String(p?.email || '').toLowerCase()]]?.mention;
+  let t = corps;
+  for (const m of MENTIONS) if (m !== mention) t = t.replace(` ${m}`, '');
+  if (!mention || t.includes(mention) || !t.includes(OPT_OUT)) return t;
+  return t.replace(OPT_OUT, `${OPT_OUT} ${mention}`);
+}
 
 // Message pas encore parti dont la signature n'est plus celle de Réglages (écrit avant que tu renseignes ton nom, ou
 // avant un changement de téléphone ou de site) : on remet le bloc de signature à jour, sans toucher au reste.
@@ -368,6 +381,8 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   const dir = dirigeantSur(p.dirigeant);
   add('nom', motsDuNom(p).some((m) => citeMot(texte, m)) || (dir?.nom && texte.includes(norm(dir.nom))), "Le nom de l'entreprise ou du dirigeant est cité");
   add('signature', !!sender.nom && body.includes(sender.nom), sender.nom ? `Signature (${sender.nom})` : 'Signature : renseigne ton nom dans Réglages');
+  // Refus noté au registre national : jamais de message automatique. Reste possible à la main si c'est elle qui t'a contacté.
+  if (p.opposition_prospection) add('registre', false, "Cette entreprise refuse la prospection (registre national) : n'écris que si c'est elle qui t'a contacté", 'warning');
   add('optout', /stop|ne (?:plus )?(?:vous )?(?:recevoir|écrire|écrirai)|désinscri/i.test(body), 'Possibilité de ne plus être contacté (RGPD)');
   add('spam', !SPAM_ERR.test(`${objet} ${body}`), 'Aucune formule de spam (« cliquez ici », « !! »…)');
   add('spam_doux', !SPAM_WARN.test(`${objet} ${body}`), 'Pas de mots qui déclenchent les filtres (gratuit, promo, urgent…)', 'warning');

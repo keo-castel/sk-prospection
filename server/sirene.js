@@ -100,16 +100,22 @@ export function normalizeCompany(r) {
     departement: s.departement || (s.code_postal || '').slice(0, 2) || null,
     dirigeant: mainDirigeant(r.dirigeants),
     en_liquidation: enLiquidation(r.dirigeants),
+    code_commune: s.commune || null,
+    // Le registre national note les entreprises qui refusent que leurs données servent à la prospection (article R.123-320
+    // du Code de commerce, article 21 du RGPD) : on ne les contacte pas.
+    opposition_prospection: r.opposition_diffusion_commerciale === true,
+    rge: r.complements?.est_rge === true,
     entrepreneur_individuel: !!r.complements?.est_entrepreneur_individuel,
   };
 }
 
 // Recherche paginée (25 résultats par page au plus).
-export async function searchCompanies({ naf = [], zoneParams = {}, tranches = [], page = 1, q = '' }) {
+export async function searchCompanies({ naf = [], zoneParams = {}, tranches = [], page = 1, q = '', rge = false }) {
   const params = new URLSearchParams({ etat_administratif: 'A', per_page: '25', page: String(page) });
   if (q) params.set('q', q);
   if (naf.length) params.set('activite_principale', naf.join(','));
   if (tranches.length) params.set('tranche_effectif_salarie', tranches.join(','));
+  if (rge) params.set('est_rge', 'true');
   for (const [k, v] of Object.entries(zoneParams)) params.set(k, v);
   const data = await throttled(`${API}/search?${params}`);
   return {

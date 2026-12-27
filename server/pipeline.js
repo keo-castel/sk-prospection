@@ -8,22 +8,23 @@ import { matchScore, SEUIL_SITE } from './correspondance.js';
 import { searchConfigured, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
 import { secteurById, secteurFromNaf } from './sectors.js';
-import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, resigner, proposerApercu, BESOINS } from './rules.js';
+import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, resigner, proposerApercu, mentionSource, BESOINS } from './rules.js';
 import { smsConfigured } from './sms.js';
 import { runEtude } from './marche.js';
-import { garderJoignables } from './adresses.js';
+import { garderJoignables, domaineEmail, FREE_MAIL } from './adresses.js';
+import { contactsPublics, secteurRge } from './annuaires.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // ---------- Site officiel ----------
-async function findWebsite(company, log) {
+async function findWebsite(company, log, pub = null) {
   await db.activity('enqueteur', `Je cherche le site de ${company.nom}${company.ville ? ` (${company.ville})` : ''}…`);
-  const found = await findWebsiteInner(company, log);
+  const found = await findWebsiteInner(company, log, pub);
   await db.activity('enqueteur', found.site ? `Trouvé : ${domainOf(found.site)} pour ${company.nom}` : `Aucun site pour ${company.nom}, je le note`);
   return found;
 }
 
-async function findWebsiteInner(company, log) {
+async function findWebsiteInner(company, log, pub = null) {
   const tried = new Set();
   const tryUrl = async (url, minScore, source) => {
     const origin = normalizeUrl(url);
@@ -36,6 +37,13 @@ async function findWebsiteInner(company, log) {
     } catch { /* site candidat illisible */ }
     return null;
   };
+  // Site déclaré par l'entreprise dans un annuaire public, ou domaine de son adresse e-mail publiée : retrouvé par son
+  // SIREN, donc sans risque de confusion, et sans recherche web ni IA à payer.
+  const domaine = (pub?.emails || []).find((e) => !FREE_MAIL.test(e));
+  for (const [url, min] of [[pub?.site, 15], [domaine && `https://${domaineEmail(domaine)}`, 30]]) {
+    const found = url && await tryUrl(url, min, 'annuaire');
+    if (found) return found;
+  }
   if (searchConfigured() && !searchQuota().empty) {
     try {
       for (const c of await findWebsiteCandidates(company)) {
@@ -93,15 +101,17 @@ export async function signatureAJour(p) {
   if (p.canal === 'sms' || !p.message) return p;
   const { sender } = await db.settings();
   const texteDuQg = !p.date_envoi && (p.message === p.message_ia || !!p.approuve_par);
-  const aJour = (t) => (texteDuQg ? proposerApercu(resigner(t, sender)) : resigner(t, sender));
+  const aJour = (t) => (texteDuQg ? mentionSource(proposerApercu(resigner(t, sender)), p) : resigner(t, sender));
   const message = aJour(p.message);
   if (message === p.message) return p;
   return db.updateProspect(p.id, { message, ...(p.message_ia ? { message_ia: aJour(p.message_ia) } : {}) }, proposerApercu(p.message) !== p.message && texteDuQg ? 'Question finale mise à jour : on propose un aperçu' : 'Signature mise à jour');
 }
 
 // Approbation automatique : validateur OK et aucun avertissement (détail non retrouvé, chiffre douteux…).
-function autoStatut(p, validation, s) {
+export const RAISON_REGISTRE = 'Refuse la prospection (registre national des entreprises)';
+function autoStatut(p, validation, s, manuel = false) {
   if (p.en_liquidation) return { statut: 'ecarte', raison_ecart: 'Entreprise en liquidation (un liquidateur est nommé)' };
+  if (p.opposition_prospection && !manuel) return { statut: 'ecarte', raison_ecart: RAISON_REGISTRE };
   if (!p.email && !(p.phones || []).length) return { statut: 'ecarte', raison_ecart: p.linkedin_url ? 'Aucun e-mail ni téléphone (LinkedIn seulement)' : 'Aucun e-mail ni téléphone trouvé' };
   if (p.score < s.minScore) return { statut: 'ecarte', raison_ecart: `Score trop bas (${p.score} < ${s.minScore})` };
   if (p.canal === 'appel') return { statut: 'a_appeler' };
@@ -110,10 +120,13 @@ function autoStatut(p, validation, s) {
 }
 
 // Données d'une entreprise → fiche complète prête à envoyer (ou à valider / appeler).
-export async function enrich(company, { siteUrl = null, log } = {}) {
+// dejaCherche : fiche existante reprise (contacts retrouvés plus tard) : ni son site ni son LinkedIn ne sont recherchés à
+// nouveau. pub : coordonnées des annuaires publics, si elles viennent d'être lues.
+export async function enrich(company, { siteUrl = null, log, manuel = false, dejaCherche = null, pub } = {}) {
   const s = await db.settings();
   const secteur = company.secteur || secteurFromNaf(company.naf)?.id || null;
   let siteInfo;
+  if (pub === undefined) pub = await contactsPublics({ ...company, secteur }, { log });
   if (siteUrl) {
     try {
       const audit = await auditSite(siteUrl);
@@ -121,21 +134,32 @@ export async function enrich(company, { siteUrl = null, log } = {}) {
     } catch (err) {
       siteInfo = { site: normalizeUrl(siteUrl), audit: { error: err.message }, site_source: 'manuel' };
     }
+  } else if (dejaCherche && (dejaCherche.site || !(pub?.site || (pub?.emails || []).some((e) => !FREE_MAIL.test(e))))) {
+    siteInfo = { site: dejaCherche.site || null, audit: dejaCherche.audit || null, site_source: dejaCherche.site_source || null };
   } else {
-    siteInfo = await findWebsite(company, log);
+    siteInfo = await findWebsite(company, log, pub);
   }
   const a = siteInfo.audit && !siteInfo.audit.error ? siteInfo.audit : null;
   // Adresses classées, sans celles dont le domaine ne reçoit sûrement pas d'e-mails (elles reviendraient en erreur).
-  const emails = a ? await garderJoignables(rankEmails(a.emails, a.domain, company.dirigeant)) : [];
+  const duSite = a ? await garderJoignables(rankEmails(a.emails, a.domain, company.dirigeant)) : [];
+  // Puis celles des annuaires publics : l'adresse affichée sur le site est la plus à jour.
+  const publics = pub?.emails?.length ? await garderJoignables(pub.emails) : [];
+  const ko = new Set((dejaCherche?.emails_ko || []).map((e) => String(e).toLowerCase()));
+  const emails = [...new Set([...duSite, ...publics])].filter((e) => !ko.has(e));
+  const phones = [...new Set([...(a?.phones || []), ...(pub?.phones || [])])];
   const p = {
     ...company,
     secteur,
     ...siteInfo,
     emails,
     email: emails[0] || null,
-    email_source: emails[0] ? 'site' : null,
-    phones: a?.phones || [],
-    telephone: a?.phones?.[0] || null,
+    email_source: emails[0] ? (duSite.includes(emails[0]) ? 'site' : 'annuaire') : null,
+    // D'où vient chaque adresse des annuaires publics : cité dans le premier message.
+    sources_contact: Object.fromEntries(publics.filter((e) => !duSite.includes(e)).map((e) => [e, pub.sources[e]])),
+    phones,
+    telephone: phones[0] || null,
+    annuaires_vus: new Date().toISOString(),
+    registre_vu: new Date().toISOString(),
   };
   Object.assign(p, derive(p, s));
   if (a) {
@@ -144,19 +168,21 @@ export async function enrich(company, { siteUrl = null, log } = {}) {
   } else if (siteInfo.audit?.error) {
     await db.activity('auditeur', `Le site de ${company.nom} ne répond pas (${siteInfo.audit.error.slice(0, 60)})`);
   }
-  p.linkedin_url = await linkedinFor(p, log);
-  p.linkedin_statut = p.linkedin_url ? 'a_inviter' : null;
-  if (p.linkedin_url && p.dirigeant) await db.activity('linkedin', `Profil LinkedIn de ${p.dirigeant.prenom} ${p.dirigeant.nom} (${p.nom}) trouvé, invitation préparée`);
+  if (emails[0] && !duSite.length) await db.activity('enqueteur', `Adresse de ${company.nom} trouvée dans une liste publique, sans recherche payante`);
+  p.linkedin_url = dejaCherche ? dejaCherche.linkedin_url || null : await linkedinFor(p, log);
+  p.linkedin_statut = p.linkedin_url ? dejaCherche?.linkedin_statut || 'a_inviter' : null;
+  if (p.linkedin_url && p.dirigeant && !dejaCherche) await db.activity('linkedin', `Profil LinkedIn de ${p.dirigeant.prenom} ${p.dirigeant.nom} (${p.nom}) trouvé, invitation préparée`);
   Object.assign(p, linkedinTexts(p, s.sender));
   // Pas de contact du tout : le message ne partira pas, inutile de payer l'IA (modèle fixe, réécrit si un contact est ajouté).
-  const useAI = !!(p.email || p.phones.length) && !p.en_liquidation;
+  const useAI = !!(p.email || p.phones.length) && !p.en_liquidation && !(p.opposition_prospection && !manuel);
   if (useAI) await db.activity('redacteur', `J'écris à ${p.nom}${p.besoin_principal ? ` : ${BESOINS[p.besoin_principal]?.label.toLowerCase()}` : ''}…`);
   const m = await writeMessage(p, { useAI });
+  m.corps = mentionSource(m.corps, p);
   Object.assign(p, { objet: m.objet, message: m.corps, message_ia: m.corps, sms: m.sms, accroche_detail: m.accroche_detail, ia: m.ia, ia_erreur: m.ia_erreur || null });
   if (m.besoin_principal) p.besoin_principal = m.besoin_principal;
   if (p.canal === 'appel') p.script_appel = callScript(p, s.sender);
   p.validation = await validate(p);
-  const decision = autoStatut(p, p.validation, s);
+  const decision = autoStatut(p, p.validation, s, manuel);
   await db.activity('validateur', {
     approuve: `Message pour ${p.nom} validé ✓ il part dans la file d'envoi`,
     a_valider: `Message pour ${p.nom} à relire : ${(p.validation.errors[0] || p.validation.warnings[0] || '').slice(0, 90)}`,
@@ -188,6 +214,7 @@ export async function refresh(id, { rewrite = false, reaudit = false } = {}) {
   p = { ...p, ...patch };
   if (rewrite) {
     const m = await writeMessage(p);
+    m.corps = mentionSource(m.corps, p);
     // Nouveau texte : les points de style levés sur l'ancien (« approuver quand même ») ne valent plus.
     Object.assign(patch, { objet: m.objet, message: m.corps, message_ia: m.corps, sms: m.sms, accroche_detail: m.accroche_detail, ia: m.ia, ia_erreur: m.ia_erreur || null, derogations: [] });
     p = { ...p, ...patch };
@@ -219,8 +246,77 @@ export async function addManual({ siren, site, nom, ville, secteur }) {
   if (secteur) company.secteur = secteur;
   const dup = await db.findDuplicate({ siren: company.siren, site });
   if (dup) throw fail(409, `Déjà dans la base : ${dup.nom} (${dup.statut})`);
-  const p = await enrich(company, { siteUrl: site || null });
+  const p = await enrich(company, { siteUrl: site || null, manuel: true });
   return db.addProspect({ ...p, source: 'manuel' });
+}
+
+// ---------- Entretien des fiches déjà en base ----------
+// Fiches d'avant la lecture du registre : l'entreprise refuse-t-elle la prospection, ou est-elle fermée ? Lu une seule
+// fois par fiche. Une entreprise qui refuse n'est plus contactée, sauf si elle t'a déjà répondu ou que tu l'as ajoutée.
+const EN_CONVERSATION = ['repondu', 'rdv', 'devis', 'signe', 'refuse', 'stop'];
+export async function verifierRegistre(p) {
+  if (!p?.siren || p.registre_vu) return p;
+  const c = await getCompany(p.siren).catch(() => null);
+  if (!c) return p; // annuaire injoignable : on réessaiera
+  const patch = { registre_vu: new Date().toISOString(), opposition_prospection: c.opposition_prospection, rge: c.rge, code_commune: c.code_commune, siret: p.siret || c.siret };
+  const libre = !p.a_repondu && !EN_CONVERSATION.includes(p.statut) && p.source !== 'manuel' && !p.apres_appel && !p.rappel_demande;
+  const motif = c.en_liquidation ? 'Entreprise en liquidation (un liquidateur est nommé)' : c.opposition_prospection ? RAISON_REGISTRE : null;
+  if (!motif || !libre) return db.updateProspect(p.id, patch);
+  return db.updateProspect(p.id, {
+    ...patch, statut: p.date_envoi ? 'stop' : 'ecarte', raison_ecart: motif, ...(p.linkedin_statut === 'a_inviter' ? { linkedin_statut: null } : {}),
+  }, `${p.date_envoi ? 'Relances arrêtées' : 'Écarté'} : ${motif.charAt(0).toLowerCase()}${motif.slice(1)}`);
+}
+
+// Fiches sans e-mail (écartées faute de contact, ou à appeler) : leur adresse est peut-être dans une liste publique.
+const SANS_CONTACT = /^Aucun e-mail ni téléphone/;
+const aRetrouver = (p) => p.siren && !p.annuaires_vus && !p.date_envoi && !(p.appels || []).length
+  && ((p.statut === 'ecarte' && SANS_CONTACT.test(p.raison_ecart || '')) || (p.statut === 'a_appeler' && !p.email));
+const FICHE = ['siren', 'siret', 'nom', 'raison_sociale', 'naf', 'effectif', 'effectif_label', 'categorie', 'date_creation', 'adresse', 'code_postal', 'ville', 'departement', 'dirigeant', 'en_liquidation', 'entrepreneur_individuel', 'code_commune', 'opposition_prospection', 'rge', 'secteur'];
+
+export async function retrouverContact(id) {
+  let p = await db.getProspect(id);
+  if (!p || !aRetrouver(p)) return null;
+  p = await verifierRegistre(p);
+  if (!aRetrouver(p) || p.opposition_prospection) return null;
+  let panne = false;
+  const pub = await contactsPublics(p, { log: () => { panne = true; } });
+  // Rien de neuf : la fiche ne bouge pas (et on ne la relit plus, sauf si une source était en panne).
+  if (!pub || (p.statut === 'a_appeler' ? !pub.emails.length : !pub.emails.length && !pub.phones.length)) {
+    if (!panne) await db.updateProspect(p.id, { annuaires_vus: new Date().toISOString() });
+    return null;
+  }
+  const company = Object.fromEntries(FICHE.map((k) => [k, p[k]]));
+  const neuf = await enrich(company, { pub, dejaCherche: p });
+  const { statut } = neuf;
+  // Une fiche à appeler garde son numéro, même s'il ne vient pas du site.
+  neuf.phones = [...new Set([...(p.phones || []), ...neuf.phones])];
+  neuf.telephone = p.telephone || neuf.telephone;
+  await db.updateProspect(p.id, { ...neuf, raison_ecart: neuf.raison_ecart || null }, `Contact retrouvé dans une liste publique (${[pub.emails.length && 'e-mail', pub.phones.length && 'téléphone'].filter(Boolean).join(' et ')})`);
+  return statut;
+}
+
+// Une fois par jour, dans le worker : le registre pour les fiches actives, puis les contacts à retrouver.
+export async function entretien({ deadline = Date.now() + 5 * 60_000, max = 80 } = {}) {
+  const fin = () => Date.now() > deadline;
+  const actives = await db.listProspects({ statut: ['approuve', 'a_valider', 'a_appeler', 'erreur', 'envoye', 'relance'], light: true, limit: 5000 });
+  let refus = 0;
+  // Celles qui partiraient en premier d'abord.
+  const ordre = ['approuve', 'envoye', 'relance', 'a_appeler', 'a_valider', 'erreur'];
+  for (const p of actives.filter((x) => x.siren && !x.registre_vu).sort((a, b) => ordre.indexOf(a.statut) - ordre.indexOf(b.statut))) {
+    if (fin()) break;
+    const apres = await verifierRegistre(p);
+    if (apres.statut !== p.statut) refus++;
+  }
+  if (refus) await db.log(`${refus} fiche${refus > 1 ? 's' : ''} arrêtée${refus > 1 ? 's' : ''} : entreprise qui refuse la prospection au registre national, ou en liquidation`);
+  const cherche = (await db.listProspects({ statut: ['ecarte', 'a_appeler'], light: true, order: 'score', limit: 5000 })).filter(aRetrouver).slice(0, max);
+  let retrouves = 0; let vus = 0;
+  for (const p of cherche) {
+    if (fin()) break;
+    vus++;
+    if (await retrouverContact(p.id).catch(async (err) => { await db.log(`Contact de ${p.nom} : ${err.message}`, 'error'); return null; })) retrouves++;
+  }
+  if (vus) await db.log(`Listes publiques : ${vus} fiche${vus > 1 ? 's' : ''} sans e-mail relue${vus > 1 ? 's' : ''}, ${retrouves} contact${retrouves > 1 ? 's' : ''} retrouvé${retrouves > 1 ? 's' : ''}`);
+  return { refus, vus, retrouves };
 }
 
 // ---------- Chasse ----------
@@ -290,6 +386,7 @@ export async function startHunt(params = {}) {
   const perPair = Math.ceil(max / Math.max(1, pairs.length));
   const dansZones = siegeDansZones(resolved);
   let horsZone = 0;
+  let opposees = 0;
   const queue = [];
   const seen = new Set();
   let servis = 0;
@@ -297,14 +394,18 @@ export async function startHunt(params = {}) {
     // Un couple qui ne donne rien (annuaire épuisé) laisse sa place au suivant ; on s'arrête dès que le compte y est.
     if (tournant && queue.length >= max) break;
     servis++;
-    const cle = `${sec.id}|${JSON.stringify(zone.params)}|${(tranches || []).join(',')}`;
+    const base = `${sec.id}|${JSON.stringify(zone.params)}|${(tranches || []).join(',')}`;
+    // Bâtiment : les entreprises certifiées RGE d'abord. Leur téléphone et leur e-mail sont publiés (93 à 99 % des cas),
+    // alors qu'une entreprise sur deux chassée au hasard était écartée faute de contact. Puis toutes les autres.
+    let rge = secteurRge(sec.id) && curseurs[`${base}|rge`] !== 'fini';
+    let cle = rge ? `${base}|rge` : base;
     let page = Math.max(1, +curseurs[cle] || 1);
     let got = 0;
     let premiereEnFile = null; // première page d'où une entreprise part en analyse pendant cette chasse
     for (let lues = 0; got < perPair && lues < 10; lues++) {
       if (lues === 0) await db.activity('chasseur', `Je fouille l'annuaire : ${sec.label.toLowerCase()} · ${zone.label}…`);
-      const r = await searchCompanies({ naf: sec.naf, zoneParams: zone.params, tranches, page });
-      if (lues === 0) log.push(logLine(`${sec.label} · ${zone.label} : ${r.total} entreprises actives dans l'annuaire`));
+      const r = await searchCompanies({ naf: sec.naf, zoneParams: zone.params, tranches, page, rge });
+      if (lues === 0) log.push(logLine(`${sec.label} · ${zone.label} : ${r.total} entreprises ${rge ? 'certifiées RGE' : 'actives'} dans l'annuaire`));
       // L'annuaire a rétréci depuis la dernière fois : on repart du début.
       if (page > 1 && page > r.totalPages) { page = 1; curseurs[cle] = 1; continue; }
       const fresh = r.results.filter((c) => c.siren && !seen.has(c.siren));
@@ -316,15 +417,29 @@ export async function startHunt(params = {}) {
         // Filiale d'un grand groupe ou entreprise de taille intermédiaire (l'établissement peut être petit, l'entreprise
         // ne l'est pas) : le site et les outils se décident au siège, jamais par la personne qu'on contacterait.
         if (GRANDES.includes(c.categorie)) continue;
+        // Refus de la prospection noté au registre national : on ne la contacte pas (et on ne paie pas son analyse).
+        if (c.opposition_prospection) { opposees++; continue; }
         if (!dansZones(c)) { horsZone++; continue; }
         queue.push({ ...c, secteur: sec.id });
         premiereEnFile ??= page;
         got++;
       }
+      if (page >= r.totalPages && rge && got < perPair) {
+        // Toutes les certifiées de la zone ont été vues : on continue avec les autres. Si certaines viennent de partir en
+        // analyse, la prochaine chasse relira leur page avant de tourner celle-ci pour de bon.
+        curseurs[cle] = premiereEnFile ?? 'fini';
+        premiereEnFile = null;
+        rge = false;
+        cle = base;
+        page = Math.max(1, +curseurs[cle] || 1);
+        lues = -1;
+        continue;
+      }
       if (page >= r.totalPages) {
         // Tout l'annuaire a été vu pour ce couple : la prochaine chasse repart du début (nouvelles entreprises).
         // (Si la part a été atteinte sur cette dernière page, on la relira d'abord : elle n'est peut-être pas finie.)
         curseurs[cle] = got < perPair ? 1 : page;
+        if (!rge && got < perPair) delete curseurs[`${base}|rge`];
         if (got < perPair) log.push(logLine(`${sec.label} · ${zone.label} : annuaire parcouru jusqu'au bout pour cette zone (élargis les zones ou les secteurs pour en trouver d'autres)`));
         break;
       }
@@ -340,6 +455,7 @@ export async function startHunt(params = {}) {
   await db.setState('huntCurseurs', curseurs);
   const work = queue.slice(0, max);
   if (horsZone) log.push(logLine(`${horsZone} entreprise${horsZone > 1 ? 's' : ''} sautée${horsZone > 1 ? 's' : ''} : siège hors de tes zones (seul un établissement y est)`));
+  if (opposees) log.push(logLine(`${opposees} entreprise${opposees > 1 ? 's' : ''} sautée${opposees > 1 ? 's' : ''} : elle${opposees > 1 ? 's' : ''} refuse${opposees > 1 ? 'nt' : ''} la prospection (registre national)`));
   log.push(logLine(`${work.length} nouvelles entreprises à analyser`));
   await db.activity('chasseur', work.length ? `${work.length} nouvelles entreprises trouvées, je les passe à l'équipe` : 'Aucune nouvelle entreprise dans cette zone');
   await db.setState('hunt', { startedAt: new Date().toISOString(), finishedAt: null, target: work.length, added: 0, examined: 0, error: null, log });
@@ -391,6 +507,7 @@ export async function processJobs({ deadline, concurrency = 3 } = {}) {
         else if (job.type === 'brief-appel') await (await import('./appels.js')).runBriefAppel(job.payload.id);
         else if (job.type === 'analyse-appel') await (await import('./appels.js')).runAnalyseAppel(job.payload.id, job.payload);
         else if (job.type === 'analyse-compte') await (await import('./comptes.js')).runAnalyse(job.payload.id);
+        else if (job.type === 'entretien') await entretien({ deadline: Math.min(deadline - 90_000, Date.now() + 8 * 60_000) });
         else if (job.type === 'posts-semaine') await (await import('./communication.js')).runPosts(job.payload);
         await db.jobDone(job.id);
       } catch (err) {

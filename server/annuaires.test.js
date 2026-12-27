@@ -1,0 +1,178 @@
+// Contacts des listes publiques (RGE, OpenStreetMap…), refus de prospection au registre national, reprise des fiches
+// écartées faute de contact. Entreprises inventées, aucun appel réel.
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+
+process.env.SKP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'annuaires-'));
+for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY', 'TAVILY_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'SMTP_HOST', 'SK_SMTP_HOST']) delete process.env[k];
+const db = await import('./db.js');
+const { createMemoryStore } = await import('./store/memory.js');
+const { contactsPublics, telFr, emailPropre, sitePropre } = await import('./annuaires.js');
+const { normalizeCompany } = await import('./sirene.js');
+const { mentionSource, OPT_OUT, validateMessage } = await import('./rules.js');
+const { startHunt, entretien, retrouverContact, verifierRegistre, enrich } = await import('./pipeline.js');
+const { siteDouteux } = await import('./correspondance.js');
+const { viderCacheDns } = await import('./adresses.js');
+const dnsPromises = (await import('node:dns')).promises;
+dnsPromises.resolveMx = async () => [{ exchange: 'mx.exemple', priority: 10 }];
+
+// Réseau simulé : chaque test dit ce que répondent les services ; tout le reste est refusé.
+let routes = [];
+let appels = [];
+globalThis.fetch = async (url) => {
+  const u = decodeURIComponent(String(url));
+  appels.push(u);
+  for (const [re, rep] of routes) if (re.test(u)) { const r = typeof rep === 'function' ? rep(u) : rep; return new Response(JSON.stringify(r), { status: 200, headers: { 'content-type': 'application/json' } }); }
+  throw new Error('réseau coupé pour le test');
+};
+beforeEach(() => { routes = []; appels = []; viderCacheDns(); db.useStore(createMemoryStore(fs.mkdtempSync(path.join(os.tmpdir(), 'annuaires-')))); });
+
+const S = '900000017';
+const rge = (x = {}) => ({ siret: `${S}00012`, nom_entreprise: 'DURAND CHAUFFAGE', code_postal: '27200', telephone: '02 00 00 00 17', email: 'Contact@Durand-Chauffage-Exemple.fr', site_internet: 'https://www.qualit-enr.org/acs_entreprise.php?id=1', ...x });
+const api = (siren, x = {}) => ({ siren, nom_complet: `ENTREPRISE ${siren}`, nom_raison_sociale: `ENTREPRISE ${siren}`, categorie_entreprise: 'PME', tranche_effectif_salarie: '02', opposition_diffusion_commerciale: false, dirigeants: [{ type_dirigeant: 'personne physique', nom: 'DURAND', prenoms: 'PAUL', qualite: 'Gérant' }], complements: { est_rge: true }, siege: { siret: `${siren}00012`, activite_principale: '43.22A', code_postal: '27200', commune: '27681', libelle_commune: 'VERNON', departement: '27' }, ...x });
+
+test('coordonnées remises au propre, organismes et adresses hors entreprise écartés', () => {
+  assert.equal(telFr('+33 (0)1 02 03 04 05'), '01 02 03 04 05');
+  assert.equal(telFr('0612345678 / 0200000000'), '06 12 34 56 78');
+  assert.equal(telFr('0899 00 00 00'), null);
+  assert.equal(emailPropre('Paul@Exemple-Durand.fr; autre@x.fr'), 'paul@exemple-durand.fr');
+  assert.equal(emailPropre('contact@qualibat.com'), null);
+  assert.equal(emailPropre('pas une adresse'), null);
+  assert.equal(sitePropre('http://www.qualit-enr.org/acs_entreprise.php?id=1'), null);
+  assert.equal(sitePropre('https://www.facebook.com/durand'), null);
+  assert.equal(sitePropre('durand-exemple.fr'), 'https://durand-exemple.fr/');
+});
+
+test('liste RGE : contact retrouvé par SIREN, siège d\'abord, sans doublon', async () => {
+  routes = [[/entreprises-rge-2.*email_eq/, { results: [{ siret: `${S}00012` }] }], [/entreprises-rge-2/, { results: [rge({ siret: `${S}00020`, email: 'agence@durand-chauffage-exemple.fr' }), rge(), rge(), rge({ siret: '99999999900011', email: 'x@autre-exemple.fr' })] }]];
+  const r = await contactsPublics({ siren: S, siret: `${S}00012`, nom: 'Durand Chauffage', secteur: 'plomberie' });
+  assert.deepEqual(r.emails, ['contact@durand-chauffage-exemple.fr', 'agence@durand-chauffage-exemple.fr']);
+  assert.deepEqual(r.phones, ['02 00 00 00 17']);
+  assert.equal(r.site, null);
+  assert.equal(r.sources['contact@durand-chauffage-exemple.fr'], 'rge');
+  assert.ok(!appels.some((u) => /historique|overpass/.test(u)), 'contact complet : les autres listes ne sont pas interrogées');
+});
+
+test('adresse partagée par plusieurs entreprises : jamais retenue', async () => {
+  routes = [[/entreprises-rge-2.*email_eq/, { results: [{ siret: `${S}00012` }, { siret: '90000002500011' }] }], [/entreprises-rge-2/, { results: [rge()] }], [/historique/, { results: [] }], [/overpass/, { elements: [] }]];
+  const r = await contactsPublics({ siren: S, siret: `${S}00012`, nom: 'Durand Chauffage', secteur: 'plomberie' });
+  assert.deepEqual(r.emails, []);
+  assert.deepEqual(r.phones, ['02 00 00 00 17']);
+});
+
+test('historique RGE : une certification finie depuis plus de trois ans ne compte plus', async () => {
+  const l = (an) => ({ ...rge(), date_fin: `${an}-01-01` });
+  routes = [[/historique-rge.*email_eq/, { results: [] }], [/historique/, { results: [l(2019)] }], [/entreprises-rge-2/, { results: [] }], [/overpass/, { elements: [] }]];
+  assert.equal(await contactsPublics({ siren: S, nom: 'Durand Chauffage', secteur: 'plomberie' }, { now: new Date('2026-12-28') }), null);
+  routes[1] = [/historique/, { results: [l(2025)] }];
+  assert.equal((await contactsPublics({ siren: S, nom: 'Durand Chauffage', secteur: 'plomberie' }, { now: new Date('2026-12-28') })).sources['contact@durand-chauffage-exemple.fr'], 'rge_historique');
+});
+
+test('OpenStreetMap : même SIREN ou nom unique dans la commune, jamais un homonyme', async () => {
+  const c = { siren: S, siret: `${S}00012`, nom: 'Agence du Fleuve', secteur: 'agence_immo', code_commune: '27681' };
+  const lieu = (t) => ({ type: 'node', tags: { name: 'Agence du Fleuve', office: 'estate_agent', 'contact:phone': '+33 2 00 00 00 17', website: 'https://agence-fleuve-exemple.fr', ...t } });
+  routes = [[/overpass/, { elements: [lieu({ 'ref:FR:SIRET': '90000009900011' }), { type: 'area', tags: { name: 'Vernon', website: 'https://mairie-exemple.fr' } }] }]];
+  assert.equal(await contactsPublics(c), null);
+  routes = [[/overpass/, { elements: [lieu({}), lieu({ phone: '02 00 00 00 99' })] }]];
+  assert.equal(await contactsPublics(c), null);
+  routes = [[/overpass/, { elements: [lieu({})] }]];
+  assert.deepEqual((await contactsPublics(c)).phones, ['02 00 00 00 17']);
+  assert.ok(!appels.some((u) => /ademe/.test(u)), 'pas de liste du bâtiment pour une agence');
+  assert.ok(appels.at(-1).includes('"^(Agence.du.Fleuve)$"'));
+});
+
+test('source en panne : la chasse continue', async () => {
+  const notes = [];
+  assert.equal(await contactsPublics({ siren: S, siret: `${S}00012`, nom: 'Durand Chauffage', secteur: 'plomberie' }, { log: (m) => notes.push(m) }), null);
+  assert.ok(notes.length >= 2);
+});
+
+test('le premier message dit d\'où vient l\'adresse, une seule fois, et seulement si elle vient d\'une liste', () => {
+  const corps = `Bonjour,\n\nTexte.\n\nBonne journée,\nKéo\n\n${OPT_OUT}`;
+  const p = { email: 'contact@durand-chauffage-exemple.fr', sources_contact: { 'contact@durand-chauffage-exemple.fr': 'rge' } };
+  const t = mentionSource(corps, p);
+  assert.match(t, /liste publique des entreprises RGE\.$/);
+  assert.equal(mentionSource(t, p), t);
+  assert.equal(mentionSource(t, { ...p, email: 'autre@durand-chauffage-exemple.fr' }), corps);
+  assert.equal(mentionSource(corps, { email: 'a@b.fr' }), corps);
+});
+
+test('chasse : certifiées RGE d\'abord, puis les autres ; celles qui refusent la prospection sont sautées', async () => {
+  const vus = [];
+  routes = [[/recherche-entreprises/, (u) => {
+    const q = new URL(u); const certifiees = q.searchParams.get('est_rge') === 'true'; vus.push(certifiees ? 'rge' : 'toutes');
+    const l = certifiees ? [api('900000025'), api('900000033', { opposition_diffusion_commerciale: true })] : [api('900000041', { complements: {} }), api('900000025')];
+    return { results: l, total_results: l.length, total_pages: certifiees ? 1 : 3 };
+  }]];
+  await db.updateSettings({ hunt: { secteurs: ['plomberie'], zones: ['27'], tranches: ['02'], max: 2 } });
+  await startHunt();
+  const st = await db.getState('hunt');
+  assert.deepEqual(vus, ['rge', 'toutes']);
+  assert.equal(st.target, 2);
+  assert.ok(st.log.some((l) => /1 entreprise sautée : elle refuse la prospection/.test(l.msg)));
+  // Les certifiées viennent de partir en analyse : leur page est relue une fois, puis elles sont considérées finies.
+  const cle = Object.keys(await db.getState('huntCurseurs')).find((k) => k.endsWith('|rge'));
+  assert.equal((await db.getState('huntCurseurs'))[cle], 1);
+});
+
+test('registre : une entreprise qui refuse sort de la file, pas celle qui a répondu ni celle ajoutée à la main', async () => {
+  routes = [[/recherche-entreprises/, (u) => ({ results: [api(new URL(u).searchParams.get('q'), { opposition_diffusion_commerciale: true })], total_results: 1, total_pages: 1 })]];
+  const f = (n, x) => db.addProspect({ siren: `90000010${n}`, nom: `Fiche ${n}`, statut: 'approuve', email: `a@fiche${n}-exemple.fr`, linkedin_statut: 'a_inviter', source: 'chasse', ...x });
+  const [a, b, c, d] = [await f(1), await f(2, { statut: 'relance', date_envoi: new Date().toISOString() }), await f(3, { statut: 'repondu', a_repondu: true }), await f(4, { source: 'manuel' })];
+  for (const p of [a, b, c, d]) await verifierRegistre(p);
+  const lu = async (p) => db.getProspect(p.id);
+  assert.equal((await lu(a)).statut, 'ecarte');
+  assert.match((await lu(a)).raison_ecart, /Refuse la prospection/);
+  assert.equal((await lu(a)).linkedin_statut, null);
+  assert.equal((await lu(b)).statut, 'stop');
+  assert.equal((await lu(c)).statut, 'repondu');
+  assert.equal((await lu(d)).statut, 'approuve');
+  assert.ok(validateMessage({ objet: 'x', corps: 'y' }, await lu(d)).warnings.some((w) => /refuse la prospection/.test(w)));
+  const n = appels.length; await verifierRegistre(await lu(d)); assert.equal(appels.length, n, 'lu une seule fois');
+});
+
+test('fiche écartée faute de contact : reprise quand la liste publique donne son adresse', async () => {
+  await db.updateSettings({ sender: { nom: 'Kéo Exemple' }, minScore: 0 });
+  routes = [
+    [/recherche-entreprises/, (u) => ({ results: [api(new URL(u).searchParams.get('q'))], total_results: 1, total_pages: 1 })],
+    [/entreprises-rge-2.*email_eq/, { results: [{ siret: `${S}00012` }] }], [/entreprises-rge-2/, { results: [rge()] }], [/historique/, { results: [] }], [/overpass/, { elements: [] }],
+  ];
+  const p = await db.addProspect({ siren: S, nom: 'Durand Chauffage', secteur: 'plomberie', ville: 'Vernon', code_postal: '27200', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone (LinkedIn seulement)', linkedin_url: 'https://www.linkedin.com/in/exemple', linkedin_statut: 'invite', source: 'chasse', dirigeant: { prenom: 'Paul', nom: 'Durand' } });
+  const autre = await db.addProspect({ siren: '900000066', nom: 'Score bas', statut: 'ecarte', raison_ecart: 'Score trop bas (10 < 40)', source: 'chasse' });
+  const r = await entretien({ deadline: Date.now() + 60_000 });
+  assert.equal(r.retrouves, 1);
+  const q = await db.getProspect(p.id);
+  assert.equal(q.email, 'contact@durand-chauffage-exemple.fr');
+  assert.equal(q.email_source, 'annuaire');
+  assert.equal(q.telephone, '02 00 00 00 17');
+  assert.ok(['approuve', 'a_valider'].includes(q.statut), q.statut);
+  assert.equal(q.linkedin_statut, 'invite');
+  assert.equal(q.raison_ecart, null);
+  assert.match(q.message, /liste publique des entreprises RGE/);
+  assert.equal((await db.getProspect(autre.id)).statut, 'ecarte');
+  // Au passage suivant, elle n'est pas relue.
+  assert.equal((await entretien({ deadline: Date.now() + 60_000 })).vus, 0);
+});
+
+test('rien dans les listes : la fiche reste écartée ; source en panne : on réessaiera', async () => {
+  const p = await db.addProspect({ siren: S, nom: 'Durand Chauffage', secteur: 'plomberie', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé', registre_vu: '2026-12-01', source: 'chasse' });
+  assert.equal(await retrouverContact(p.id), null);
+  assert.ok(!(await db.getProspect(p.id)).annuaires_vus);
+  routes = [[/ademe/, { results: [] }], [/overpass/, { elements: [] }]];
+  await retrouverContact(p.id);
+  const q = await db.getProspect(p.id);
+  assert.ok(q.annuaires_vus);
+  assert.equal(q.statut, 'ecarte');
+});
+
+test('refus au registre : ni IA ni message pour une entreprise chassée', async () => {
+  const c = { ...normalizeCompany(api(S, { opposition_diffusion_commerciale: true })), secteur: 'plomberie' };
+  assert.equal(c.opposition_prospection, true);
+  assert.equal(c.code_commune, '27681');
+  const p = await enrich(c, { pub: null });
+  assert.equal(p.statut, 'ecarte');
+  assert.equal(siteDouteux({ site: 'https://x-exemple.fr', site_source: 'annuaire', audit: { domain: 'x-exemple.fr' }, nom: 'Durand' }), false);
+});

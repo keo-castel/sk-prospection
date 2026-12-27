@@ -566,6 +566,11 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
     await db.setState('autopilot', { lastListe: local.ymd });
     await listeDuMatin({ now, baseUrl }).catch((err) => db.log(`Liste d'appels du jour : ${err.message}`, 'error'));
   }
+  // Entretien des fiches une fois par jour ouvré : refus de prospection au registre, contacts retrouvés dans les listes publiques.
+  if (ap.lastEntretien !== local.ymd && local.hour >= 8 && jourOuvre(local.ymd) && (await db.lock('entretien', 300))) {
+    await db.setState('autopilot', { lastEntretien: local.ymd });
+    await db.addJobs([{ type: 'entretien', payload: {}, priority: 5 }]);
+  }
   const sup = await db.getState('supervision');
   const ouvert = (!s.joursOuvres || ![0, 6].includes(local.weekday)) && local.hour >= s.activeFrom - 1 && local.hour < s.activeTo + 1;
   if (ouvert && (!sup.derniereRonde || Date.now() - sup.derniereRonde > 55 * 60_000) && (await db.lock('ronde', 120))) {
@@ -599,6 +604,7 @@ export async function needsWorker(now = new Date()) {
   if (await db.jobsPending('analyse-compte')) return 'analyse de compte';
   if (await db.jobsPending('posts-semaine')) return 'posts de la semaine';
   if (await db.jobsPending('finances')) return 'chiffres des entreprises';
+  if (await db.jobsPending('entretien')) return 'entretien des fiches';
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday))) return 'chasse du jour';
   const enCours = await db.countProspects({ statut: ['envoye', 'relance'], a_repondu: false });
@@ -657,6 +663,8 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
   const finies = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(STOP_APRES_JOURS, now), envoye_apres: ilYa(SUIVI_JOURS, now), light: true, order: 'date_envoi', asc: true, limit: 10000 });
   for (const p of finies) if (doitStopper(p, now)) await finDeSequence(p, s);
 
-  await sendStep(s, now);
+  // Entretien en cours (quelques minutes, une fois par jour) : une fiche dont l'entreprise refuse la prospection peut
+  // encore être dans la file, on attend qu'elle ait été relue.
+  if (!(await db.jobsPending('entretien'))) await sendStep(s, now);
   if (jobs) await processJobs({ deadline });
 }
