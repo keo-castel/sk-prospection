@@ -3,7 +3,8 @@
 // (créateur du site, hébergeur, plateforme) fait écrire à la mauvaise entreprise.
 import { promises as dnsPromises } from 'node:dns';
 
-export const FREE_MAIL = /@(gmail|googlemail|hotmail|outlook|live|msn|yahoo|orange|wanadoo|free|sfr|laposte|neuf|icloud|me|aol|bbox|numericable|proton|protonmail)\./i;
+// Messageries grand public : le domaine ne dit rien de l'entreprise.
+export const FREE_MAIL = /@(gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|orange|wanadoo|free|sfr|laposte|neuf|cegetel|club-internet|icloud|me|mac|aol|bbox|numericable|noos|libertysurf|aliceadsl|gmx|proton|protonmail|mailo)\.[a-z.]{2,6}$/i;
 
 // Créateurs de sites, hébergeurs, plateformes et logiciels métier dont l'adresse apparaît souvent dans le pied de page
 // ou les mentions légales du site d'un client. On ne leur écrit jamais.
