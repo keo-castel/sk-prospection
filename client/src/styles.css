@@ -385,3 +385,19 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 /* Questions d'Inès */
 .ines-q { border-left: 3px solid #f0a3c0; }
 .ines-q.urgent { border-left-color: var(--red); box-shadow: 0 0 0 1px rgba(224, 138, 126, 0.25); }
+
+/* Mode appel : une entreprise à la fois, gros boutons, lisible d'une main. */
+.split.appel { grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr); }
+@media (max-width: 900px) { .split.appel { grid-template-columns: minmax(0, 1fr); } }
+.appel-motif { margin: 0; color: var(--copper-2); font-weight: 600; font-size: 14px; }
+.appel-titre { margin: 0 0 10px; font-family: var(--sans); font-size: 14px; font-weight: 600; color: var(--cream); cursor: inherit; }
+.appel-bouton { width: 100%; min-height: 56px; margin-top: 14px; font-size: 17px; justify-content: center; text-decoration: none; }
+.appel-resultats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.appel-resultats .btn { justify-content: center; min-height: 46px; padding: 9px 8px; }
+@media (max-width: 480px) { .appel-resultats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.script details { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.script details:last-child { border-bottom: 0; }
+.script summary { cursor: pointer; font-weight: 600; font-size: 14px; min-height: 28px; }
+.script .pre { margin-top: 6px; background: none; border: 0; padding: 0; font-size: 15px; line-height: 1.6; }
+button.item { width: 100%; text-align: left; font: inherit; color: inherit; }
+.appel-fiche > summary { cursor: pointer; padding: 10px 0; color: var(--muted); }
