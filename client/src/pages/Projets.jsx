@@ -3,11 +3,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
-import { Spinner, Empty, Pill, copy } from '../ui.jsx';
+import { Spinner, Empty, Pill, Chargement, copy } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 
-const TONE = { brief: '', pret: 'copper', lance: 'ok', a_relire: 'copper', livre: 'ok', annule: '' };
+const TONE = { brief: '', pret: 'copper', lance: 'green', a_relire: 'copper', livre: 'green', annule: '' };
 const dateFr = (iso) => (iso ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 
 function Brancher({ v, notify, load }) {
@@ -77,7 +77,7 @@ function Libre({ notify, load }) {
       </div>
       {!c ? <Spinner /> : (
         <select value={f.cible} onChange={(e) => setF({ ...f, cible: e.target.value })}>
-          <option value="">Une entreprise hors base (tape son nom)</option>
+          <option value="">Une entreprise qui n'est pas dans le QG (tape son nom)</option>
           {c.comptes.length > 0 && <optgroup label="Analyses de comptes (Awa)">{c.comptes.map((a) => <option key={a.id} value={`a:${a.id}`}>{a.nom}</option>)}</optgroup>}
           {c.clients.length > 0 && <optgroup label="Clients">{c.clients.map((x) => <option key={x.id} value={`c:${x.id}`}>{x.nom}</option>)}</optgroup>}
           {c.prospects.length > 0 && <optgroup label="Prospects en cours">{c.prospects.map((x) => <option key={x.id} value={`p:${x.id}`}>{x.nom}{x.ville ? ` (${x.ville})` : ''}</option>)}</optgroup>}
@@ -123,7 +123,7 @@ function Retouches({ p, v, notify, load, fermer }) {
         {(p.apercu_url || p.pr_url) && (
           <div className="small row" style={{ gap: 12, flexWrap: 'wrap' }}>
             {p.apercu_url && <a href={p.apercu_url} target="_blank" rel="noreferrer">Tester l'aperçu ↗</a>}
-            {p.pr_url && <a href={p.pr_url} target="_blank" rel="noreferrer">Voir la pull request ↗</a>}
+            {p.pr_url && <a href={p.pr_url} target="_blank" rel="noreferrer">Voir le travail rendu sur GitHub ↗</a>}
           </div>
         )}
         <label className="small"><b>Ce que Karim doit changer</b></label>
@@ -194,9 +194,10 @@ function Projet({ p, v, notify, load }) {
 
 export default function Projets({ notify }) {
   const [v, setV] = useState(null);
-  const load = useCallback(() => api.get('/projets').then(setV).catch((e) => notify(e.message, true)), [notify]);
+  const [erreur, setErreur] = useState(null);
+  const load = useCallback(() => api.get('/projets').then((r) => { setV(r); setErreur(null); }).catch(setErreur), []);
   useRafraichir(load, 15000);
-  if (!v) return <Spinner />;
+  if (!v) return <Chargement erreur={erreur} onRetry={load} quoi="les projets" />;
   const karim = BY_ID.developpeur;
   const creer = async (id) => { try { await api.post('/projets', { devis_id: id }); notify('Projet créé : Karim écrit le cahier des charges'); load(); } catch (e) { notify(e.message, true); } };
   const actifs = v.projets.filter((p) => !['livre', 'annule'].includes(p.statut));

@@ -2,7 +2,7 @@
 // (recherche web + synthèse), avec des prix conseillés à appliquer au catalogue des devis.
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { Spinner, Empty, Pill } from '../ui.jsx';
+import { Spinner, Empty, Pill, Chargement } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 import { euro, dateFr } from '../gestion/format.js';
@@ -14,11 +14,12 @@ export default function Marche({ notify, go }) {
   const [m, setM] = useState(null);
   const [choix, setChoix] = useState(null);
   const [busy, setBusy] = useState(false);
-  const load = useCallback(() => api.get('/marche').then((r) => { setM(r); setChoix((c) => c || new Set((r.recommandations || []).map((x) => x.catalogue))); }).catch((e) => notify(e.message, true)), [notify]);
+  const [erreur, setErreur] = useState(null);
+  const load = useCallback(() => api.get('/marche').then((r) => { setM(r); setErreur(null); setChoix((c) => c || new Set((r.recommandations || []).map((x) => x.catalogue))); }).catch(setErreur), []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (!m?.enCours) return undefined; const t = setInterval(load, 5000); return () => clearInterval(t); }, [m?.enCours, load]);
 
-  if (!m) return <Spinner />;
+  if (!m) return <Chargement erreur={erreur} onRetry={load} quoi="le marché" />;
   const malik = BY_ID.analyste;
   const lancer = async () => {
     setBusy(true);
@@ -42,14 +43,14 @@ export default function Marche({ notify, go }) {
         <div className="row">
           <div className="chips" title="Niveau de prix visé pour les prix conseillés">
             {Object.entries(m.positionnements || {}).map(([k, p]) => (
-              <button key={k} className={`chip ${m.positionnement === k ? 'on' : ''}`} onClick={async () => { try { setM(await api.post('/marche/positionnement', { positionnement: k })); setChoix(null); notify(`Positionnement : ${p.label}`); } catch (e) { notify(e.message, true); } }}>{p.label}</button>
+              <button key={k} className={`chip ${m.positionnement === k ? 'on' : ''}`} onClick={async () => { try { setM(await api.post('/marche/positionnement', { positionnement: k })); setChoix(null); notify(`Niveau de prix : ${p.label}`); } catch (e) { notify(e.message, true); } }}>{p.label}</button>
             ))}
           </div>
           {m.date && <span className="small">Étude du {dateFr(m.date)}</span>}
           <button className="btn primary" disabled={busy || m.enCours || !m.iaPrete} onClick={lancer}>{m.enCours ? <><Spinner /> Étude en cours…</> : m.date ? "Relancer l'étude" : "Lancer l'étude"}</button>
         </div>
       </div>
-      {!m.iaPrete && <div className="notice">L'étude des prix a besoin de l'IA (clé Claude). Les besoins réels ci-dessous, eux, sont calculés sans IA.</div>}
+      {!m.iaPrete && <div className="notice">L'étude des prix a besoin de l'IA, qui n'est pas branchée. Les besoins réels ci-dessous, eux, sont calculés sans IA.</div>}
 
       <div className="card">
         <p className="eyebrow">Besoins réels de tes prospects</p>
@@ -61,7 +62,7 @@ export default function Marche({ notify, go }) {
                 <div className="stack" style={{ gap: 7, marginTop: 10 }}>
                   {g.besoins.slice(0, 6).map((b) => (
                     <div key={b.id}>
-                      <div className="row between small"><span>{b.label}</span><span><b style={{ color: 'var(--cream)' }}>{b.part} %</b>{b.contactes ? ` · ${b.reponses} % répondent` : ''}</span></div>
+                      <div className="row between small" style={{ flexWrap: 'nowrap', alignItems: 'flex-end', marginBottom: 4 }}><span>{b.label}</span><span style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><b style={{ color: 'var(--cream)' }}>{b.part} %</b>{b.contactes ? ` · ${b.reponses} % répondent` : ''}</span></div>
                       <div className="bar"><div style={{ width: `${b.part}%`, background: b.offre === 'site' ? '#8fb3e6' : b.offre === 'crm' ? '#7fbf95' : '#e2b866' }} /></div>
                     </div>
                   ))}
@@ -79,11 +80,11 @@ export default function Marche({ notify, go }) {
           <div className="card">
             <p className="eyebrow">Prix pratiqués en France</p>
             <table className="t cartes-tel">
-              <thead><tr><th>Offre</th><th>Bas</th><th>Médian</th><th>Haut</th><th>À retenir</th></tr></thead>
+              <thead><tr><th>Offre</th><th>Bas</th><th>Milieu</th><th>Haut</th><th>À retenir</th></tr></thead>
               <tbody>{(m.offres || []).map((o) => (
                 <tr key={o.offre}>
                   <td><b>{o.offre}</b><div className="small">{o.mode === 'mensuel' ? 'par mois' : 'une fois'}</div></td>
-                  <td className="court" data-label="Bas">{euro(o.bas)}</td><td className="court" data-label="Médian"><b>{euro(o.median)}</b></td><td className="court" data-label="Haut">{euro(o.haut)}</td>
+                  <td className="court" data-label="Bas">{euro(o.bas)}</td><td className="court" data-label="Milieu"><b>{euro(o.median)}</b></td><td className="court" data-label="Haut">{euro(o.haut)}</td>
                   <td className="small">{o.commentaire}{o.sources?.length ? <div style={{ marginTop: 4 }}>{o.sources.slice(0, 3).map((u) => <a key={u} href={u} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>{host(u)}</a>)}</div> : null}</td>
                 </tr>
               ))}</tbody>
@@ -92,10 +93,10 @@ export default function Marche({ notify, go }) {
           <div className="split">
             <div className="card">
               <p className="eyebrow">Prix conseillés pour ton catalogue · {(m.positionnements?.[m.positionnement]?.label || '').toLowerCase()}</p>
-              <p className="small" style={{ marginTop: 0 }}>Jamais sous la médiane du marché ; ton offre se vend sur la valeur (un chantier ou un mandat de plus rembourse le site).</p>
+              <p className="small" style={{ marginTop: 0 }}>Jamais sous le prix du milieu ; ton offre se vend sur ce qu'elle rapporte (un chantier ou un mandat de plus rembourse le site).</p>
               <table className="t"><tbody>{(m.recommandations || []).map((r) => (
                 <tr key={r.catalogue}>
-                  <td style={{ width: 30 }}><input type="checkbox" checked={choix?.has(r.catalogue)} onChange={(e) => { const c = new Set(choix); if (e.target.checked) c.add(r.catalogue); else c.delete(r.catalogue); setChoix(c); }} /></td>
+                  <td style={{ width: 30 }}><input type="checkbox" aria-label={`Appliquer le prix : ${CATALOGUE[r.catalogue] || r.catalogue}`} checked={choix?.has(r.catalogue)} onChange={(e) => { const c = new Set(choix); if (e.target.checked) c.add(r.catalogue); else c.delete(r.catalogue); setChoix(c); }} /></td>
                   <td><b>{CATALOGUE[r.catalogue] || r.catalogue}</b><div className="small">{r.justification}</div></td>
                   <td style={{ whiteSpace: 'nowrap' }}><Pill tone="copper">{euro(r.prix)}</Pill></td>
                 </tr>
@@ -103,7 +104,7 @@ export default function Marche({ notify, go }) {
               <button className="btn primary" style={{ marginTop: 12 }} disabled={!choix?.size} onClick={appliquer}>Appliquer au catalogue des devis</button>
             </div>
             <div className="card">
-              <p className="eyebrow">Besoins et arguments par segment</p>
+              <p className="eyebrow">Besoins et arguments par type de client</p>
               <div className="stack" style={{ gap: 10 }}>
                 {(m.besoins || []).map((b, i) => (
                   <div key={i}><Pill>{b.segment}</Pill> <b>{b.besoin}</b><div className="small" style={{ marginTop: 3 }}>{b.argument}</div></div>

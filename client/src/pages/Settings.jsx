@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../api.js';
-import { Field, Spinner } from '../ui.jsx';
+import { api, adresseValide } from '../api.js';
+import { Field, Spinner, Chargement, Technique } from '../ui.jsx';
 
 export default function Settings({ status, notify, refresh }) {
   const [s, setS] = useState(null);
@@ -10,39 +10,56 @@ export default function Settings({ status, notify, refresh }) {
   const [checking, setChecking] = useState(false);
   const [couts, setCouts] = useState(null);
   const [coutsErreur, setCoutsErreur] = useState(null);
+  const [erreur, setErreur] = useState(null);
+  const [apercuKo, setApercuKo] = useState(null);
   const chargerCouts = () => api.get('/ia/couts').then((c) => { setCouts(c); setCoutsErreur(null); }).catch((e) => setCoutsErreur(e.message || 'erreur inconnue'));
   const runChecks = async () => {
     setChecking(true);
     try { setChecks(await api.post('/check')); } catch (err) { notify(err.message, true); } finally { setChecking(false); }
   };
 
-  useEffect(() => {
-    api.get('/settings').then(setS);
-    api.get('/opposition').then(setOpp);
-    chargerCouts();
-  }, []);
+  const charger = () => Promise.all([
+    api.get('/settings').then((r) => { setS(r); setErreur(null); }).catch(setErreur),
+    api.get('/opposition').then(setOpp).catch(() => {}),
+  ]);
+  useEffect(() => { charger(); chargerCouts(); }, []);
 
   const save = async (patch) => {
     try {
       setS(await api.patch('/settings', patch));
       notify('Enregistré');
       refresh();
+      return true;
     } catch (err) {
       notify(err.message, true);
+      return err.message;
     }
+  };
+  // Adresses e-mail des alertes : plusieurs possibles, séparées par une virgule.
+  const adresses = (k) => (e) => {
+    const v = e.target.value.trim();
+    if (v === (s.alertes?.[k] || '')) return;
+    const fausse = v.split(/[\s,;]+/).filter(Boolean).find((x) => !adresseValide(x));
+    if (fausse) notify(`« ${fausse} » n'est pas une adresse complète : il faut par exemple prenom@exemple.fr`, true);
+    else save({ alertes: { [k]: v } });
+  };
+  const opposer = async () => { try { setOpp(await api.post('/opposition', { value: newOpp })); setNewOpp(''); notify("Ajouté : plus aucun message ne partira vers cette adresse"); } catch (e) { notify(e.message, true); } };
+  const retirer = async (o) => {
+    if (!confirm(`Retirer « ${o} » de la liste d'opposition ?\n\nCette personne a demandé à ne plus être contactée. Ne la retire que si elle a changé d'avis.`)) return;
+    try { setOpp(await api.del(`/opposition/${encodeURIComponent(o)}`)); notify(`${o} retiré de la liste`); } catch (e) { notify(e.message, true); }
   };
   const num = (k) => ({ type: 'number', defaultValue: s[k], onBlur: (e) => +e.target.value !== s[k] && save({ [k]: +e.target.value }) });
   const check = (k, label, extra) => (
     <label className="check"><input type="checkbox" checked={!!s[k]} onChange={(e) => save({ [k]: e.target.checked })} /> {label}{extra}</label>
   );
 
-  if (!s) return null;
+  if (!s) return <Chargement erreur={erreur} onRetry={charger} quoi="les réglages" lignes={6} />;
   const sd = s.sender;
   return (
     <div className="stack" style={{ gap: 22 }}>
       <div>
         <h1 className="title">Réglages</h1>
-        <p className="subtitle">Les clés (IA, boîte mail, Tavily, Brevo) se règlent dans le fichier <span className="mono">.env</span> ; le reste ici.</p>
+        <p className="subtitle">Chaque réglage s'enregistre dès que tu quittes la case.</p>
       </div>
 
       <div className="card stack">
@@ -52,26 +69,26 @@ export default function Settings({ status, notify, refresh }) {
             <Field key={k} label={l}><input defaultValue={sd[k]} onBlur={(e) => e.target.value !== sd[k] && save({ sender: { [k]: e.target.value } })} /></Field>
           ))}
         </div>
-        {!sd.nom && <div className="notice">Renseigne ton nom : le validateur bloque les messages sans signature.</div>}
+        {!sd.nom && <div className="notice">Renseigne ton nom : le contrôle bloque les messages sans signature.</div>}
       </div>
 
       <div className="grid g2">
         <div className="card stack">
           <p className="eyebrow" style={{ margin: 0 }}>Envoi automatique</p>
-          {check('autoApprove', 'Approuver seuls les messages qui passent le validateur sans aucun doute')}
-          {check('autoRelance', 'Relances automatiques (J+4, J+10)')}
+          {check('autoApprove', 'Approuver seuls les messages sans aucun défaut')}
+          {check('autoRelance', 'Relancer tout seul ceux qui ne répondent pas (4 jours après, puis 10 jours après)')}
           {check('appelApresSequence', 'Sans réponse après les relances : passer la fiche dans « À appeler » (si un téléphone est connu)')}
           {check('dryRun', 'Mode test (les e-mails arrivent dans ma boîte, pas chez le prospect)')}
-          {check('warmup', 'Montée en charge progressive (conseillé pour une boîte neuve)')}
+          {check('warmup', 'Augmenter peu à peu le nombre d\'e-mails par jour (conseillé pour une boîte neuve)')}
           {check('joursOuvres', 'Jours ouvrés seulement')}
           <div className="grid g2">
             <Field label="Nouveaux e-mails par jour (max)"><input {...num('dailyCap')} /></Field>
             <Field label="Relances par jour (max)"><input {...num('relanceCap')} /></Field>
-            <Field label="Score minimum"><input {...num('minScore')} /></Field>
-            <Field label="Début (heure)"><input {...num('activeFrom')} /></Field>
-            <Field label="Fin (heure)"><input {...num('activeTo')} /></Field>
-            <Field label="Délai min (minutes)"><input {...num('minDelayMin')} /></Field>
-            <Field label="Délai max (minutes)"><input {...num('maxDelayMin')} /></Field>
+            <Field label="Score minimum pour écrire (sur 100)"><input {...num('minScore')} /></Field>
+            <Field label="Envoyer à partir de (heure)"><input {...num('activeFrom')} /></Field>
+            <Field label="Jusqu'à (heure)"><input {...num('activeTo')} /></Field>
+            <Field label="Attente entre deux e-mails, au moins (minutes)"><input {...num('minDelayMin')} /></Field>
+            <Field label="Au plus (minutes)"><input {...num('maxDelayMin')} /></Field>
           </div>
         </div>
 
@@ -86,7 +103,7 @@ export default function Settings({ status, notify, refresh }) {
           </div>
           <div className="card stack">
             <p className="eyebrow" style={{ margin: 0 }}>SMS et LinkedIn</p>
-            {check('sms', 'SMS pour les entreprises sans e-mail (portables uniquement)', !status?.sms.configured ? <span className="small"> · ajoute BREVO_API_KEY</span> : null)}
+            {check('sms', 'SMS pour les entreprises sans e-mail (portables uniquement)', !status?.sms.configured ? <span className="small"> · service d'envoi pas encore branché</span> : null)}
             <div className="grid g2">
               <Field label="SMS par jour"><input {...num('smsDailyCap')} /></Field>
               <Field label="Invitations LinkedIn / jour"><input {...num('linkedinDaily')} /></Field>
@@ -101,13 +118,32 @@ export default function Settings({ status, notify, refresh }) {
         <label className="check"><input type="checkbox" checked={!!s.alertes?.parEmail} onChange={(e) => save({ alertes: { parEmail: e.target.checked } })} /> M'écrire en cas d'alerte grave</label>
         <label className="check"><input type="checkbox" checked={!!s.alertes?.resume} onChange={(e) => save({ alertes: { resume: e.target.checked } })} /> M'envoyer le résumé du soir</label>
         <Field label="Adresse qui reçoit les alertes">
-          <input type="email" defaultValue={s.alertes?.email || ''} placeholder="Vide : la boîte d'envoi du QG" onBlur={(e) => e.target.value.trim() !== (s.alertes?.email || '') && save({ alertes: { email: e.target.value.trim() } })} />
+          <input type="email" defaultValue={s.alertes?.email || ''} placeholder="Vide : la boîte d'envoi du QG" onBlur={adresses('email')} />
         </Field>
+        <Field label="Adresse de la personne qui appelle" hint="Elle reçoit la liste des appels chaque matin, les jours ouvrés. Vide : pas d'e-mail.">
+          <input type="email" multiple inputMode="email" autoCapitalize="none" defaultValue={s.alertes?.appelant || ''} placeholder="prenom@exemple.fr" onBlur={adresses('appelant')} />
+        </Field>
+      </div>
+
+      <div className="card stack">
+        <p className="eyebrow" style={{ margin: 0 }}>Aperçu privé</p>
+        <p className="small" style={{ margin: 0 }}>Une page préparée pour chaque entreprise, qui lui montre à quoi son site pourrait ressembler. Seul le lien permet de l'ouvrir, et le QG te dit quand elle a été regardée.</p>
+        <label className="check"><input type="checkbox" checked={s.apercu?.actif !== false} onChange={(e) => save({ apercu: { actif: e.target.checked } })} /> Mettre le lien dans les relances et les réponses</label>
+        <Field label="Adresse publique des aperçus" hint="L'adresse de ton site suivie de /apercu. Tant que c'est vide, les messages partent sans lien.">
+          <input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" defaultValue={s.apercu?.base || ''} placeholder="https://ton-site.fr/apercu" onBlur={async (e) => {
+            const v = e.target.value.trim();
+            if (v === (s.apercu?.base || '')) { setApercuKo(null); return; }
+            const r = await save({ apercu: { base: v } });
+            setApercuKo(r === true ? null : r);
+          }} />
+        </Field>
+        {apercuKo && <p className="small alerte" style={{ margin: 0 }}>Pas enregistré : {apercuKo}</p>}
+        {s.apercu?.base && !apercuKo && <p className="small" style={{ margin: 0 }}>Pour vérifier que l'adresse marche : « Tester les connexions », plus bas.</p>}
       </div>
 
       <div className="grid g2">
         <div className="card stack">
-          <p className="eyebrow" style={{ margin: 0 }}>Prix (affichés dans Closing)</p>
+          <p className="eyebrow" style={{ margin: 0 }}>Prix (affichés dans Arguments)</p>
           {[['site', 'Site web'], ['crm', 'CRM'], ['automation', 'Automatisations']].map(([k, l]) => (
             <Field key={k} label={l}><input defaultValue={s.prix[k]} placeholder="ex. à partir de …" onBlur={(e) => e.target.value !== s.prix[k] && save({ prix: { [k]: e.target.value } })} /></Field>
           ))}
@@ -121,10 +157,10 @@ export default function Settings({ status, notify, refresh }) {
           <p className="small">Adresses, domaines ou numéros à ne jamais contacter. Une réponse « stop » les ajoute toute seule.</p>
           <div className="row" style={{ flexWrap: 'nowrap' }}>
             <input value={newOpp} onChange={(e) => setNewOpp(e.target.value)} placeholder="contact@exemple.fr, exemple.fr, 0612345678" />
-            <button className="btn" onClick={async () => { setOpp(await api.post('/opposition', { value: newOpp })); setNewOpp(''); }}>Ajouter</button>
+            <button className="btn" disabled={!newOpp.trim()} onClick={opposer}>Ajouter</button>
           </div>
           <div className="chips">
-            {opp.map((o) => <button key={o} className="chip" title="Retirer" onClick={async () => setOpp(await api.del(`/opposition/${encodeURIComponent(o)}`))}>{o} ✕</button>)}
+            {opp.map((o) => <button key={o} className="chip" aria-label={`Retirer ${o} de la liste`} onClick={() => retirer(o)}>{o} ✕</button>)}
           </div>
         </div>
       </div>
@@ -145,12 +181,13 @@ export default function Settings({ status, notify, refresh }) {
           </div>
         )}
         <div className="signals" style={{ marginTop: 10 }}>
-          <div>IA : <b>{status?.ai.label} {status?.ai.configured ? `(${status.ai.model})` : '— clé manquante'}</b></div>
+          <div>IA : <b>{status?.ai.label} {status?.ai.configured ? `(${status.ai.model})` : '(pas encore branchée)'}</b></div>
           <div>Recherche de sites : <b>{status?.search.configured ? 'Tavily' : status?.ai.configured && status.ai.provider !== 'ollama' ? 'IA (recherche web)' : 'aucune'}</b></div>
-          <div>Envoi : <b>{status?.autopilot.smtp ? (status.autopilot.boites?.length > 1 ? status.autopilot.boites.map((b) => `${b.adresse}${b.nouvelles ? ' (nouvelles conversations)' : ' (conversations en cours)'}`).join(' · ') : status.autopilot.from) : 'non configuré'}</b></div>
-          <div>Réponses : <b>{status?.autopilot.imap ? 'IMAP branché' : 'non configuré'}</b></div>
-          <div>SMS : <b>{status?.sms.configured ? 'Brevo' : 'non configuré'}</b></div>
+          <div>Envoi : <b>{status?.autopilot.smtp ? (status.autopilot.boites?.length > 1 ? status.autopilot.boites.map((b) => `${b.adresse}${b.nouvelles ? ' (nouvelles conversations)' : ' (conversations en cours)'}`).join(' · ') : status.autopilot.from) : 'pas encore branché'}</b></div>
+          <div>Réponses : <b>{status?.autopilot.imap ? 'lues automatiquement' : 'pas encore branché'}</b></div>
+          <div>SMS : <b>{status?.sms.configured ? 'Brevo' : 'pas encore branché'}</b></div>
         </div>
+        <Technique titre="Où mettre les clés">Les clés (IA, boîte mail, Tavily pour la recherche, Brevo pour les SMS) sont des variables : dans Netlify pour le site en ligne, dans le fichier .env sur ton ordinateur. Elles ne s'affichent jamais ici.</Technique>
         {status?.ai.routage?.length > 0 && (
           <details style={{ marginTop: 12 }}>
             <summary className="small" style={{ cursor: 'pointer' }}>Quel modèle pour quelle tâche (le moins cher qui fait bien le travail)</summary>
