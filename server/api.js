@@ -299,6 +299,7 @@ route('GET', '/visites', ({ query }) => visites.vue({ depart: query.depart, rayo
 route('POST', '/prospects/:id/visite', async ({ params, body }) => fiche(await visites.noter(params.id, body)));
 route('POST', '/prospects/:id/visite/annuler', async ({ params }) => fiche(await visites.annuler(params.id)));
 route('GET', '/resultats', async () => (await import('./resultats.js')).resultats());
+route('POST', '/file/raccourcir', async () => { const r = await (await import('./raccourcir.js')).lancer(); await kick(); return r; });
 route('GET', '/telephone', () => telephone.vue());
 route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
 route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));

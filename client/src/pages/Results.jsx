@@ -19,6 +19,12 @@ export default function Results({ notify, go }) {
   const [erreur, setErreur] = useState(null);
   const [critere, setCritere] = useState('secteur');
   useEffect(() => { api.get('/resultats').then(setR).catch((e) => { setErreur(e.message); notify(e.message, true); }); }, [notify]);
+  const [envoi, setEnvoi] = useState(false);
+  const raccourcir = async () => {
+    setEnvoi(true);
+    try { const x = await api.post('/file/raccourcir'); setR((v) => ({ ...v, longs: { ...v.longs, encours: true } })); notify(`${x.n > 1 ? `${x.n} messages sont` : 'Un message est'} en cours de réécriture : quelques minutes`); }
+    catch (e) { notify(e.message, true); } finally { setEnvoi(false); }
+  };
   if (erreur) return <div className="notice">{erreur}</div>;
   if (!r) return <Spinner />;
   const c = r.criteres.find((x) => x.id === critere) || r.criteres[0];
@@ -39,6 +45,16 @@ export default function Results({ notify, go }) {
               <ol className="res-conseils">
                 {r.conseils.map((x) => <li key={x.texte}><span>{x.texte}</span>{OUVRIR[x.page] && <button className="btn sm" onClick={() => go(x.page)}>{OUVRIR[x.page]}</button>}</li>)}
               </ol>
+            </div>
+          )}
+
+          {(r.longs?.n > 0 || r.longs?.encours) && (
+            <div className="card row between">
+              <div style={{ flex: '1 1 320px' }}>
+                <h2 className="res-titre" style={{ marginBottom: 4 }}>{r.longs.encours ? 'Réécriture en cours' : `${r.longs.n > 1 ? `${r.longs.n} messages en file sont trop longs` : 'Un message en file est trop long'}`}</h2>
+                <p className="small" style={{ margin: 0 }}>{r.longs.encours ? "Yasmine raccourcit les messages en file. L'ancien texte reste si le nouveau n'est pas meilleur." : `Plus de 90 mots, écrits avant la consigne « court ». Yasmine peut les réécrire en 45 à 75 mots avant leur départ : environ ${r.longs.n < 50 ? 'cinquante centimes' : 'un euro'} d'IA. Ceux que tu as retouchés à la main ne bougent pas.`}</p>
+              </div>
+              {!r.longs.encours && <button className="btn primary" disabled={envoi} onClick={raccourcir}>Les raccourcir</button>}
             </div>
           )}
 

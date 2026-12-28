@@ -112,7 +112,12 @@ async function calculer(list, now) {
   const [s, approuves, aAppeler] = await Promise.all([db.settings(), db.countProspects({ statut: 'approuve' }), db.countProspects({ statut: 'a_appeler' })]);
   return analyser(list, { now, cap: await emailCap(s), approuves, aAppeler });
 }
-export const resultats = async ({ now = new Date() } = {}) => calculer(await fiches(), now);
+export async function resultats({ now = new Date() } = {}) {
+  const [liste, courts] = [await fiches(), await import('./raccourcir.js')];
+  const [r, { sender }, encours] = await Promise.all([calculer(liste, now), db.settings(), db.jobsPending('raccourcir')]);
+  // Messages en file trop longs : proposés à la réécriture (environ un centime d'IA chacun).
+  return { ...r, longs: { n: liste.filter((p) => courts.tropLong(p, sender)).length, encours: !!encours } };
+}
 
 // ---------- Bilan de la semaine, le premier jour ouvré ----------
 export async function bilanSemaine({ now = new Date(), prevenir = prevenirEquipe } = {}) {
