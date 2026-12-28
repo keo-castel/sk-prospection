@@ -100,7 +100,7 @@ function Statut({ p, patch, poserRdv, creerDevis, appeler }) {
         {['repondu', 'rdv', 'devis', 'signe', 'refuse', 'stop'].map((x) => <button key={x} className={`chip ${p.statut === x ? 'on' : ''}`} aria-pressed={p.statut === x} onClick={() => patch({ statut: x }, `${p.nom} : ${STATUT_LABELS[x]}`)}>{STATUT_LABELS[x]}</button>)}
       </div>
       {p.statut === 'stop' && <p className="small" style={{ margin: 0 }}>Son adresse est dans la liste d'opposition : plus aucun envoi.</p>}
-      {['rdv', 'devis', 'signe'].includes(p.statut) && <DateRdv key={`${p.id}-${p.rdv_le}-${p.rdv_mode}`} p={p} poser={poserRdv} />}
+      {['rdv', 'devis', 'signe'].includes(p.statut) && <DateRdv key={[p.id, p.rdv_le, p.rdv_mode, p.rdv_note_le, p.rdv_confirme?.date].join()} p={p} poser={poserRdv} />}
       <div className="row">
         {(p.telephone || p.phones?.length > 0) && !['stop', 'refuse', 'ecarte'].includes(p.statut) && <button className="btn" onClick={appeler}>Appeler avec le script</button>}
         {['repondu', 'rdv', 'devis', 'signe'].includes(p.statut) && <button className="btn" onClick={creerDevis}>Créer le client et un devis</button>}
@@ -175,7 +175,7 @@ export default function Tracker({ rules, notify, refresh, go, detail }) {
     try {
       const p = await api.post(`/prospects/${sel.id}/rdv`, corps);
       maj(p);
-      notify(`RDV noté : ${quand(p.rdv_le)}`);
+      notify(p.rdv_le === sel.rdv_le && p.rdv_confirmer ? `La confirmation part dans quelques minutes à ${p.email}` : `RDV noté : ${quand(p.rdv_le)}`);
       load();
       refresh();
     } catch (err) { notify(err.message, true); }

@@ -104,7 +104,7 @@ export function champsRdv(p, { rdv_le: rdv = null, rdv_mode: mode = null, confir
   // Ce que la personne a vraiment par écrit (rdv_ecrit), même si le RDV a encore bougé depuis sans qu'on lui écrive.
   // Même heure, même lieu, même adresse : pas de second e-mail.
   const ecrit = p.rdv_confirme || p.rdv_a_decommander || p.rdv_ecrit || null;
-  const deja = !!le && ecrit?.le === le && (ecrit.mode ?? vers) === vers && (!ecrit.email || ecrit.email === (a || p.email));
+  const deja = !!le && ecrit?.le === le && (ecrit.mode ?? vers) === vers && (ecrit.email || p.email) === (a || p.email);
   return {
     statut: ['devis', 'signe'].includes(p.statut) ? p.statut : 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rappel_le: null, rdv_mode: vers, rdv_origine: origine, rdv_essais: 0,
     // Un autre horaire avait déjà été confirmé par écrit : la nouvelle confirmation dira qu'elle le remplace.
