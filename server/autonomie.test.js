@@ -128,7 +128,7 @@ test('contrôle des réponses : vouvoiement, signature, ni prix ni créneau inve
   assert.ok(rules.controleReponse(creneau, { nom: 'Kéo Castel' }).includes('créneau précis'));
   assert.deepEqual(rules.controleReponse(creneau, { nom: 'Kéo Castel', disponibilites: 'mardi et jeudi, 14 h–17 h' }), [], 'créneau pris dans tes disponibilités');
   assert.ok(rules.controleReponse(`${ok}\nComptez 900 € HT.`, { nom: 'Kéo Castel' }).includes('prix'));
-  assert.deepEqual(rules.controleReponse(`${ok}\nComptez 900 € HT.`, { nom: 'Kéo Castel', prix: { site: 'à partir de 900 € HT' } }), []);
+  assert.deepEqual(rules.controleReponse(`${ok}\nComptez à partir de 900 € HT.`, { nom: 'Kéo Castel', prix: { site: 'à partir de 900 € HT' } }), [], 'ton prix, recopié mot pour mot');
   assert.ok(rules.controleReponse(ok.replace('votre site', 'ton site'), { nom: 'Kéo Castel' }).includes('tutoiement'));
   assert.ok(rules.controleReponse(ok.replace('Kéo Castel', ''), { nom: 'Kéo Castel' }).includes('signature'));
   assert.ok(rules.controleReponse('Bonjour, oui. Kéo', { nom: 'Kéo Castel' }).some((x) => /longueur/.test(x)));

@@ -3,6 +3,7 @@
 // Sans réseau : boîte d'envoi factice, fausse boîte IMAP, stockage en mémoire, pas d'IA. Tous les noms sont inventés.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { rapportEchec } from './essais/boite.js';
 
 process.env.SMTP_HOST = 'json';
 process.env.SMTP_USER = 'contact@sk-automation.fr';
@@ -19,7 +20,6 @@ const call = async (method, path, body = {}, query = {}) => {
   return r.json;
 };
 const jours = (n) => new Date(Date.now() - n * 86400_000).toISOString();
-const mail = (from, sujet, corps) => [`From: ${from}`, `Subject: ${sujet}`, 'Content-Type: text/plain; charset=UTF-8', '', corps].join('\r\n');
 function fauxImap(messages) {
   return {
     async connect() {}, async getMailboxLock() { return { release() {} }; }, async logout() {},
@@ -88,8 +88,8 @@ test('e-mail revenu : avec un téléphone la fiche passe dans « À appeler », 
   const a = await db.addProspect({ nom: 'Renovim A', email: 'contact@renovim-a-exemple.fr', telephone: '01 23 45 67 80', canal: 'email', statut: 'envoye', date_envoi: jours(1) });
   const b = await db.addProspect({ nom: 'Renovim B', email: 'contact@renovim-b-exemple.fr', canal: 'email', statut: 'envoye', date_envoi: jours(1) });
   const client = fauxImap([
-    { uid: 1, from: 'mailer-daemon@googlemail.com', date: jours(0.5), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found: contact@renovim-a-exemple.fr') },
-    { uid: 2, from: 'mailer-daemon@googlemail.com', date: jours(0.4), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found: contact@renovim-b-exemple.fr') },
+    { uid: 1, from: 'mailer-daemon@googlemail.com', date: jours(0.5), source: rapportEchec('contact@renovim-a-exemple.fr') },
+    { uid: 2, from: 'mailer-daemon@googlemail.com', date: jours(0.4), source: rapportEchec('contact@renovim-b-exemple.fr') },
   ]);
   const r = await autopilot.syncInbox({ client });
   assert.equal(r.bounces, 2);
@@ -113,7 +113,7 @@ test('e-mail revenu : avec un téléphone la fiche passe dans « À appeler », 
 
 test('e-mail revenu : le site affichait une autre adresse, on la tente avant le téléphone (une seule fois par adresse)', async () => {
   const c = await db.addProspect({ nom: 'Toitavo', email: 'contact@toitavo-exemple.fr', emails: ['contact@toitavo-exemple.fr', 'toitavo@toitavo-exemple.fr'], telephone: '01 23 45 67 81', canal: 'email', statut: 'envoye', date_envoi: jours(1), objet: 'Votre site', message: 'Bonjour' });
-  const rebond = (uid, adr) => ({ uid, from: 'mailer-daemon@googlemail.com', date: jours(0.3), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', `Address not found: ${adr}`) });
+  const rebond = (uid, adr, il_y_a = 0.3) => ({ uid, from: 'mailer-daemon@googlemail.com', date: jours(il_y_a), source: rapportEchec(adr) });
   await autopilot.syncInbox({ client: fauxImap([rebond(11, 'contact@toitavo-exemple.fr')]) });
   const r1 = await db.getProspect(c.id);
   assert.equal(r1.statut, 'approuve', 'le message approuvé repart');
@@ -123,7 +123,7 @@ test('e-mail revenu : le site affichait une autre adresse, on la tente avant le 
   assert.equal(r1.rebonds, 1, 'le retour reste compté pour la sécurité de la boîte');
   // La deuxième adresse revient aussi : plus rien à tenter, téléphone.
   await db.updateProspect(c.id, { statut: 'envoye', date_envoi: jours(0.2) });
-  await autopilot.syncInbox({ client: fauxImap([rebond(12, 'toitavo@toitavo-exemple.fr')]) });
+  await autopilot.syncInbox({ client: fauxImap([rebond(12, 'toitavo@toitavo-exemple.fr', 0.1)]) });
   const r2 = await db.getProspect(c.id);
   assert.equal(r2.statut, 'a_appeler');
   assert.ok(r2.bounce);
@@ -155,7 +155,7 @@ test('pause sur e-mails revenus : après une reprise, les anciens retours ne rem
   fiches.push(tard);
   await autopilot.start();
   // Un retour tardif d'un e-mail parti AVANT la reprise : l'autopilote continue.
-  const rebond = { uid: 31, from: 'mailer-daemon@googlemail.com', date: jours(0.1), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found: contact@batiflo-tard-exemple.fr') };
+  const rebond = { uid: 31, from: 'mailer-daemon@googlemail.com', date: jours(0.1), source: rapportEchec('contact@batiflo-tard-exemple.fr') };
   await autopilot.syncInbox({ client: fauxImap([rebond]) });
   assert.equal((await db.getState('autopilot')).running, true, 'les anciens envois ne comptent plus après la reprise');
   // Des envois faits APRÈS la reprise qui reviennent en nombre : là, pause.
@@ -164,7 +164,7 @@ test('pause sur e-mails revenus : après une reprise, les anciens retours ne rem
   const neuf = await db.addProspect({ nom: 'Batiflo neuf', email: 'contact@batiflo-neuf-exemple.fr', canal: 'email', statut: 'envoye', date_envoi: new Date().toISOString(), objet: 'Votre site', message: 'Bonjour' });
   const neuf2 = await db.addProspect({ nom: 'Batiflo neuf 2', email: 'contact@batiflo-neuf2-exemple.fr', canal: 'email', statut: 'envoye', date_envoi: new Date().toISOString(), objet: 'Votre site', message: 'Bonjour' });
   fiches.push(neuf, neuf2);
-  const rebond2 = { uid: 32, from: 'mailer-daemon@googlemail.com', date: new Date().toISOString(), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification (Failure)', 'Address not found: contact@batiflo-neuf-exemple.fr') };
+  const rebond2 = { uid: 32, from: 'mailer-daemon@googlemail.com', date: new Date().toISOString(), source: rapportEchec('contact@batiflo-neuf-exemple.fr') };
   await autopilot.syncInbox({ client: fauxImap([rebond2]) });
   const st = await db.getState('autopilot');
   assert.equal(st.running, false, 'trop de retours parmi les nouveaux envois : pause');
