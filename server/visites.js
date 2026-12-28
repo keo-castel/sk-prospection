@@ -4,7 +4,7 @@
 import * as db from './db.js';
 import { gestionSettings } from './gestion.js';
 import { secteurById } from './sectors.js';
-import { BESOINS, telLisible, adresseValide, ECARTS_SANS_CONTACT } from './rules.js';
+import { BESOINS, telLisible, adresseValide, adresseSure, ECARTS_SANS_CONTACT } from './rules.js';
 import { champsRdv, suiteAnnulation, adresseDonnee, aBouge, verifierOpposition, memoire, restaurer, sansMemoire, etapeAcquise } from './telephone.js';
 import { localParts, apresJoursOuvres, instant, jourFr, heureFr } from './calendrier.js';
 
@@ -106,7 +106,7 @@ export async function vue({ depart = '', rayon = 20, now = new Date() } = {}) {
     return {
       ...v, itineraire: arrets.length > 1 ? itineraire(arrets.map(lieu), nos.includes(point) ? `${point.code_postal} ${point.ville}` : null) : null, arrets: Math.min(10, arrets.length),
       fiches: fiches.map((p) => ({
-        id: p.id, nom: p.nom, adresse: p.adresse, secteur: secteurById(p.secteur)?.label || '', statut: p.statut, telephone: p.telephone ? telLisible(p.telephone) : '', email: p.email || '',
+        id: p.id, nom: p.nom, adresse: p.adresse, secteur: secteurById(p.secteur)?.label || '', statut: p.statut, telephone: p.telephone ? telLisible(p.telephone) : '', email: adresseSure(p),
         dirigeant: [p.dirigeant?.prenom, p.dirigeant?.nom].filter(Boolean).join(' '), effectif: p.effectif_label || '', besoin: BESOINS[p.besoin_principal]?.label || '', sans_contact: sansContact(p),
         domicile: domicile(p), carte: itineraire([lieu(p)]), visites: (p.visites || []).slice(-3).map(sansMemoire),
       })),
@@ -129,7 +129,7 @@ export async function noter(id, { resultat, notes = '', telephone = '', email = 
   const adresse = String(email || '').trim().toLowerCase();
   if (adresse && !adresseValide(adresse)) throw fail(400, "L'adresse e-mail n'est pas valable");
   const contact = {
-    ...(tel ? { telephone: tel, phones: [...new Set([tel, ...(p.phones || [])])] } : {}),
+    ...(tel ? { telephone: tel, telephone_dit: tel, phones: [...new Set([tel, ...(p.phones || [])])] } : {}),
     ...(adresse ? adresseDonnee(p, adresse, 'visite') : {}),
   };
   const visite = { date: now.toISOString(), resultat, notes: String(notes || '').slice(0, 4000) };

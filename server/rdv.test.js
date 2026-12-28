@@ -341,3 +341,11 @@ test('RDV noté depuis Suivi : plus à rappeler ; un vieux RDV pris en visite ne
   assert.equal((await fileAppels()).file.length, 0);
   await passer(p, 6); assert.match(partis[0].text, /Comme convenu, je vous confirme/);
 });
+
+test('RDV déplacé sans lui écrire, puis annulé : on propose quand même de la prévenir', async () => {
+  const a = jourJ(6); const p = await confirmeAu(a);
+  await db.updateProspect(p.id, { rdv_le: null, statut: 'repondu', rdv_confirme: null }); // le RDV est retiré, elle a toujours le 6 par écrit
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: jourJ(7), rdv_mode: 'sur_place' });
+  await annulerAppel(p.id);
+  const f = await db.getProspect(p.id); assert.deepEqual([f.rdv_a_decommander?.le, f.rdv_confirme], [a, null]);
+});

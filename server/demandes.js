@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import * as db from './db.js';
 import { prevenir, reessayer, panne } from './prevenir.js';
-import { sendEmail, smtpConfigured } from './mailer.js';
+import { sendEmail, smtpConfigured, nosIdentifiants } from './mailer.js';
 import { searchCompanies } from './sirene.js';
 import { refresh, entrepriseDuSite, cleNom } from './pipeline.js';
 import { normalizeUrl } from './site.js';
@@ -14,7 +14,6 @@ import { emailPropre, telFr } from './annuaires.js';
 import { signature, telLisible, demandeOuverte } from './rules.js';
 import { interlocuteur } from './apercu.js';
 import { adresseDonnee } from './telephone.js';
-import { nosIdentifiants } from './mailer.js';
 
 // ---------- Signature du webhook (JWS HS256 : en-tête X-Webhook-Signature) ----------
 export function signatureValide(jws, corps, secret) {
@@ -73,8 +72,9 @@ function fiche(p, d) {
   const email = connu && !p.bounce ? p.email || d.email : d.email || p.email;
   const texteRecu = [d.besoin, d.message].filter(Boolean).join(' · ') || 'Demande laissée sur le formulaire du site';
   return {
-    // etape : où l'on en était déjà. Un client qui remplit le formulaire n'a pas été amené par le site.
-    demande_site: { ...d, ...(aConfirmer ? { a_confirmer: true } : {}), ...(garde ? { etape: p.statut } : {}) }, rappel_le: null,
+    // etape : où l'on en était déjà. Un client qui remplit le formulaire n'a pas été amené par le site, sauf s'il était
+    // venu par là la première fois.
+    demande_site: { ...d, ...(aConfirmer ? { a_confirmer: true } : {}), ...(garde && (!p.demande_site || p.demande_site.etape) ? { etape: p.statut } : {}) }, rappel_le: null,
     rappel_demande: d.telephone ? { date: d.date, moment: 'peu_importe' } : null,
     telephone: (connu ? p.telephone || d.telephone : d.telephone || p.telephone) || null,
     phones: uniques([...(connu ? [p.telephone, d.telephone] : [d.telephone, p.telephone]), ...(p.phones || [])]),
@@ -106,7 +106,9 @@ export async function recevoirDemande(payload, { now = Date.now() } = {}) {
   if (d.id && !(await db.lock(`demande:${d.id}`, (2 * VIEILLE) / 1000))) return { ignoree: 'déjà reçue' };
   let p;
   try {
-    const connue = await db.findDuplicate({ site: d.site, email: d.email }) || await parNumero(d.telephone);
+    let connue = await db.findDuplicate({ site: d.site, email: d.email }) || await parNumero(d.telephone);
+    // Fiche rangée parce qu'elle faisait double : la demande va sur celle qui continue.
+    if (connue?.doublon_de && connue.statut === 'ecarte') connue = await db.getProspect(connue.doublon_de) || connue;
     p = connue
       ? await db.updateProspect(connue.id, (cur) => fiche(cur, d), 'A rempli le formulaire de notre site')
       : await db.addProspect({ nom, contact: d.nom, site: d.site, source: 'site', score: 100, canal: d.email ? 'email' : 'appel', ...fiche({}, d), historique: [{ date: d.date, action: 'Demande reçue depuis notre site' }] });
@@ -196,9 +198,14 @@ export async function completerDemande(id) {
     // relancer comme un inconnu quelqu'un avec qui on travaille.
     if (['devis', 'signe'].includes(neuve.statut)) {
       if (AVANCEES.includes(autre.statut)) return neuve;
-      const range = await db.updateProspect(autre.id, (cur) => (AVANCEES.includes(cur.statut) ? null : doublonDe(neuve)), `Même entreprise que « ${neuve.nom} » : la suite est sur l'autre fiche`);
-      // Une réponse aux e-mails déjà envoyés depuis l'autre fiche arrive ici.
-      return db.updateProspect(neuve.id, (cur) => courrier(cur, range));
+      let avant = null;
+      await db.updateProspect(autre.id, (cur) => { avant = AVANCEES.includes(cur.statut) ? null : cur; return avant && doublonDe(neuve); }, `Même entreprise que « ${neuve.nom} » : la suite est sur l'autre fiche`);
+      if (!avant) return neuve;
+      // Une réponse aux e-mails déjà envoyés depuis l'autre fiche arrive ici ; une demande plus récente aussi.
+      return db.updateProspect(neuve.id, (cur) => {
+        const f = plusRecente(avant.demande_site, cur.demande_site) ? fiche(cur, avant.demande_site) : {};
+        return { ...f, ...courrier({ ...cur, ...f }, avant) };
+      });
     }
     const q = await db.updateProspect(autre.id, (cur) => rattacher(cur, neuve), 'A rempli le formulaire de notre site');
     // Une fiche qui existait avant la demande n'est pas effacée : elle est rangée, sans rendez-vous ni rappel (ils sont sur l'autre).
@@ -214,11 +221,14 @@ export async function completerDemande(id) {
 }
 // Ce qui s'est passé sur la fiche neuve (appels, rendez-vous, rappel, e-mails) suit la demande sur l'ancienne.
 const parDate = (a, b) => String(a.date).localeCompare(String(b.date));
-const CHAMPS_RDV = ['rdv_le', 'rdv_mode', 'rdv_confirmer', 'rdv_confirme', 'rdv_ecrit', 'rdv_note_le', 'rdv_origine', 'rdv_rappele', 'rdv_remplace', 'rdv_essais', 'rdv_a_decommander'];
+const CHAMPS_RDV = ['rdv_le', 'rdv_mode', 'rdv_confirmer', 'rdv_confirme', 'rdv_ecrit', 'rdv_revenu', 'rdv_note_le', 'rdv_origine', 'rdv_rappele', 'rdv_remplace', 'rdv_essais', 'rdv_a_decommander'];
 // De quoi reconnaître une réponse à l'un des e-mails envoyés depuis l'une ou l'autre fiche.
+const plusRecente = (a, b) => !!a && (!b || a.date > b.date);
+const dernierEcrit = (...fiches) => fiches.flatMap((p) => [p.ecrit_le, p.date_envoi, ...(p.relances || []).map((r) => r.date)]).filter(Boolean).sort().at(-1) || null;
 const courrier = (cur, autre) => ({
+  ...(!cur.email && autre.email ? { email: autre.email, email_source: autre.email_source || null } : {}),
   message_ids: uniques([...nosIdentifiants(autre), ...nosIdentifiants(cur)]).slice(-30), emails: uniques([cur.email, ...(cur.emails || []), autre.email, ...(autre.emails || [])]),
-  ecrit_le: [cur.ecrit_le, autre.ecrit_le, autre.date_envoi, ...(autre.relances || []).map((r) => r.date)].filter(Boolean).sort().at(-1) || null, boite: cur.boite || autre.boite || null,
+  ecrit_le: dernierEcrit(cur, autre), boite: cur.boite || autre.boite || null,
 });
 // doublon_de : son courrier est lu depuis l'autre fiche, celle-ci ne se rouvre pas toute seule.
 const doublonDe = (p) => ({ statut: 'ecarte', doublon_de: p.id, raison_ecart: `Même entreprise que « ${p.nom} »`, demande_site: null, rappel_le: null, rappel_demande: null, ines_vu: true, ...Object.fromEntries(CHAMPS_RDV.map((k) => [k, null])) });
@@ -238,18 +248,21 @@ function rdvRattache(cur, neuve, now = new Date()) {
   };
 }
 function rattacher(cur, neuve) {
-  const base = fiche(cur, neuve.demande_site);
+  // Deux demandes à quelques minutes d'écart : la plus récente est celle à lire.
+  const base = fiche(cur, plusRecente(cur.demande_site, neuve.demande_site) ? cur.demande_site : neuve.demande_site);
   const nu = ({ avant, ...x }) => x; // l'ancienne fiche ne peut pas revenir à l'état de la neuve
   const bouge = (neuve.appels || []).length || (neuve.visites || []).length || neuve.statut !== 'repondu';
   // Adresse ou numéro donnés de vive voix entre-temps : ce sont les bons. Chez un client, ils restent à côté, à confirmer.
   const client = ['devis', 'signe'].includes(cur.statut);
   const dit = ['appel', 'visite'].includes(neuve.email_source) && neuve.email && neuve.email !== base.email ? neuve.email : null;
-  const tel = neuve.telephone && neuve.telephone !== neuve.demande_site.telephone && neuve.telephone !== cur.telephone ? neuve.telephone : null;
   const vus = { emails: uniques([...(base.emails || cur.emails || []), neuve.email]), phones: uniques([...(base.phones || []), ...(neuve.phones || [])]), phones_ko: uniques([...(base.phones_ko || []), ...(neuve.phones_ko || [])]) };
-  const vive = client ? vus : { ...vus, ...(dit ? { ...adresseDonnee(cur, dit, neuve.email_source), emails: uniques([dit, ...vus.emails]) } : {}), ...(tel ? { telephone: tel, phones: uniques([tel, ...vus.phones]) } : {}) };
+  const tel = neuve.telephone_dit && !vus.phones_ko.includes(neuve.telephone_dit) ? neuve.telephone_dit : null;
+  // Numéro essayé et faux : le suivant.
+  const numero = base.telephone && vus.phones_ko.includes(base.telephone) ? { telephone: vus.phones.find((t) => !vus.phones_ko.includes(t)) || null } : {};
+  const vive = client ? { ...vus, ...numero } : { ...vus, ...numero, ...(dit ? { ...adresseDonnee(cur, dit, neuve.email_source), emails: uniques([dit, ...vus.emails]) } : {}), ...(tel ? { telephone: tel, phones: uniques([tel, ...vus.phones]) } : {}) };
   return {
-    ...base, ...vive,
-    message_id: neuve.message_id || cur.message_id || null, message_ids: uniques([...nosIdentifiants(cur), ...nosIdentifiants(neuve)]).slice(-30), ecrit_le: neuve.ecrit_le || cur.ecrit_le || null, boite: neuve.boite || cur.boite || null,
+    ...base, ...(!base.email && !cur.email && neuve.email ? { email: neuve.email, email_source: neuve.email_source || null } : {}), ...vive,
+    message_id: neuve.message_id || cur.message_id || null, message_ids: uniques([...nosIdentifiants(cur), ...nosIdentifiants(neuve)]).slice(-30), ecrit_le: neuve.date_envoi || neuve.ecrit_le ? dernierEcrit(cur, neuve) : cur.ecrit_le || null, boite: neuve.boite || cur.boite || null,
     ...(neuve.appels?.length ? { appels: [...(cur.appels || []), ...neuve.appels].map(nu).sort(parDate) } : {}),
     ...(neuve.visites?.length ? { visites: [...(cur.visites || []), ...neuve.visites].map(nu).sort(parDate) } : {}),
     ...(bouge && !AVANCEES.includes(cur.statut) ? { statut: neuve.statut, raison_ecart: neuve.raison_ecart || null, injoignable: neuve.injoignable || 0 } : {}),

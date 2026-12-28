@@ -472,11 +472,11 @@ test('vieux message découvert à la première lecture, ou fiche que tu avais é
 });
 
 test('confirmation de RDV revenue : on te prévient, et la fiche ne dit plus « confirmé »', async () => {
-  const le = jours(-4); const ecrit = { le, mode: 'visio', date: jours(0.1), email: 'contact@rebondo-exemple.fr' };
+  const le = jours(-4); const ecrit = { le, mode: 'visio', date: jours(0.1), email: 'contact@rebondo-exemple.fr', id: '<rdv-rebondo@sk-exemple.test>' };
   const p = await fiche('Rebondo', { statut: 'rdv', a_repondu: true, date_envoi: null, message_id: null, ecrit_le: jours(0.1), message_ids: ['<rdv-rebondo@sk-exemple.test>'], rdv_le: le, rdv_confirme: ecrit, rdv_ecrit: ecrit });
   await releve([avis(9001, 'contact@rebondo-exemple.fr', jours(0.05), { de: 'contact@sk-exemple.test', id: '<rdv-rebondo@sk-exemple.test>' })]);
   const f = await db.getProspect(p.id);
-  assert.deepEqual([f.statut, f.rdv_le, f.rdv_confirme, f.rdv_ecrit, f.bounce], ['rdv', le, null, null, true]);
+  assert.deepEqual([f.statut, f.rdv_le, f.rdv_confirme, f.rdv_ecrit, f.rdv_revenu, !!f.bounce], ['rdv', le, null, null, 'contact@rebondo-exemple.fr', false]);
   assert.ok(alertes().some((m) => /n'a pas reçu la confirmation/.test(m.subject)));
 });
 
@@ -486,4 +486,35 @@ test('« STOP » d\'un client, longtemps après : il reste client, et on te pré
   assert.equal((await db.getProspect(c.id)).statut, 'signe');
   assert.ok(await db.isOpposed('contact@fidelio-exemple.fr'));
   assert.ok(alertes().some((m) => /Fidelio demande à ne plus être contacté/.test(m.subject)));
+});
+
+// ---------- Confirmation de RDV revenue : effets de bord ----------
+const avecRdv = (nom, patch = {}) => { const ecrit = { le: jours(-4), mode: 'visio', date: jours(0.2), email: `contact@${nom.toLowerCase()}-exemple.fr`, id: `<rdv-${nom.toLowerCase()}@sk-exemple.test>`, avant: null }; return fiche(nom, { statut: 'rdv', a_repondu: true, rdv_le: ecrit.le, rdv_confirme: ecrit, rdv_ecrit: ecrit, ecrit_le: ecrit.date, ...patch }); };
+const DE = { de: 'contact@sk-exemple.test' };
+
+test('confirmation de RDV revenue : ni « e-mail revenu » dans les résultats, ni autopilote en pause', async () => {
+  for (let i = 0; i < 19; i++) await fiche(`Envoi${i}`, i ? {} : { bounce: true, statut: 'erreur' });
+  const p = await avecRdv('Rebonda');
+  await releve([avis(9101, p.email, jours(0.05), { ...DE, id: p.rdv_confirme.id })]);
+  const f = await db.getProspect(p.id);
+  assert.deepEqual([!!f.bounce, f.rdv_revenu, f.rdv_confirme], [false, p.email, null]);
+  const { adresseSure } = await import('./rules.js'); assert.equal(adresseSure(f), '', "l'adresse n'est plus proposée");
+});
+
+test('réponse revenue après une confirmation bien reçue : la question se rouvre, le RDV reste confirmé', async () => {
+  const p = await avecRdv('Rebondi', { derniere_reponse: { date: jours(0.1), texte: 'Voici le prix', message_id: '<rep-rebondi@sk-exemple.test>' }, message_ids: ['<rep-rebondi@sk-exemple.test>'], suite_le: jours(0.1), reponse_extrait: 'Quel prix ?' });
+  await releve([avis(9102, p.email, jours(0.05), { ...DE, id: '<rep-rebondi@sk-exemple.test>' })]);
+  const f = await db.getProspect(p.id);
+  assert.deepEqual([f.rdv_confirme?.le, f.rdv_ecrit?.le, f.suite_le, f.rdv_revenu ?? null], [p.rdv_le, p.rdv_le, null, null]);
+  assert.ok(alertes().some((m) => /Notre réponse à Rebondi/.test(m.subject)));
+});
+
+test('nouvel horaire revenu : ce qu\'elle avait par écrit avant redevient vrai', async () => {
+  const avant = { le: jours(-2), mode: 'visio', date: jours(1), email: 'paul@rebondu-exemple.fr', id: '<rdv-1@sk-exemple.test>' };
+  const p = await avecRdv('Rebondu'); await db.updateProspect(p.id, { rdv_confirme: { ...p.rdv_confirme, avant }, rdv_ecrit: { ...p.rdv_ecrit, avant } });
+  await releve([avis(9103, p.email, jours(0.05), { ...DE, id: p.rdv_confirme.id })]);
+  assert.deepEqual((await db.getProspect(p.id)).rdv_ecrit, avant);
+  const { poserRdv } = await import('./telephone.js');
+  const f = await poserRdv(p.id, { rdv_le: p.rdv_le, rdv_mode: 'visio', confirmer: true, email: 'paul@rebondu-exemple.fr' });
+  assert.deepEqual([f.rdv_remplace, f.rdv_confirmer, f.rdv_revenu], [avant.le, true, null]);
 });

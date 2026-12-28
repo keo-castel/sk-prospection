@@ -2,7 +2,7 @@
 // injoignable reprogrammé à une autre heure, mauvais numéro, e-mail promis envoyé tout de suite) ; la liste du matin.
 import * as db from './db.js';
 import { smtpConfigured, sendEmail, boiteDe } from './mailer.js';
-import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf, adresseValide, demandeOuverte } from './rules.js';
+import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf, adresseValide, adresseSure, demandeOuverte } from './rules.js';
 import { siteDouteux } from './correspondance.js';
 import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu, MOMENTS, momentValide } from './apercu.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
@@ -109,12 +109,12 @@ export function champsRdv(p, { rdv_le: rdv = null, rdv_mode: mode = null, confir
     statut: ['devis', 'signe'].includes(p.statut) ? p.statut : 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rappel_le: null, rdv_mode: vers, rdv_origine: origine, rdv_essais: 0,
     // Un autre horaire avait déjà été confirmé par écrit : la nouvelle confirmation dira qu'elle le remplace.
     rdv_remplace: ecrit && ecrit.le !== le && new Date(ecrit.le) > now ? ecrit.le : null, rdv_confirme: deja ? ecrit : null, rdv_a_decommander: null,
-    rdv_confirmer: !!(confirmer && le && !deja && (a || (p.email && !p.bounce))),
+    rdv_confirmer: !!(confirmer && le && !deja && (a || adresseSure({ ...p, adresse_hors: null }))),
     ...(a ? adresseDonnee(p, a, 'appel') : {}),
   };
 }
 // Adresse donnée de vive voix : même si c'est celle qui nous était revenue, la personne vient de la confirmer.
-export const adresseDonnee = (p, a, source) => ({ ...(a !== p.email ? { email: a, email_source: source, emails: [...new Set([a, ...(p.emails || [])])] } : {}), bounce: false, adresse_hors: null });
+export const adresseDonnee = (p, a, source) => ({ ...(a !== p.email ? { email: a, email_source: source, emails: [...new Set([a, ...(p.emails || [])])] } : {}), bounce: false, adresse_hors: null, rdv_revenu: null });
 
 // Date d'un RDV posée ou changée depuis Suivi : mêmes règles qu'au téléphone (une confirmation déjà partie est remplacée).
 export async function poserRdv(id, corps = {}, { now = new Date() } = {}) {
@@ -189,7 +189,7 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
     // Mauvais numéro : on passe au suivant, ou au numéro donné par la personne.
     const ko = [...new Set([...(p.phones_ko || []), telDe(p)].filter(Boolean))];
     const nouveau = telephone ? telLisible(String(telephone).replace(/[^\d+]/g, '').replace(/^(?:\+|00)33/, '0')) : (p.phones || []).find((t) => !ko.includes(t)) || null;
-    patch = { ...patch, phones_ko: ko, telephone: nouveau, phones: [...new Set([...(nouveau ? [nouveau] : []), ...(p.phones || []).filter((t) => !ko.includes(t))])] };
+    patch = { ...patch, phones_ko: ko, telephone: nouveau, ...(telephone && nouveau ? { telephone_dit: nouveau } : {}), phones: [...new Set([...(nouveau ? [nouveau] : []), ...(p.phones || []).filter((t) => !ko.includes(t))])] };
     action = `Mauvais numéro (${ko.at(-1) || 'inconnu'})${nouveau ? ` : on essaie le ${nouveau}` : ''}`;
     // Plus de numéro : la fiche garde sa conversation par e-mail si elle en a une, sinon elle sort de la liste.
     if (!nouveau && p.statut === 'a_appeler') patch = { ...patch, statut: p.fin_sequence ? 'stop' : 'ecarte', ...(p.fin_sequence ? {} : { raison_ecart: 'Mauvais numéro, pas d\'autre contact' }) };
@@ -213,11 +213,12 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
 //  - la fiche revient à un autre horaire : une nouvelle confirmation part, elle remplace la mauvaise ;
 //  - plus de rendez-vous : la personne croit en avoir un. L'écran propose de lui envoyer un mot (rdv.js, decommander).
 export function suiteAnnulation(cur, remis, now = new Date()) {
-  const ecrit = cur.rdv_confirme;
+  const ecrit = cur.rdv_confirme || cur.rdv_ecrit;
   if (!ecrit?.le || new Date(ecrit.le) <= now) return {};
   const f = { ...cur, ...remis };
   if (!['rdv', 'devis', 'signe'].includes(f.statut) || !f.rdv_le || new Date(f.rdv_le) <= now) return { rdv_a_decommander: { ...ecrit, email: ecrit.email || cur.email }, rdv_confirme: null };
   if (f.rdv_le === ecrit.le && (ecrit.mode ?? f.rdv_mode ?? null) === (f.rdv_mode ?? null)) return { rdv_confirme: ecrit, rdv_confirmer: false };
+  if (!cur.rdv_confirme) return {}; // déplacé sans lui écrire : c'est toi qui l'as prévenu, on n'écrit pas à ta place
   return { rdv_confirme: null, rdv_remplace: f.rdv_le === ecrit.le ? null : ecrit.le, rdv_confirmer: true, rdv_essais: 0, rdv_note_le: now.toISOString(), email: cur.email, bounce: !!cur.bounce };
 }
 // Dernier geste noté il y a moins d'un quart d'heure ? Compté depuis que le QG l'a reçu.
@@ -268,7 +269,7 @@ export async function preparation(id) {
   return {
     script: callScript(p, s.sender, { lien }), apercu_lien: lien,
     ...(await smsApercu(p, s)),
-    email: p.bounce || p.adresse_hors ? '' : p.email || '',
+    email: adresseSure(p),
     ...(await messageApresAppel(p, s, lien)),
   };
 }

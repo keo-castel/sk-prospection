@@ -559,11 +559,13 @@ async function traiterRebonds(echecs) {
     if (!p) continue;
     if (p.a_repondu) {
       // La confirmation du rendez-vous est revenue (adresse mal comprise au téléphone) : la personne n'a rien reçu.
-      const c = p.rdv_confirme;
-      if (c && new Date(c.le) > new Date() && new Date(e.date) >= new Date(c.date) - 60_000 && String(c.email || p.email).toLowerCase() === e.adresse) {
-        await db.updateProspect(p.id, (cur) => ({ rdv_confirme: null, rdv_ecrit: null, ...((cur.reponses || []).length || String(cur.email).toLowerCase() !== e.adresse ? {} : { bounce: true }) }), `La confirmation du RDV n'est pas arrivée (${e.adresse} : ${e.code || 'refusée'})`);
+      // L'avis cite cet e-mail-là ; s'il ne cite rien, c'est le dernier qu'on lui a écrit. Sinon, c'est une autre réponse.
+      const c = p.rdv_confirme || p.rdv_ecrit;
+      const leBon = c && p.rdv_le && (e.cite ? e.cite === c.id : new Date(e.date) >= new Date(c.date) - 60_000 && !(p.derniere_reponse && p.derniere_reponse.date > c.date));
+      if (leBon && new Date(c.le) > new Date() && String(c.email).toLowerCase() === e.adresse) {
+        await db.updateProspect(p.id, (cur) => (cur.rdv_ecrit?.id === c.id ? { ...(cur.rdv_confirme?.id === c.id ? { rdv_confirme: null } : {}), rdv_ecrit: c.avant || null, rdv_revenu: e.adresse } : null), `La confirmation du RDV n'est pas arrivée (${e.adresse} : ${e.code || 'refusée'})`);
         await db.log(`${p.nom} : la confirmation du RDV est revenue en erreur (${e.adresse})`, 'error');
-        await prevenir(`${p.nom} n'a pas reçu la confirmation du RDV`, `Le RDV du ${jourFr(c.le)} à ${heureFr(c.le)} tient toujours, mais l'e-mail envoyé à ${e.adresse} est revenu${e.code ? ` (code ${e.code})` : ''}.\n\n${p.telephone ? `Rappelle au ${p.telephone} pour avoir la bonne adresse` : 'Demande la bonne adresse'}, puis utilise « Lui confirmer par e-mail » sur sa fiche, dans Suivi.`, { equipe: true });
+        await prevenir(`${p.nom} n'a pas reçu la confirmation du RDV`, `Le RDV du ${jourFr(p.rdv_le)} à ${heureFr(p.rdv_le)} tient toujours, mais l'e-mail envoyé à ${e.adresse} est revenu${e.code ? ` (code ${e.code})` : ''}.\n\n${p.telephone ? `Rappelle au ${p.telephone} pour avoir la bonne adresse` : 'Demande la bonne adresse'}, puis utilise « Lui confirmer par e-mail » sur sa fiche, dans Suivi.`, { equipe: true });
         continue;
       }
       if (e.cite ? (p.message_ids || []).includes(e.cite) : p.derniere_reponse && new Date(e.date) > new Date(p.derniere_reponse.date)) {

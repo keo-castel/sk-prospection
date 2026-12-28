@@ -61,7 +61,7 @@ function DateRdv({ p, poser }) {
   const avant = p.rdv_le ? champ(new Date(p.rdv_le)) : '';
   const [date, setDate] = useState(avant);
   const [lieu, setLieu] = useState(p.rdv_mode || null);
-  const [email, setEmail] = useState(p.bounce || p.adresse_hors ? '' : p.email || '');
+  const [email, setEmail] = useState(p.bounce || p.adresse_hors || p.rdv_revenu === p.email ? '' : p.email || '');
   const [confirmer, setConfirmer] = useState(!!(p.rdv_confirme || p.rdv_confirmer) || !p.rdv_le);
   const [ecrire, setEcrire] = useState(false); // même RDV, mais on veut lui écrire (jamais confirmé, ou à la mauvaise adresse)
   const [busy, setBusy] = useState(false);

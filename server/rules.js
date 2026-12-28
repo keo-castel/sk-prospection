@@ -351,6 +351,10 @@ export function groundedIn(detail, text) {
   return toks.filter((t) => hay.includes(t)).length / toks.length >= 0.6;
 }
 
+// Adresse à laquelle on peut écrire : ni revenue en erreur, ni étrangère à l'entreprise. rdv_revenu : celle d'où est revenue
+// une confirmation de RDV (à part de « bounce », qui ne parle que des e-mails de prospection et peut arrêter l'autopilote).
+export const adresseSure = (p) => (p.email && !p.bounce && !p.adresse_hors && p.email.toLowerCase() !== p.rdv_revenu ? p.email : '');
+
 // Demande laissée sur notre site, à laquelle personne n'a encore donné suite (ni appel, ni visite, ni e-mail).
 export const demandeOuverte = (p) => {
   const d = p?.demande_site;

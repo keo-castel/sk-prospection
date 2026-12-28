@@ -3,8 +3,8 @@
 // La confirmation part quelques minutes après l'appel : le temps d'annuler une erreur de bouton.
 import crypto from 'node:crypto';
 import * as db from './db.js';
-import { sendEmail, smtpConfigured, boiteDe } from './mailer.js';
-import { signature, salutation, telLisible, adresseValide } from './rules.js';
+import { sendEmail, smtpConfigured, boiteDe, fromAddress } from './mailer.js';
+import { signature, salutation, telLisible, adresseValide, adresseSure } from './rules.js';
 import { panne } from './prevenir.js';
 import { insister } from './envoi.js';
 import { interlocuteur } from './apercu.js';
@@ -37,16 +37,16 @@ async function peutEcrire(p, s) {
   if (!smtpConfigured()) return "la boîte d'envoi n'est pas réglée";
   if (s.dryRun) return 'mode test activé';
   if (!s.sender.nom) return 'ton nom manque dans Réglages';
-  if (!p.email || p.bounce || !adresseValide(p.email)) return "pas d'adresse e-mail";
+  if (!adresseSure({ ...p, adresse_hors: null }) || !adresseValide(p.email)) return p.email ? "son adresse est revenue en erreur" : "pas d'adresse e-mail";
   if (await db.isOpposed(p.email)) return "adresse dans la liste d'opposition";
   if ((await domaineRecoitMails(domaineEmail(p.email))) === false) return "l'adresse ne reçoit pas d'e-mails";
   return null;
 }
 
-async function ecrire(p, s, { sujet, paragraphes, agenda }) {
+async function ecrire(p, s, { sujet, paragraphes, agenda, messageId = null }) {
   const r = await sendEmail({
     to: p.email, subject: sujet, text: [salutation(p), ...paragraphes, `À bientôt,\n${signature(s.sender)}`].filter(Boolean).join('\n\n'),
-    senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), boite: boiteDe(p), inReplyTo: p.message_id || null, interne: true, agenda,
+    senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), boite: boiteDe(p), inReplyTo: p.message_id || null, interne: true, agenda, messageId,
   });
   // À partir d'ici, l'e-mail est parti : une base qui ne répond pas ne doit pas faire croire le contraire (il repartirait).
   await db.countSend('email').catch(() => {});
@@ -78,7 +78,9 @@ export async function confirmer(p, { now = new Date() } = {}) {
   const f = await db.updateProspect(p.id, (cur) => {
     precedent = cur.rdv_ecrit || null;
     bon = AVEC_RDV.includes(cur.statut) && cur.rdv_confirmer && !!cur.rdv_le && new Date(cur.rdv_le) > now && cur.email === p.email;
-    const ecrit = { le: cur.rdv_le, mode: cur.rdv_mode || null, date: now.toISOString(), email: cur.email };
+    // id : pour reconnaître cet e-mail-là s'il revient. avant : ce qu'elle avait déjà par écrit, qui redeviendrait vrai.
+    const { avant: _, ...deja } = precedent || {};
+    const ecrit = { le: cur.rdv_le, mode: cur.rdv_mode || null, date: now.toISOString(), email: cur.email, id: `<${crypto.randomUUID()}@${domaineEmail(fromAddress(boiteDe(cur))) || 'skautomation.fr'}>`, avant: precedent && deja };
     return bon ? { rdv_confirmer: false, rdv_confirme: ecrit, rdv_ecrit: ecrit } : null;
   });
   if (!bon) return false;
@@ -86,6 +88,7 @@ export async function confirmer(p, { now = new Date() } = {}) {
   const merci = { visite: 'Merci pour votre accueil. Je', appel: 'Merci pour votre temps au téléphone. Je' }[f.rdv_origine || 'appel'] || 'Comme convenu, je';
   try {
     await ecrire(f, s, {
+      messageId: f.rdv_ecrit.id,
       sujet: f.rdv_remplace ? `Nouvel horaire : notre rendez-vous du ${jourFr(f.rdv_le)}` : `Notre rendez-vous du ${jourFr(f.rdv_le)}`,
       paragraphes: [
         f.rdv_remplace ? `Je vous confirme le nouvel horaire de notre rendez-vous : ${quand}. Il remplace celui du ${jourFr(f.rdv_remplace)} à ${heureFr(f.rdv_remplace)}.` : `${merci} vous confirme notre rendez-vous : ${quand}.`, ou(f, qui),

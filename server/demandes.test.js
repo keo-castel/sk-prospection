@@ -297,3 +297,52 @@ test('appel annulé après le rattachement à un client : il reste client', asyn
   await annulerAppel(client.id);
   assert.equal((await db.getProspect(client.id)).statut, 'signe');
 });
+
+test('fiche gardée jamais écrite : le courrier de l\'autre y arrive, « ne me contactez plus » compris', async () => {
+  const { conversationsSuivies } = await import('./autopilot.js');
+  const vierge = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'a_appeler', email: null });
+  const ecrite = await db.addProspect({ nom: 'Durand Toiture', email: 'contact@durand-exemple.fr', telephone: '02 00 00 00 99', statut: 'envoye', source: 'manuel', date_envoi: new Date(Date.now() - 86400_000).toISOString(), message_id: '<premier-k@exemple>' });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: '', telephone: '02 00 00 00 99' }, 'dem-p')); assert.equal(id, ecrite.id);
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  const f = await db.getProspect(vierge.id);
+  assert.equal(f.email, 'contact@durand-exemple.fr'); assert.ok(f.ecrit_le);
+  assert.deepEqual((await conversationsSuivies()).map((p) => p.id), [vierge.id]);
+});
+
+test('client sans e-mail : l\'adresse et le courrier de la fiche rangée passent chez lui', async () => {
+  const { conversationsSuivies } = await import('./autopilot.js');
+  const autre = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'envoye', email: 'contact@durand-exemple.fr', date_envoi: new Date(Date.now() - 86400_000).toISOString(), message_id: '<premier-q@exemple>' });
+  const client = await db.addProspect({ nom: 'Durand Toiture', statut: 'signe', source: 'manuel', telephone: '02 00 00 00 98', email: null });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: '', telephone: '02 00 00 00 98' }, 'dem-q')); assert.equal(id, client.id);
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  const c = await db.getProspect(client.id);
+  assert.deepEqual([c.statut, c.email, (await db.getProspect(autre.id)).doublon_de], ['signe', 'contact@durand-exemple.fr', client.id]);
+  assert.deepEqual((await conversationsSuivies()).map((p) => p.id), [client.id]);
+});
+
+test('numéro : celui que la personne donne passe avant celui de son site ; un numéro essayé et faux ne revient pas', async () => {
+  const deja = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'repondu', a_repondu: true, email: 'contact@durand-exemple.fr', telephone: '06 00 00 00 11', phones: ['06 00 00 00 11'] });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: 'paul@durand-exemple.fr', telephone: '' }, 'dem-r'));
+  await db.updateProspect(id, { telephone: '02 00 00 00 77', phones: ['02 00 00 00 77'] }); // lu sur sa page
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  assert.equal((await db.getProspect(deja.id)).telephone, '06 00 00 00 11');
+});
+
+test('deux demandes d\'affilée d\'un client : la seconde n\'est pas perdue, et la fiche rangée ne se rouvre pas', async () => {
+  const autre = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'envoye', email: 'contact@durand-exemple.fr', site: 'https://durand-exemple.fr', site_domain: 'durand-exemple.fr', date_envoi: '2026-12-10T09:00:00Z' });
+  const client = await db.addProspect({ nom: 'Durand Toiture', statut: 'signe', source: 'manuel', email: 'patron.durand@gmail.com' });
+  const un = await recevoirDemande({ ...envoi({ entreprise: 'Durand Toiture', email: 'patron.durand@gmail.com', message: 'Première demande' }, 'dem-s'), created_at: new Date(Date.now() - 60_000).toISOString() }); assert.equal(un.id, client.id);
+  await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: 'contact@durand-exemple.fr', message: 'Deuxième demande, urgente' }, 'dem-t'));
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(client.id);
+  assert.match((await db.getProspect(client.id)).demande_site.message, /Deuxième demande/);
+  await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: 'contact@durand-exemple.fr', message: 'Troisième' }, 'dem-u'));
+  assert.deepEqual([(await db.getProspect(autre.id)).statut, (await db.getProspect(client.id)).demande_site.message], ['ecarte', 'Troisième']);
+});
+
+test('prospect venu par le site qui précise sa demande après un RDV : il vient toujours du site', async () => {
+  const { origineDe } = await import('./resultats.js');
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-v'));
+  await db.updateProspect(id, { statut: 'rdv', rdv_le: new Date(Date.now() + 86400_000).toISOString() });
+  await recevoirDemande(envoi({ entreprise: 'Durand Toiture', message: 'Une précision' }, 'dem-w'));
+  assert.equal(origineDe(await db.getProspect(id)), 'site');
+});

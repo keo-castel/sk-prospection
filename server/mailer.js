@@ -149,7 +149,7 @@ const objetNu = (v) => minus(v).replace(/^(?:\s*(?:re|r|tr|fw|fwd|réf|aw|sv)\s*
 // Tous les identifiants de nos e-mails dans une conversation : premier message, relances, réponses d'Inès, anciens envois.
 // Premier e-mail de la conversation : prospection, ou confirmation de RDV et accusé de réception.
 const premierEcrit = (p) => p.date_envoi || p.ecrit_le || null;
-export const nosIdentifiants = (p) => [...new Set([p.message_id, ...(p.relances || []).map((r) => r.message_id), ...(p.message_ids || []), p.envoi_en_cours?.message_id].filter(Boolean))];
+export const nosIdentifiants = (p) => [...new Set([p.message_id, ...(p.relances || []).map((r) => r.message_id), ...(p.message_ids || []), p.rdv_ecrit?.id, p.envoi_en_cours?.message_id].filter(Boolean))];
 
 function repertoire(prospects) {
   const cles = { fil: new Map(), adresse: new Map(), autre: new Map(), domaine: new Map(), objet: new Map() };
