@@ -5,7 +5,7 @@ import { Transform } from 'node:stream';
 import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
 import { env } from './env.js';
-import { FREE_MAIL, domaineEmail } from './adresses.js';
+import { FREE_MAIL, domaineEmail, adresseValide } from './adresses.js';
 import { lireReponse, lireAvis, refusDeFiltre, objetStop, identifiants, texteEnTete } from './courrier.js';
 
 // Deux boîtes possibles pendant un changement d'adresse :
@@ -91,6 +91,9 @@ export const nouvelId = (boite = boiteParDefaut()) => `<${crypto.randomUUID()}@$
 // ref : fiche concernée, rappelée dans le lien de désinscription (on retrouve l'entreprise même si le « STOP » vient
 // d'une autre adresse). Erreur avec « incertain » : le message était transmis en entier, on ne sait pas s'il est parti.
 export async function sendEmail({ to, subject, text, inReplyTo = null, senderName = '', boite = null, interne = false, ref = null, messageId = null, agenda = null }) {
+  // Dernier barrage : une adresse décorée ou incomplète (« a<autre@x.fr ») ne part jamais, d'où qu'elle vienne.
+  const mauvaise = String(to || '').split(/,\s*/).find((x) => !adresseValide(x));
+  if (mauvaise !== undefined) throw new Error(`Adresse invalide : ${mauvaise || 'aucun destinataire'}`);
   boite = boite && envoiPret(config(boite)) ? boite : boiteParDefaut();
   const suivi = {};
   const envoyer = async (b) => {

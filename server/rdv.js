@@ -4,9 +4,9 @@
 import crypto from 'node:crypto';
 import * as db from './db.js';
 import { sendEmail, smtpConfigured, boiteDe } from './mailer.js';
-import { signature, salutation, telLisible } from './rules.js';
+import { signature, salutation, telLisible, adresseValide } from './rules.js';
+import { panne } from './prevenir.js';
 import { interlocuteur } from './apercu.js';
-import { emailPropre } from './annuaires.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
 import { localParts, jourOuvre, jourFr, heureFr } from './calendrier.js';
 
@@ -25,9 +25,10 @@ export function fichierAgenda({ uid, debut, titre, description = '', lieu = '', 
     `ORGANIZER;CN=${String(nom || '').replace(/["\r\n;:,]/g, ' ')}:mailto:${email}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${ics(titre)}`, 'TRIGGER:-PT1H', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].filter(Boolean).map(plier).join('\r\n') + '\r\n';
 }
 
+const numero = (p) => p.telephone || (p.phones || []).find((t) => !(p.phones_ko || []).includes(t)) || '';
 const ou = (p, qui) => ({
   sur_place: `${qui.prenom} passe vous voir${p.adresse ? ` au ${p.adresse}` : ''}. Si ce n'est pas la bonne adresse, dites-le-nous.`,
-  telephone: `${qui.prenom} vous appelle au ${telLisible(p.telephone)}.`,
+  telephone: numero(p) ? `${qui.prenom} vous appelle au ${telLisible(numero(p))}.` : `${qui.prenom} vous appelle à cette heure-là.`,
   visio: 'Nous vous envoyons le lien de la visio avant le rendez-vous.',
 }[p.rdv_mode] || null);
 
@@ -35,7 +36,7 @@ async function peutEcrire(p, s) {
   if (!smtpConfigured()) return "la boîte d'envoi n'est pas réglée";
   if (s.dryRun) return 'mode test activé';
   if (!s.sender.nom) return 'ton nom manque dans Réglages';
-  if (!p.email || p.bounce || !emailPropre(p.email)) return "pas d'adresse e-mail";
+  if (!p.email || p.bounce || !adresseValide(p.email)) return "pas d'adresse e-mail";
   if (await db.isOpposed(p.email)) return "adresse dans la liste d'opposition";
   if ((await domaineRecoitMails(domaineEmail(p.email))) === false) return "l'adresse ne reçoit pas d'e-mails";
   return null;
@@ -52,32 +53,68 @@ async function ecrire(p, s, { sujet, paragraphes, agenda }) {
   return r;
 }
 
+// Un client peut aussi prendre rendez-vous : il garde son étape (devis, signé).
+const AVEC_RDV = ['rdv', 'devis', 'signe'];
+// Boîte en panne : on réessaie toutes les dix minutes, pendant deux heures au plus.
+const ESSAIS = 12;
+const uidRdv = (p) => `${crypto.createHash('sha256').update(`rdv:${p.id}`).digest('hex').slice(0, 24)}@skautomation.fr`;
+
 export async function confirmer(p, { now = new Date() } = {}) {
   const s = await db.settings();
   const non = await peutEcrire(p, s);
   if (non) { await db.updateProspect(p.id, { rdv_confirmer: false }, `Confirmation du RDV non envoyée : ${non}`); return false; }
   const qui = await interlocuteur(s);
-  const quand = `${jourFr(p.rdv_le)} à ${heureFr(p.rdv_le)}`;
-  const uid = `${crypto.createHash('sha256').update(`rdv:${p.id}`).digest('hex').slice(0, 24)}@skautomation.fr`;
-  // Marqué avant l'envoi : une fonction coupée juste après ne l'enverra pas deux fois.
-  await db.updateProspect(p.id, { rdv_confirmer: false, rdv_confirme: { le: p.rdv_le, date: now.toISOString() } });
+  // Marqué avant l'envoi, sur la fiche telle qu'elle est à cet instant : un RDV annulé ou déplacé il y a une seconde n'est
+  // pas confirmé, et une fonction coupée juste après ne l'enverra pas deux fois.
+  let bon = false;
+  const f = await db.updateProspect(p.id, (cur) => {
+    bon = AVEC_RDV.includes(cur.statut) && cur.rdv_confirmer && !!cur.rdv_le && new Date(cur.rdv_le) > now && cur.email === p.email;
+    return bon ? { rdv_confirmer: false, rdv_confirme: { le: cur.rdv_le, mode: cur.rdv_mode || null, date: now.toISOString() } } : null;
+  });
+  if (!bon) return false;
+  const quand = `${jourFr(f.rdv_le)} à ${heureFr(f.rdv_le)}`;
+  const merci = f.rdv_origine === 'visite' ? 'Merci pour votre accueil.' : 'Merci pour votre temps au téléphone.';
   try {
-    await ecrire(p, s, {
-      sujet: `Notre rendez-vous du ${jourFr(p.rdv_le)}`,
+    await ecrire(f, s, {
+      sujet: f.rdv_remplace ? `Nouvel horaire : notre rendez-vous du ${jourFr(f.rdv_le)}` : `Notre rendez-vous du ${jourFr(f.rdv_le)}`,
       paragraphes: [
-        `Merci pour votre temps au téléphone. Je vous confirme notre rendez-vous : ${quand}.`, ou(p, qui),
+        f.rdv_remplace ? `Je vous confirme le nouvel horaire de notre rendez-vous : ${quand}. Il remplace celui du ${jourFr(f.rdv_remplace)} à ${heureFr(f.rdv_remplace)}.` : `${merci} Je vous confirme notre rendez-vous : ${quand}.`, ou(f, qui),
         "Pour que ce moment vous soit utile, vous pouvez réfléchir à ceci : comment vos clients vous trouvent aujourd'hui, et ce qui vous prend le plus de temps chaque semaine. Rien d'autre à préparer.",
         `Un empêchement ? Répondez à cet e-mail ou appelez ${qui.prenom} au ${telLisible(qui.telephone)}, on trouvera un autre moment.`,
       ],
-      agenda: fichierAgenda({ uid, debut: p.rdv_le, titre: `Rendez-vous ${s.sender.societe}`, description: `Avec ${qui.prenom}, ${telLisible(qui.telephone)}`, lieu: p.rdv_mode === 'sur_place' ? p.adresse : p.rdv_mode === 'telephone' ? 'Par téléphone' : '', email: s.sender.email || process.env.SK_FROM_EMAIL || process.env.FROM_EMAIL || 'contact@skautomation.fr', nom: s.sender.societe, maintenant: now }),
+      agenda: fichierAgenda({ uid: uidRdv(f), debut: f.rdv_le, titre: `Rendez-vous ${s.sender.societe}`, description: `Avec ${qui.prenom}, ${telLisible(qui.telephone)}`, lieu: f.rdv_mode === 'sur_place' ? f.adresse : f.rdv_mode === 'telephone' ? 'Par téléphone' : '', email: s.sender.email || process.env.SK_FROM_EMAIL || process.env.FROM_EMAIL || 'contact@skautomation.fr', nom: s.sender.societe, maintenant: now }),
     });
   } catch (err) {
-    await db.updateProspect(p.id, { rdv_confirme: null }, `Confirmation du RDV impossible : ${err.message}`);
+    const essais = (f.rdv_essais || 0) + 1;
+    const encore = panne(err) && essais < ESSAIS;
+    // Coupure au mauvais moment (parti ou pas ?) : on ne le renvoie pas. Sinon on remet en attente, si le RDV tient toujours.
+    await db.updateProspect(f.id, (cur) => (err.incertain || cur.rdv_le !== f.rdv_le ? null : { rdv_confirme: null, rdv_confirmer: encore, rdv_essais: essais }), encore ? null : `Confirmation du RDV ${err.incertain ? 'peut-être partie' : 'impossible'} : ${err.message}`);
+    if (!encore) await db.activity('standardiste', `Le RDV avec ${f.nom} n'a pas pu être confirmé par écrit : préviens la personne toi-même`, 'error').catch(() => {});
     throw err;
   }
-  await db.updateProspect(p.id, {}, `Confirmation du RDV envoyée à ${p.email}`);
-  await db.activity('standardiste', `RDV confirmé par écrit à ${p.nom} 📅`);
+  await db.updateProspect(f.id, {}, `Confirmation du RDV envoyée à ${f.email}`);
+  await db.activity('standardiste', `RDV confirmé par écrit à ${f.nom} 📅`);
   return true;
+}
+
+// Le RDV a été annulé (mauvais bouton) alors que sa confirmation était déjà partie : un mot pour que personne n'attende.
+export async function decommander(id) {
+  const p = await db.getProspect(id);
+  const d = p?.rdv_a_decommander;
+  if (!d) throw Object.assign(new Error("Il n'y a pas de confirmation à annuler"), { status: 409 });
+  const s = await db.settings();
+  const vers = { ...p, email: d.email || p.email };
+  const non = await peutEcrire(vers, s);
+  if (non) throw Object.assign(new Error(`Message non envoyé : ${non}`), { status: 409 });
+  if (!(await db.lock(`decommander:${p.id}`, 120))) throw Object.assign(new Error('Ce message vient déjà de partir'), { status: 409 });
+  const qui = await interlocuteur(s);
+  try {
+    await ecrire(vers, s, {
+      sujet: `Rendez-vous du ${jourFr(d.le)} annulé`,
+      paragraphes: [`Je vous ai confirmé par erreur un rendez-vous le ${jourFr(d.le)} à ${heureFr(d.le)}. Il n'aura pas lieu : vous pouvez l'enlever de votre agenda. Toutes mes excuses pour ce message de trop.`, `Si vous souhaitez en parler quand même, ${qui.prenom} est au ${telLisible(qui.telephone)}.`],
+    });
+  } catch (err) { if (!err.incertain) await db.unlock(`decommander:${p.id}`).catch(() => {}); throw Object.assign(err, { status: 502 }); }
+  return db.updateProspect(p.id, { rdv_a_decommander: null }, 'Message envoyé : le RDV confirmé par erreur est annulé');
 }
 
 // Dernier jour ouvré avant le rendez-vous (le vendredi pour un lundi).
@@ -90,14 +127,26 @@ export function jourDuRappel(rdv) {
 
 async function rappeler(p, { now }) {
   const s = await db.settings();
-  await db.updateProspect(p.id, { rdv_rappele: p.rdv_le });
-  if (await peutEcrire(p, s)) return false;
+  if (await peutEcrire(p, s)) { await db.updateProspect(p.id, { rdv_rappele: p.rdv_le }); return false; }
+  // Même précaution que pour la confirmation : décidé sur la fiche telle qu'elle est maintenant.
+  let bon = false;
+  p = await db.updateProspect(p.id, (cur) => {
+    bon = AVEC_RDV.includes(cur.statut) && cur.rdv_le === p.rdv_le && cur.rdv_rappele !== cur.rdv_le;
+    return bon ? { rdv_rappele: cur.rdv_le } : null;
+  });
+  if (!bon) return false;
   const qui = await interlocuteur(s);
   const demain = localParts(new Date(now.getTime() + 86400_000)).ymd === localParts(new Date(p.rdv_le)).ymd;
-  await ecrire(p, s, {
-    sujet: `${demain ? 'Demain' : jourFr(p.rdv_le).replace(/^./, (x) => x.toUpperCase())}, ${heureFr(p.rdv_le)} : notre rendez-vous`,
-    paragraphes: [`Un petit mot pour vous rappeler notre rendez-vous : ${demain ? 'demain, ' : ''}${jourFr(p.rdv_le)} à ${heureFr(p.rdv_le)}.`, ou(p, qui), `Si vous avez un empêchement, ${qui.prenom} est au ${telLisible(qui.telephone)}.`],
-  });
+  try {
+    await ecrire(p, s, {
+      sujet: `${demain ? 'Demain' : jourFr(p.rdv_le).replace(/^./, (x) => x.toUpperCase())}, ${heureFr(p.rdv_le)} : notre rendez-vous`,
+      paragraphes: [`Un petit mot pour vous rappeler notre rendez-vous : ${demain ? 'demain, ' : ''}${jourFr(p.rdv_le)} à ${heureFr(p.rdv_le)}.`, ou(p, qui), `Si vous avez un empêchement, ${qui.prenom} est au ${telLisible(qui.telephone)}.`],
+    });
+  } catch (err) {
+    // Pas parti : retenté au prochain passage, tant qu'on est encore la veille.
+    if (panne(err)) await db.updateProspect(p.id, { rdv_rappele: null });
+    throw err;
+  }
   await db.updateProspect(p.id, {}, 'Rappel du RDV envoyé');
   await db.activity('standardiste', `Rappel de RDV envoyé à ${p.nom}`);
   return true;
@@ -107,7 +156,7 @@ async function rappeler(p, { now }) {
 export async function suivreRdv({ now = new Date() } = {}) {
   const local = localParts(now);
   const faits = { confirmes: 0, rappeles: 0 };
-  for (const l of await db.listProspects({ statut: 'rdv', light: true, limit: 500 })) {
+  for (const l of await db.listProspects({ statut: AVEC_RDV, light: true, limit: 2000 })) {
     if (!l.rdv_le || new Date(l.rdv_le) < now) continue;
     const age = l.rdv_note_le ? now - new Date(l.rdv_note_le) : Infinity;
     try {

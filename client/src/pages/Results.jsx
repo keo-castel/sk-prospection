@@ -64,7 +64,7 @@ export default function Results({ notify, go }) {
             <Stat label="Aperçus ouverts" value={nb(t.ouverts)} />
             <Stat label="Demandes du site" value={nb(r.demandes)} />
             <Stat label="Appels passés" value={nb(r.appels.total)} />
-            <Stat label="RDV pris" value={nb(Math.max(t.rdv, r.appels.rdv))} />
+            <Stat label="RDV pris" value={nb(t.rdv)} />
             <Stat label="Devis signés" value={nb(t.signes)} tone={t.signes ? 'green' : ''} />
           </div>
 

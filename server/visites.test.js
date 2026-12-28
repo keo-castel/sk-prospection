@@ -70,3 +70,25 @@ test('annuaire en panne : message clair, rien de cassé', async () => {
   assert.match(v.panne, /réessaie/); assert.equal(v.total, 0);
   await assert.rejects(visites.vue({ depart: 'abc', now }), /code postal/);
 });
+
+test('registre pas encore lu : pas dans la tournée, mais annoncé ; fermée ou opposée : jamais', async () => {
+  await f({ nom: 'Garage Test', siren: '900000017' }); await f({ nom: 'Garage Lu', siren: '900000025', registre_vu: '2026-12-20' });
+  await f({ nom: 'Garage Fermé', siren: '900000033', registre_vu: '2026-12-20', fermee: true });
+  const v = await visites.vue({ now });
+  assert.deepEqual([v.total, v.a_verifier, v.villes[0].fiches[0].nom], [1, 1, 'Garage Lu']);
+});
+
+test('communes pas encore situées : le nombre est donné', async () => {
+  panne = true; await f({ nom: 'Garage Test' }); await db.setState('communes', { '27200|vernon': [49.09, 1.48] });
+  await f({ nom: 'Garage Gaillon', code_postal: '27600', ville: 'Gaillon' });
+  const v = await visites.vue({ now });
+  assert.deepEqual([v.total, v.a_situer], [1, 1]);
+});
+
+test('intéressé après des appels sans réponse : le compteur repart de zéro ; un client visité reste client', async () => {
+  const p = await f({ nom: 'Garage Test', telephone: '02 00 00 00 17', statut: 'a_appeler', raison_ecart: null, injoignable: 3 });
+  assert.equal((await visites.noter(p.id, { resultat: 'interesse' }, { now })).injoignable, 0);
+  assert.equal((await visites.annuler(p.id, { now })).injoignable, 3);
+  const c = await f({ nom: 'Client Exemple', telephone: '02 00 00 00 18', statut: 'signe', raison_ecart: null });
+  assert.equal((await visites.noter(c.id, { resultat: 'interesse' }, { now })).statut, 'signe');
+});

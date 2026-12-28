@@ -13,7 +13,7 @@ const { createMemoryStore } = await import('./store/memory.js');
 const { contactsPublics, telFr, emailPropre, sitePropre } = await import('./annuaires.js');
 const { normalizeCompany } = await import('./sirene.js');
 const { mentionSource, OPT_OUT, validateMessage } = await import('./rules.js');
-const { startHunt, entretien, retrouverContact, verifierRegistre, enrich } = await import('./pipeline.js');
+const { startHunt, entretien, retrouverContact, verifierRegistre, enrich, entrepriseDuSite } = await import('./pipeline.js');
 const { siteDouteux } = await import('./correspondance.js');
 const { viderCacheDns } = await import('./adresses.js');
 const dnsPromises = (await import('node:dns')).promises;
@@ -175,4 +175,89 @@ test('refus au registre : ni IA ni message pour une entreprise chassée', async 
   const p = await enrich(c, { pub: null });
   assert.equal(p.statut, 'ecarte');
   assert.equal(siteDouteux({ site: 'https://x-exemple.fr', site_source: 'annuaire', audit: { domain: 'x-exemple.fr' }, nom: 'Durand' }), false);
+});
+
+// ---------- Suites de la relecture ----------
+const registre = (rep) => [[/recherche-entreprises/, (u) => { const r = rep(new URL(u).searchParams.get('q')); return { results: r, total_results: r.length, total_pages: 1 }; }]];
+
+test('diffusion partielle demandée par la personne : même effet qu\'un refus de prospection', () => {
+  assert.equal(normalizeCompany(api(S, { statut_diffusion: 'P' })).opposition_prospection, true);
+  assert.equal(normalizeCompany(api(S, { statut_diffusion: 'O' })).opposition_prospection, false);
+});
+
+test('registre relu tous les quatre mois ; entreprise fermée : elle sort, et sort aussi de la tournée', async () => {
+  const ilya = (j) => new Date(Date.now() - j * 86400_000).toISOString();
+  routes = registre((q) => [api(q, { opposition_diffusion_commerciale: true })]);
+  const a = await db.addProspect({ siren: S, nom: 'A', statut: 'approuve', email: 'a@a-exemple.fr', registre_vu: ilya(30), source: 'chasse' });
+  await verifierRegistre(a); assert.equal(appels.length, 0, 'lu il y a un mois');
+  const b = await db.updateProspect(a.id, { registre_vu: ilya(130) });
+  await verifierRegistre(b); assert.equal((await db.getProspect(a.id)).statut, 'ecarte', 'le refus est arrivé après');
+  // Comme le vrai annuaire : une entreprise fermée n'apparaît pas quand on demande les actives.
+  routes = [[/recherche-entreprises/, (u) => { const q = new URL(u).searchParams; const r = q.get('etat_administratif') === 'A' ? [] : [{ ...api(q.get('q')), etat_administratif: 'C' }]; return { results: r, total_results: r.length, total_pages: 1 }; }]];
+  const c = await db.addProspect({ siren: '900000025', nom: 'C', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé', source: 'chasse' });
+  await verifierRegistre(c);
+  const lu = await db.getProspect(c.id);
+  assert.deepEqual([lu.fermee, lu.raison_ecart], [true, 'Entreprise fermée au registre national']);
+  // Introuvable n'est pas fermée : on ne conclut rien.
+  routes = registre(() => []);
+  const d = await db.addProspect({ siren: '900000033', nom: 'D', statut: 'approuve', email: 'd@d-exemple.fr', source: 'chasse' });
+  await verifierRegistre(d); assert.deepEqual([(await db.getProspect(d.id)).statut, (await db.getProspect(d.id)).registre_vu ?? null], ['approuve', null]);
+});
+
+test('rendez-vous pris pendant la lecture du registre : la fiche n\'est pas écartée', async () => {
+  const p = await db.addProspect({ siren: S, nom: 'A', statut: 'a_appeler', telephone: '02 00 00 00 17', source: 'chasse' });
+  routes = registre((q) => [api(q, { opposition_diffusion_commerciale: true })]);
+  const reel = globalThis.fetch;
+  globalThis.fetch = async (u) => { await db.updateProspect(p.id, { statut: 'rdv', a_repondu: true }); return reel(u); };
+  await verifierRegistre(p).finally(() => { globalThis.fetch = reel; });
+  assert.equal((await db.getProspect(p.id)).statut, 'rdv');
+});
+
+test('mentions légales : ni l\'hébergeur ni l\'agence qui a fait le site ne sont pris pour l\'entreprise', async () => {
+  const noms = { 900000041: 'NUAGE SERVEURS', 900000058: 'STUDIO PIXEL', 900000017: 'DURAND CHAUFFAGE' };
+  routes = registre((q) => (noms[q] ? [{ ...api(q), nom_complet: noms[q], nom_raison_sociale: noms[q] }] : []));
+  const audit = { sirens: ['900000041', '900000058', '900000017'], title: 'Durand Chauffage, plombier à Vernon', h1: 'Durand Chauffage', domain: 'durand-chauffage-exemple.fr' };
+  assert.equal((await entrepriseDuSite(audit, '')).siren, '900000017');
+  assert.equal(await entrepriseDuSite({ ...audit, sirens: ['900000041', '900000058'] }, 'Durand Chauffage'), null);
+});
+
+test('OpenStreetMap : le boucher Durand n\'est pas le plombier Durand', async () => {
+  const c = { siren: S, siret: `${S}00012`, nom: 'Durand', secteur: 'plomberie', code_commune: '27681' };
+  const lieu = (t) => [[/overpass/, { elements: [{ type: 'node', tags: { name: 'Durand', phone: '02 00 00 00 17', ...t } }] }], [/ademe/, { results: [] }]];
+  routes = lieu({ shop: 'butcher' }); assert.equal(await contactsPublics(c), null);
+  routes = lieu({}); assert.equal(await contactsPublics(c), null, 'nom trop court et métier inconnu');
+  routes = lieu({ craft: 'plumber' }); assert.deepEqual((await contactsPublics(c)).phones, ['02 00 00 00 17']);
+});
+
+test('adresses : chevrons ouverts, décor refusé ; la mention suit la vraie source', () => {
+  assert.equal(emailPropre('Paul Durand <Paul@Durand-Exemple.fr>'), 'paul@durand-exemple.fr');
+  for (const x of ['paul@durand', 'paul@durand..fr', 'paul"@durand.fr', '(paul@durand']) assert.equal(emailPropre(x), null, x);
+  const corps = `Bonjour,\n\nTexte.\n\nBonne journée,\nKéo\n\n${OPT_OUT}`;
+  assert.match(mentionSource(corps, { email: 'paul.durand@durand-exemple.fr', email_source: 'site' }), /figure sur votre site internet\.$/);
+  assert.equal(mentionSource(corps, { email: 'contact@durand-exemple.fr', email_source: 'site' }), corps);
+  assert.match(mentionSource(corps, { email: 'x@durand-exemple.fr', sources_contact: { 'x@durand-exemple.fr': 'rge_historique' } }), /historique public des entreprises RGE\.$/);
+});
+
+test('deux entreprises sur Facebook ne sont pas la même ; une adresse décorée reste en opposition', async () => {
+  const a = await db.addProspect({ nom: 'Un', site: 'https://www.facebook.com/un-exemple', site_domain: 'facebook.com', statut: 'approuve' });
+  assert.equal(await db.findDuplicate({ site: 'https://www.facebook.com/deux-exemple' }), null);
+  await db.updateProspect(a.id, { site: 'https://un-exemple.fr', site_domain: 'un-exemple.fr' });
+  assert.equal((await db.findDuplicate({ site: 'https://un-exemple.fr/contact' })).id, a.id);
+  await db.addOpposition('paul@durand-exemple.fr');
+  assert.equal(await db.isOpposed('Paul Durand <PAUL@durand-exemple.fr>'), true);
+  assert.equal(await db.isOpposed('autre@ailleurs-exemple.fr'), false);
+});
+
+test('source publique en panne pendant la chasse : la fiche sera relue ; cinq essais au plus', async () => {
+  const p = await db.addProspect({ siren: S, nom: 'Durand Chauffage', secteur: 'plomberie', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé', registre_vu: new Date().toISOString(), source: 'chasse' });
+  for (let i = 1; i <= 4; i++) { await retrouverContact(p.id); assert.equal((await db.getProspect(p.id)).annuaires_essais, i); }
+  await retrouverContact(p.id);
+  assert.ok((await db.getProspect(p.id)).annuaires_vus);
+});
+
+test('fiche visitée ou rappelée entre-temps : la recherche de contact n\'y touche pas', async () => {
+  for (const x of [{ visites: [{ date: '2026-12-20', resultat: 'absent' }] }, { rappel_le: '2027-01-04T09:00:00Z' }, { demande_site: { date: '2026-12-20' } }]) {
+    const p = await db.addProspect({ siren: String(900000100 + Math.floor(Math.random() * 800)), nom: 'X', secteur: 'plomberie', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé', source: 'chasse', ...x });
+    const n = appels.length; assert.equal(await retrouverContact(p.id), null); assert.equal(appels.length, n);
+  }
 });

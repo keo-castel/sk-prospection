@@ -2,14 +2,14 @@
 // Chasse : l'annuaire donne les entreprises, elles entrent dans une file de travail (jobs) que le worker vide
 // (fonction Netlify en arrière-plan, ou boucle locale), 3 entreprises à la fois.
 import * as db from './db.js';
-import { searchCompanies, resolveZone, getCompany } from './sirene.js';
+import { searchCompanies, resolveZone, getCompany, lireRegistre } from './sirene.js';
 import { auditSite, rankEmails, normalizeUrl, domainOf } from './site.js';
 import { profilLinkedin } from '../partage/liens.js';
 import { matchScore, SEUIL_SITE } from './correspondance.js';
 import { searchConfigured, isOfficialCandidate, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
 import { secteurById, secteurFromNaf } from './sectors.js';
-import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, resigner, proposerApercu, mentionSource, BESOINS } from './rules.js';
+import { ECARTS_SANS_CONTACT, detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, resigner, proposerApercu, mentionSource, BESOINS } from './rules.js';
 import { smsConfigured } from './sms.js';
 import { runEtude } from './marche.js';
 import { garderJoignables, domaineEmail, FREE_MAIL } from './adresses.js';
@@ -123,11 +123,11 @@ function autoStatut(p, validation, s, manuel = false) {
 // Données d'une entreprise → fiche complète prête à envoyer (ou à valider / appeler).
 // dejaCherche : fiche existante reprise (contacts retrouvés plus tard) : ni son site ni son LinkedIn ne sont recherchés à
 // nouveau. pub : coordonnées des annuaires publics, si elles viennent d'être lues.
-export async function enrich(company, { siteUrl = null, log, manuel = false, dejaCherche = null, pub } = {}) {
+export async function enrich(company, { siteUrl = null, log, manuel = false, dejaCherche = null, pub, panne = false } = {}) {
   const s = await db.settings();
   const secteur = company.secteur || secteurFromNaf(company.naf)?.id || null;
   let siteInfo;
-  if (pub === undefined) pub = await contactsPublics({ ...company, secteur }, { log });
+  if (pub === undefined) pub = await contactsPublics({ ...company, secteur }, { log: (m) => { panne = true; log?.(m); } });
   if (siteUrl) {
     try {
       const audit = await auditSite(siteUrl);
@@ -159,7 +159,8 @@ export async function enrich(company, { siteUrl = null, log, manuel = false, dej
     sources_contact: Object.fromEntries(publics.filter((e) => !duSite.includes(e)).map((e) => [e, pub.sources[e]])),
     phones,
     telephone: phones[0] || null,
-    annuaires_vus: new Date().toISOString(),
+    // Une liste publique en panne, et pas encore d'adresse : on la relira (voir retrouverContact).
+    annuaires_vus: panne && !emails.length ? null : new Date().toISOString(),
     registre_vu: new Date().toISOString(),
   };
   Object.assign(p, derive(p, s));
@@ -227,6 +228,21 @@ export async function refresh(id, { rewrite = false, reaudit = false } = {}) {
   return db.updateProspect(id, patch, rewrite ? 'Message réécrit' : reaudit ? 'Site réanalysé' : null);
 }
 
+// ---------- Entreprise nommée dans les mentions légales d'un site ----------
+// La page cite souvent aussi l'hébergeur ou l'agence qui a fait le site : on ne garde que le numéro dont l'entreprise porte
+// le nom du site, ou le nom donné.
+export const cleNom = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/\b(sarl|sas|sasu|eurl|sci|ets|entreprise|societe)\b/g, '').replace(/[^a-z0-9]/g, '');
+export async function entrepriseDuSite(audit, nom = '') {
+  const page = { title: audit?.title, h1: audit?.h1, domain: audit?.domain };
+  for (const siren of (audit?.sirens || []).slice(0, 4)) {
+    const c = await getCompany(siren).catch(() => null);
+    if (!c) continue;
+    const memeNom = cleNom(nom).length >= 3 && [c.nom, c.raison_sociale].some((n) => cleNom(n) === cleNom(nom));
+    if (memeNom || matchScore(c, page) >= SEUIL_SITE) return c;
+  }
+  return null;
+}
+
 // ---------- Ajout manuel (SIREN, site ou nom + ville) ----------
 export async function addManual({ siren, site, nom, ville, secteur }) {
   let company = null;
@@ -234,7 +250,7 @@ export async function addManual({ siren, site, nom, ville, secteur }) {
   if (!company && site) {
     // Le SIREN est souvent dans les mentions légales du site.
     const audit = await auditSite(site).catch(() => null);
-    if (audit?.sirens?.[0]) company = await getCompany(audit.sirens[0]).catch(() => null);
+    company = await entrepriseDuSite(audit, nom);
   }
   if (!company && nom) {
     const { results } = await searchCompanies({ q: `${nom} ${ville || ''}`.trim() });
@@ -252,25 +268,37 @@ export async function addManual({ siren, site, nom, ville, secteur }) {
 }
 
 // ---------- Entretien des fiches déjà en base ----------
-// Fiches d'avant la lecture du registre : l'entreprise refuse-t-elle la prospection, ou est-elle fermée ? Lu une seule
-// fois par fiche. Une entreprise qui refuse n'est plus contactée, sauf si elle t'a déjà répondu ou que tu l'as ajoutée.
+// L'entreprise refuse-t-elle la prospection, ou est-elle fermée ? Relu tous les quatre mois : le refus peut arriver après.
+// Une entreprise qui refuse n'est plus contactée, sauf si elle t'a déjà répondu ou que tu l'as ajoutée.
 const EN_CONVERSATION = ['repondu', 'rdv', 'devis', 'signe', 'refuse', 'stop'];
+const RELIRE = 120 * 86400_000;
+export const registreALire = (p, now = Date.now()) => !!p.siren && (!p.registre_vu || now - new Date(p.registre_vu) > RELIRE);
 export async function verifierRegistre(p) {
-  if (!p?.siren || p.registre_vu) return p;
-  const c = await getCompany(p.siren).catch(() => null);
-  if (!c) return p; // annuaire injoignable : on réessaiera
-  const patch = { registre_vu: new Date().toISOString(), opposition_prospection: c.opposition_prospection, rge: c.rge, code_commune: c.code_commune, siret: p.siret || c.siret };
-  const libre = !p.a_repondu && !EN_CONVERSATION.includes(p.statut) && p.source !== 'manuel' && !p.apres_appel && !p.rappel_demande;
-  const motif = c.en_liquidation ? 'Entreprise en liquidation (un liquidateur est nommé)' : c.opposition_prospection ? RAISON_REGISTRE : null;
-  if (!motif || !libre) return db.updateProspect(p.id, patch);
-  return db.updateProspect(p.id, {
-    ...patch, statut: p.date_envoi ? 'stop' : 'ecarte', raison_ecart: motif, ...(p.linkedin_statut === 'a_inviter' ? { linkedin_statut: null } : {}),
-  }, `${p.date_envoi ? 'Relances arrêtées' : 'Écarté'} : ${motif.charAt(0).toLowerCase()}${motif.slice(1)}`);
+  if (!p || !registreALire(p)) return p;
+  const r = await lireRegistre(p.siren).catch(() => null);
+  if (!r || (!r.c && !r.fermee)) return p; // annuaire en panne, ou entreprise introuvable : on ne conclut rien, on réessaiera
+  const { c } = r;
+  const patch = { registre_vu: new Date().toISOString(), ...(c ? { opposition_prospection: c.opposition_prospection, rge: c.rge, code_commune: c.code_commune } : { fermee: true }) };
+  const motif = r.fermee ? 'Entreprise fermée au registre national' : c.en_liquidation ? 'Entreprise en liquidation (un liquidateur est nommé)' : c.opposition_prospection ? RAISON_REGISTRE : null;
+  const phrase = motif && `${motif.charAt(0).toLowerCase()}${motif.slice(1)}`;
+  // Décidé sur la fiche telle qu'elle est maintenant : un RDV a pu être pris pendant la lecture.
+  let arret = null;
+  const libre = (x) => !x.a_repondu && !EN_CONVERSATION.includes(x.statut) && x.source !== 'manuel' && !x.apres_appel && !x.rappel_demande && !x.demande_site;
+  const apres = await db.updateProspect(p.id, (cur) => {
+    const sortie = motif && libre(cur) && cur.statut !== 'ecarte';
+    arret = sortie ? (cur.date_envoi ? 'Relances arrêtées' : 'Écarté') : null;
+    // Déjà écartée faute de contact : la raison change, pour qu'elle ne soit plus proposée à la visite.
+    const raison = motif && libre(cur) && (sortie || ECARTS_SANS_CONTACT.test(cur.raison_ecart || '')) ? { raison_ecart: motif } : {};
+    return { ...patch, siret: cur.siret || c?.siret || null, ...raison, ...(sortie ? { statut: cur.date_envoi ? 'stop' : 'ecarte', ...(cur.linkedin_statut === 'a_inviter' ? { linkedin_statut: null } : {}) } : {}) };
+  });
+  return arret ? db.updateProspect(p.id, {}, `${arret} : ${phrase}`) : apres;
 }
 
 // Fiches sans e-mail (écartées faute de contact, ou à appeler) : leur adresse est peut-être dans une liste publique.
+// Jamais une fiche que quelqu'un a déjà eue au téléphone ou en face de lui.
 const SANS_CONTACT = /^Aucun e-mail ni téléphone/;
-const aRetrouver = (p) => p.siren && !p.annuaires_vus && !p.date_envoi && !(p.appels || []).length
+const ESSAIS_ANNUAIRES = 5;
+const aRetrouver = (p) => p.siren && !p.annuaires_vus && !p.date_envoi && !(p.appels || []).length && !(p.visites || []).length && !p.rappel_le && !p.a_repondu && !p.rappel_demande && !p.demande_site
   && ((p.statut === 'ecarte' && SANS_CONTACT.test(p.raison_ecart || '')) || (p.statut === 'a_appeler' && !p.email));
 const FICHE = ['siren', 'siret', 'nom', 'raison_sociale', 'naf', 'effectif', 'effectif_label', 'categorie', 'date_creation', 'adresse', 'code_postal', 'ville', 'departement', 'dirigeant', 'en_liquidation', 'entrepreneur_individuel', 'code_commune', 'opposition_prospection', 'rge', 'secteur'];
 
@@ -278,37 +306,45 @@ export async function retrouverContact(id) {
   let p = await db.getProspect(id);
   if (!p || !aRetrouver(p)) return null;
   p = await verifierRegistre(p);
-  if (!aRetrouver(p) || p.opposition_prospection) return null;
+  if (!aRetrouver(p) || p.opposition_prospection || p.fermee) return null;
   let panne = false;
   const pub = await contactsPublics(p, { log: () => { panne = true; } });
-  // Rien de neuf : la fiche ne bouge pas (et on ne la relit plus, sauf si une source était en panne).
+  // Rien de neuf : la fiche ne bouge pas (et on ne la relit plus, sauf si une source était en panne, cinq fois au plus).
   if (!pub || (p.statut === 'a_appeler' ? !pub.emails.length : !pub.emails.length && !pub.phones.length)) {
-    if (!panne) await db.updateProspect(p.id, { annuaires_vus: new Date().toISOString() });
+    const essais = (p.annuaires_essais || 0) + 1;
+    await db.updateProspect(p.id, panne && essais < ESSAIS_ANNUAIRES ? { annuaires_essais: essais } : { annuaires_vus: new Date().toISOString() });
     return null;
   }
   const company = Object.fromEntries(FICHE.map((k) => [k, p[k]]));
-  const neuf = await enrich(company, { pub, dejaCherche: p });
-  const { statut } = neuf;
-  // Une fiche à appeler garde son numéro, même s'il ne vient pas du site.
-  neuf.phones = [...new Set([...(p.phones || []), ...neuf.phones])];
-  neuf.telephone = p.telephone || neuf.telephone;
-  await db.updateProspect(p.id, { ...neuf, raison_ecart: neuf.raison_ecart || null }, `Contact retrouvé dans une liste publique (${[pub.emails.length && 'e-mail', pub.phones.length && 'téléphone'].filter(Boolean).join(' et ')})`);
-  return statut;
+  const neuf = await enrich(company, { pub, dejaCherche: p, panne });
+  // Écrire un message prend une minute : entre-temps, la fiche a pu être appelée, visitée ou refusée. Dans ce cas, on n'y
+  // touche pas, on ajoute seulement l'adresse trouvée si elle n'en a pas.
+  let repris = false;
+  await db.updateProspect(p.id, (cur) => {
+    repris = !!aRetrouver(cur) && cur.statut === p.statut && !cur.opposition_prospection;
+    if (!repris) return { annuaires_vus: new Date().toISOString(), ...(!cur.email && neuf.email && !['refuse', 'stop'].includes(cur.statut) ? { email: neuf.email, email_source: neuf.email_source, emails: neuf.emails, sources_contact: neuf.sources_contact } : {}) };
+    // Une fiche à appeler garde son numéro, même s'il ne vient pas du site.
+    return { ...neuf, phones: [...new Set([...(cur.phones || []), ...neuf.phones])], telephone: cur.telephone || neuf.telephone, raison_ecart: neuf.raison_ecart || null };
+  });
+  if (!repris) return null;
+  await db.updateProspect(p.id, {}, `Contact retrouvé dans une liste publique (${[pub.emails.length && 'e-mail', pub.phones.length && 'téléphone'].filter(Boolean).join(' et ')})`);
+  return neuf.statut;
 }
 
 // Une fois par jour, dans le worker : le registre pour les fiches actives, puis les contacts à retrouver.
 export async function entretien({ deadline = Date.now() + 5 * 60_000, max = 80 } = {}) {
   const fin = () => Date.now() > deadline;
-  const actives = await db.listProspects({ statut: ['approuve', 'a_valider', 'a_appeler', 'erreur', 'envoye', 'relance'], light: true, limit: 5000 });
+  // Les écartées faute de contact aussi : elles sont proposées dans « À visiter ».
+  const actives = (await db.listProspects({ statut: ['approuve', 'a_valider', 'a_appeler', 'erreur', 'envoye', 'relance', 'ecarte'], light: true, limit: 5000 })).filter((p) => registreALire(p) && (p.statut !== 'ecarte' || ECARTS_SANS_CONTACT.test(p.raison_ecart || '')));
   let refus = 0;
   // Celles qui partiraient en premier d'abord.
-  const ordre = ['approuve', 'envoye', 'relance', 'a_appeler', 'a_valider', 'erreur'];
-  for (const p of actives.filter((x) => x.siren && !x.registre_vu).sort((a, b) => ordre.indexOf(a.statut) - ordre.indexOf(b.statut))) {
+  const ordre = ['approuve', 'envoye', 'relance', 'a_appeler', 'a_valider', 'erreur', 'ecarte'];
+  for (const p of actives.sort((a, b) => ordre.indexOf(a.statut) - ordre.indexOf(b.statut))) {
     if (fin()) break;
     const apres = await verifierRegistre(p);
     if (apres.statut !== p.statut) refus++;
   }
-  if (refus) await db.log(`${refus} fiche${refus > 1 ? 's' : ''} arrêtée${refus > 1 ? 's' : ''} : entreprise qui refuse la prospection au registre national, ou en liquidation`);
+  if (refus) await db.log(`${refus} fiche${refus > 1 ? 's' : ''} arrêtée${refus > 1 ? 's' : ''} : entreprise qui refuse la prospection au registre national, fermée ou en liquidation`);
   const cherche = (await db.listProspects({ statut: ['ecarte', 'a_appeler'], light: true, order: 'score', limit: 5000 })).filter(aRetrouver).slice(0, max);
   let retrouves = 0; let vus = 0;
   for (const p of cherche) {

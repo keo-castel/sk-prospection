@@ -12,7 +12,7 @@ import { verificationActive, verifierEmail, adresseSure } from './verif-email.js
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
 import { traiterReponses, fermerReponse } from './ines.js';
-import { prevenir } from './prevenir.js';
+import { prevenir, reprendreAlertes } from './prevenir.js';
 import { demanderEtude } from './marche.js';
 import { aiInfo } from './ai/providers.js';
 import { resumeCouts } from './ai/couts.js';
@@ -708,11 +708,11 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
     await db.setState('autopilot', { lastListe: local.ymd });
     await listeDuMatin({ now, baseUrl }).catch((err) => db.log(`Liste d'appels du jour : ${err.message}`, 'error'));
   }
-  // Rendez-vous : confirmations écrites en attente, rappels de la veille.
-  if (await db.lock('rdv', 60)) await suivreRdv({ now }).catch((err) => db.log(`Suivi des RDV : ${err.message}`, 'error'));
+  await suivis({ now });
   // Lundi matin (ou premier jour ouvré de la semaine) : bilan de la semaine écoulée, avec les conseils chiffrés.
   const semaine = lundiDe(local.ymd);
-  if (ap.lastBilanSemaine !== semaine && local.hour >= 8 && jourOuvre(local.ymd) && (await db.lock('bilan-semaine', 300))) {
+  // Un verrou par semaine, gardé sept jours : le bilan ne part jamais deux fois.
+  if (ap.lastBilanSemaine !== semaine && local.hour >= 8 && jourOuvre(local.ymd) && (await db.lock(`bilan:${semaine}`, 7 * 86400))) {
     await db.setState('autopilot', { lastBilanSemaine: semaine });
     const { bilanSemaine } = await import('./resultats.js');
     await bilanSemaine({ now }).catch((err) => db.log(`Bilan de la semaine : ${err.message}`, 'error'));
@@ -727,6 +727,13 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
   if (ouvert && (!sup.derniereRonde || Date.now() - sup.derniereRonde > 55 * 60_000) && (await db.lock('ronde', 120))) {
     await ronde({ local, settings: s, baseUrl }).catch((err) => console.error('ronde :', err.message));
   }
+}
+
+// Ce qui n'attend pas le prochain jour ouvré : confirmations et rappels de RDV, alertes qui n'ont pas pu partir. Appelé à
+// chaque passage de la tâche planifiée, week-end compris (un RDV noté le samedi pour le lundi matin doit être confirmé).
+export async function suivis({ now = new Date() } = {}) {
+  await reprendreAlertes().catch((err) => db.log(`Alertes en attente : ${err.message}`, 'error'));
+  if (await db.lock('rdv', 60)) await suivreRdv({ now }).catch((err) => db.log(`Suivi des RDV : ${err.message}`, 'error'));
 }
 
 // Le QG tourne-t-il ? Pour le veilleur externe (GitHub Actions toutes les 30 minutes) : la tâche planifiée passe

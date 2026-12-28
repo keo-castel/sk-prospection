@@ -17,6 +17,16 @@ const PRESTATAIRES = [
   'apimo.net', 'ubiflow.net', 'adaptimmo.com', 'netty.fr',
 ];
 
+// Une adresse e-mail complète : quelque chose, @, un domaine et sa fin (.fr, .com…). « contact@entreprise » ou
+// « contact entreprise.fr » ne partiraient jamais : on le dit à la saisie plutôt qu'au retour en erreur.
+export const adresseValide = (e) => /^[^\s@,;:<>()"']+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[a-z]{2,}$/iu.test(String(e || '')) && !/\.\.|\.@|^\./.test(e);
+// Les adresses d'une ligne « Paul <paul@exemple.fr>, autre@exemple.fr », sans leur décor.
+export const adressesNues = (ligne) => (String(ligne || '').match(/[^\s<>,;:()"']+@[^\s<>,;:()"']+/g) || []).map((x) => x.toLowerCase().replace(/^mailto:/, ''));
+// Boîte de l'entreprise (contact@…) ou adresse d'une personne ?
+export const adresseGenerique = (e) => /^(contact|info|infos|accueil|bonjour|hello|commercial|secretariat|administration|administratif|admin|agence|direction|devis|sav|service|gestion|compta|mairie|office|bureau)\b/i.test(String(e || ''));
+// Pages hébergées chez quelqu'un d'autre : deux entreprises avec une page Facebook n'ont pas « le même site ».
+export const domainePartage = (host) => /^(?:[\w-]+\.)?(?:facebook|fb|instagram|linkedin|tiktok|youtube|youtu|twitter|x|pinterest|google|goo|g|linktr|wa|whatsapp|pagesjaunes|solocal|leboncoin|societe|pappers|houzz|travaux|habitatpresto|planity|treatwell|doctolib|tripadvisor|thefork|lafourchette)\.[a-z]{2,4}$/i.test(String(host || ''));
+
 export const domaineEmail = (email) => (String(email || '').split('@')[1] || '').toLowerCase().trim() || null;
 const sousDomaineDe = (host, d) => host === d || host.endsWith(`.${d}`);
 

@@ -2,7 +2,7 @@
 // injoignable reprogrammé à une autre heure, mauvais numéro, e-mail promis envoyé tout de suite) ; la liste du matin.
 import * as db from './db.js';
 import { smtpConfigured, sendEmail, boiteDe } from './mailer.js';
-import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf, adresseValide } from './rules.js';
+import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf, adresseValide, demandeOuverte } from './rules.js';
 import { siteDouteux } from './correspondance.js';
 import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu, MOMENTS, momentValide } from './apercu.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
@@ -12,7 +12,11 @@ import { MODES, rdvSansSuite } from './rdv.js';
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const JOUR = 86400_000;
 export const ESSAIS_MAX = 4;
-const telDe = (p) => p.telephone || (p.phones || []).find((t) => !(p.phones_ko || []).includes(t)) || '';
+// Demande du site encore ouverte : on rappelle le numéro laissé dans le formulaire, même si la fiche en a un autre.
+export const telDe = (p) => {
+  const bon = (t) => !!t && !(p.phones_ko || []).includes(t);
+  return (demandeOuverte(p) && bon(p.demande_site.telephone) && p.demande_site.telephone) || p.telephone || (p.phones || []).find(bon) || '';
+};
 const dernierAppel = (p) => (p.appels || []).at(-1)?.date || null;
 
 // ---------- File d'appels ----------
@@ -27,7 +31,7 @@ export function motifAppel(p, now = new Date()) {
     return { rang: p.rappel_demande ? 0 : 1, motif: p.rappel_demande ? `Demande à être rappelé ${momentDemande(p)}` : prevu };
   }
   const d = p.demande_site;
-  if (d && (!depuis || depuis < d.date)) return { rang: -1, motif: `Demande reçue depuis notre site${d.besoin ? ` : ${d.besoin.charAt(0).toLowerCase()}${d.besoin.slice(1)}` : ''}` };
+  if (demandeOuverte(p)) return { rang: -1, motif: `Demande reçue depuis notre site${d.besoin ? ` : ${d.besoin.charAt(0).toLowerCase()}${d.besoin.slice(1)}` : ''}` };
   if (p.rappel_demande && (!depuis || depuis < p.rappel_demande.date)) return { rang: 0, motif: `Demande à être rappelé ${momentDemande(p)}` };
   if (p.statut === 'repondu' && !depuis) return { rang: 0, motif: 'A répondu à notre e-mail' };
   const vue = p.apercu?.derniere_vue;
@@ -39,10 +43,12 @@ export function motifAppel(p, now = new Date()) {
 }
 
 export async function fileAppels({ now = new Date() } = {}) {
-  const list = await db.listProspects({ statut: ['a_appeler', 'envoye', 'relance', 'repondu', 'rdv'], light: true, limit: 5000 });
+  // Devis et signés aussi : un client qui laisse une demande sur le site doit être rappelé comme les autres.
+  const list = await db.listProspects({ statut: ['a_appeler', 'envoye', 'relance', 'repondu', 'rdv', 'devis', 'signe'], light: true, limit: 5000 });
+  const aVenir = (p) => !!p.rdv_le && new Date(p.rdv_le) > now - 6 * 3600_000;
   const file = []; const plusTard = []; const rdv = [];
   for (const p of list) {
-    if (p.statut === 'rdv') { if (p.rdv_le && new Date(p.rdv_le) > now - 6 * 3600_000) rdv.push(p); continue; }
+    if (['rdv', 'devis', 'signe'].includes(p.statut)) { if (aVenir(p)) rdv.push(p); if (!demandeOuverte(p) && !p.rappel_le && !p.rappel_demande) continue; }
     const tel = telDe(p);
     if (!tel) continue;
     const ligne = { ...p, telephone: telLisible(tel) };
@@ -75,27 +81,46 @@ export function prochainEssai(n, now = new Date()) {
   return instant(jour, heure, heure === 12 ? 15 : 0);
 }
 
+// Devis envoyé, client signé, rendez-vous à venir : un appel ou une visite de plus n'y change rien. « À rappeler » ou
+// « pas joint » ne refait jamais d'un client un prospect.
+export const etapeAcquise = (p, now = new Date()) => ['devis', 'signe'].includes(p.statut) || (p.statut === 'rdv' && !!p.rdv_le && new Date(p.rdv_le) > now);
+
 const dateValide = (v, now) => {
   const d = v ? new Date(v) : null;
   if (!d || Number.isNaN(d.getTime())) return null;
-  if (d < now - JOUR) throw fail(400, 'Cette date est déjà passée');
+  if (d < now - 3600_000) throw fail(400, 'Cette date est déjà passée');
   if (d > now.getTime() + 366 * JOUR) throw fail(400, 'Cette date est trop lointaine');
   return d.toISOString();
 };
 
 // Rendez-vous pris (appel ou visite). Confirmation écrite : elle part dans quelques minutes (tâche planifiée), le temps
 // d'annuler une erreur de bouton.
-export function champsRdv(p, { rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '' }, now) {
-  const le = dateValide(rdv, now);
+export function champsRdv(p, { rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '', origine = 'appel' }, now, { fait = now } = {}) {
+  // Noté sans réseau, envoyé plus tard : la date est jugée à l'heure de l'appel.
+  const le = dateValide(rdv, fait);
   const a = String(email || '').trim().toLowerCase();
-  if (a && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(a)) throw fail(400, "L'adresse e-mail n'est pas valable");
+  if (a && !adresseValide(a)) throw fail(400, "L'adresse e-mail n'est pas valable");
+  const vers = MODES[mode] ? mode : null;
+  // Déjà confirmé par écrit, même heure et même lieu : pas de second e-mail.
+  const ecrit = p.rdv_confirme || p.rdv_a_decommander || null;
+  const deja = !!le && ecrit?.le === le && (ecrit.mode ?? vers) === vers;
   return {
-    statut: 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rdv_mode: MODES[mode] ? mode : null, rdv_confirmer: !!(confirmer && le && (a || p.email)),
+    statut: ['devis', 'signe'].includes(p.statut) ? p.statut : 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rdv_mode: vers, rdv_origine: origine, rdv_essais: 0,
+    // Un autre horaire avait déjà été confirmé par écrit : la nouvelle confirmation dira qu'elle le remplace.
+    rdv_remplace: ecrit && ecrit.le !== le && new Date(ecrit.le) > now ? ecrit.le : null, rdv_confirme: deja ? ecrit : null, rdv_a_decommander: null,
+    rdv_confirmer: !!(confirmer && le && !deja && (a || (p.email && !p.bounce))),
     ...(a && a !== p.email ? { email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], bounce: false, adresse_hors: null } : {}),
   };
 }
-// Ce que le compte rendu va changer sur la fiche, gardé avec l'appel : « Annuler » remet tout comme avant.
-const avant = (p, patch) => Object.fromEntries(Object.keys(patch).filter((k) => k !== 'appels').map((k) => [k, p[k] ?? null]));
+// Ce que le compte rendu va changer sur la fiche, gardé avec l'appel ou la visite : « Annuler » remet tout comme avant. Un
+// champ qui a encore changé depuis (une réponse reçue entre-temps, par exemple) n'est pas remis en arrière.
+export const memoire = (p, patch) => {
+  const cles = Object.keys(patch).filter((k) => !['appels', 'visites'].includes(k));
+  return { avant: Object.fromEntries(cles.map((k) => [k, p[k] ?? null])), pose: Object.fromEntries(cles.map((k) => [k, patch[k] ?? null])) };
+};
+const pareil = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+export const restaurer = (cur, { avant = {}, pose = null }) => Object.fromEntries(Object.entries(avant).filter(([k]) => !pose || pareil(cur[k], pose[k])));
+export const sansMemoire = ({ avant, pose, ...x }) => x;
 
 // cle : identifiant tiré par le téléphone pour ce compte rendu. S'il est renvoyé après une coupure de réseau alors que
 // le premier envoi était bien arrivé, il n'est pas compté deux fois. fait_le : l'heure du vrai appel.
@@ -110,21 +135,22 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
   if (resultat !== 'pas_interesse') await verifierOpposition(p);
   const heure = fait && new Date(fait) <= now && now - new Date(fait) < 2 * JOUR ? new Date(fait).toISOString() : now.toISOString();
   const appel = { date: heure, resultat, notes: String(notes || '').slice(0, 4000), statut_avant: p.statut, ...(cle ? { cle: String(cle).slice(0, 60) } : {}) };
+  const acquis = etapeAcquise(p, now);
   let patch = { rappel_le: null };
   let action;
   if (resultat === 'rdv') {
-    patch = { ...patch, ...champsRdv(p, { rdv_le: rdv, rdv_mode: mode, confirmer, email }, now) };
+    patch = { ...patch, ...champsRdv(p, { rdv_le: rdv, rdv_mode: mode, confirmer, email }, now, { fait: new Date(heure) }) };
     const le = patch.rdv_le;
     action = le ? `RDV pris le ${jourFr(le)} à ${heureFr(le)}` : 'RDV pris au téléphone';
   } else if (resultat === 'rappeler') {
-    const le = dateValide(rappel, now) || instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString();
+    const le = dateValide(rappel, new Date(heure)) || instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString();
     // On l'a eu au téléphone : les relances par e-mail s'arrêtent, c'est toi qui le rappelles (et Inès n'envoie pas la
     // réponse qu'elle avait préparée).
-    patch = { ...patch, statut: p.statut === 'repondu' ? 'repondu' : 'a_appeler', rappel_le: le, injoignable: 0, ...(p.statut === 'repondu' ? { suite_le: heure } : {}) };
+    patch = { ...patch, statut: acquis || p.statut === 'repondu' ? p.statut : 'a_appeler', rappel_le: le, injoignable: 0, ...(p.statut === 'repondu' ? { suite_le: heure } : {}) };
     action = `À rappeler le ${jourFr(le)} vers ${heureFr(le)}`;
   } else if (resultat === 'injoignable') {
     const n = (p.injoignable || 0) + 1;
-    const chaud = p.statut === 'repondu' || !!p.rappel_demande || !!p.apercu?.derniere_vue;
+    const chaud = acquis || ['repondu', 'rdv'].includes(p.statut) || !!p.rappel_demande || !!p.apercu?.derniere_vue;
     if (n >= ESSAIS_MAX && !chaud) {
       patch = { ...patch, injoignable: n, statut: 'ecarte', raison_ecart: `Injoignable (${n} appels)` };
       action = `Injoignable après ${n} appels : on arrête`;
@@ -134,7 +160,8 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
       action = `Injoignable (essai ${n}) : nouvel essai le ${jourFr(le)} vers ${heureFr(le)}`;
     }
   } else if (resultat === 'pas_interesse') {
-    patch = { ...patch, statut: 'refuse' };
+    // Un client qui dit non à une nouvelle idée reste un client. Un rendez-vous refusé, lui, tombe.
+    patch = ['devis', 'signe'].includes(p.statut) ? patch : { ...patch, statut: 'refuse', rdv_confirmer: false };
     action = 'Appel : pas intéressé';
   } else {
     // Mauvais numéro : on passe au suivant, ou au numéro donné par la personne.
@@ -146,13 +173,17 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
     if (!nouveau && p.statut === 'a_appeler') patch = { ...patch, statut: p.fin_sequence ? 'stop' : 'ecarte', ...(p.fin_sequence ? {} : { raison_ecart: 'Mauvais numéro, pas d\'autre contact' }) };
   }
   // Un seul appel s'annule, le dernier : les précédents n'ont plus besoin de leur « avant ».
-  const appels = [...(p.appels || []).map(({ avant: _, ...a }) => a), { ...appel, avant: avant(p, patch) }];
+  const appels = [...(p.appels || []).map(sansMemoire), { ...appel, ...memoire(p, patch) }];
   const apres = await db.updateProspect(p.id, { ...patch, appels }, `${action}${notes ? ` · ${String(notes).slice(0, 160)}` : ''}`);
   await db.countSend('appel').catch(() => {});
   if (['rdv', 'rappeler', 'pas_interesse'].includes(resultat)) await db.countSend('appel_joint').catch(() => {});
   if (resultat === 'rdv') { await db.countSend('appel_rdv').catch(() => {}); await db.activity('standardiste', `📅 RDV pris avec ${p.nom} !`); }
   return apres;
 }
+
+// Rendez-vous annulé alors que sa confirmation écrite est déjà partie : la personne croit avoir rendez-vous. On le note, et
+// l'écran propose de lui envoyer un mot (voir rdv.js, decommander).
+export const aDecommander = (p) => (p.rdv_le && p.rdv_confirme?.le === p.rdv_le ? { rdv_a_decommander: { ...p.rdv_confirme, email: p.email }, rdv_confirme: null } : {});
 
 // Dernier compte rendu annulé (mauvais bouton) : la fiche revient comme avant l'appel.
 export async function annulerAppel(id, { cle = '' } = {}) {
@@ -163,13 +194,14 @@ export async function annulerAppel(id, { cle = '' } = {}) {
   if (!dernier?.statut_avant || Date.now() - new Date(dernier.date) > 15 * 60_000) throw fail(409, "Il n'y a pas d'appel récent à annuler");
   if (dernier.resultat === 'email') throw fail(409, "L'e-mail est déjà parti : rien à annuler");
   await verifierOpposition(p);
-  return db.updateProspect(p.id, {
-    appels: p.appels.slice(0, -1), statut: dernier.statut_avant, rappel_le: null, raison_ecart: null,
-    ...(dernier.avant || {
-      ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (p.injoignable || 1) - 1) } : {}),
-      ...(dernier.resultat === 'rdv' ? { rdv_le: null, rdv_confirmer: false, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
-    }),
-  }, 'Appel annulé (erreur de bouton)');
+  const defait = (cur) => (dernier.avant ? restaurer(cur, dernier) : {
+    statut: dernier.statut_avant, rappel_le: null, raison_ecart: null,
+    ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (cur.injoignable || 1) - 1) } : {}),
+    ...(dernier.resultat === 'rdv' ? { rdv_le: null, rdv_confirmer: false, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
+  });
+  return db.updateProspect(p.id, (cur) => ({
+    ...defait(cur), appels: (cur.appels || []).filter((a) => a.date !== dernier.date), ...(dernier.resultat === 'rdv' ? aDecommander(cur) : {}),
+  }), 'Appel annulé (erreur de bouton)');
 }
 
 export async function compteurs() {

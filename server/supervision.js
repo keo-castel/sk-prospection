@@ -10,6 +10,7 @@ import { searchQuota } from './websearch.js';
 import * as gestion from './gestion.js';
 import * as ines from './ines.js';
 import { resteDuJour } from './linkedin.js';
+import { demandeOuverte } from './rules.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const plural = (n, un, plusieurs) => `${n} ${n > 1 ? plusieurs : un}`;
@@ -31,9 +32,12 @@ export async function checks(now = new Date()) {
   const erreurs = (await db.listProspects({ statut: 'erreur', light: true, limit: 500 })).filter((p) => p.erreur_le && now - new Date(p.erreur_le) < 3 * 86400_000);
   if (erreurs.length) out.push({ cle: 'erreurs', level: erreurs.length >= 3 ? 'error' : 'warn', msg: `${plural(erreurs.length, 'fiche en erreur', 'fiches en erreur')} ces trois derniers jours : ${erreurs.slice(0, 3).map((p) => `${p.nom} (${String(p.erreur || 'envoi impossible').slice(0, 60)})`).join(', ')}${erreurs.length > 3 ? '…' : ''}. À corriger dans Suivi › Erreurs.` });
   for (const b of Object.keys(ap.boitesPause || {}).filter((x) => enPauseBoite(ap, x) && ap.boitesPause[x].n > 1)) out.push({ cle: `boite-${b}`, level: 'error', msg: `La boîte ${nomBoite(b)} refuse toujours d'envoyer (${ap.boitesPause[b].motif}) : prochain essai ${jourFr(ap.boitesPause[b].jusqua)} à ${heureFr(ap.boitesPause[b].jusqua)}.` });
+  // Demandes laissées sur notre site : au bout de deux heures sans suite, ça ne doit plus attendre.
+  const demandes = (await db.listProspects({ statut: ['repondu', 'rdv', 'devis', 'signe'], light: true, limit: 2000 })).filter((p) => demandeOuverte(p) && now - new Date(p.demande_site.date) > 2 * 3600_000);
+  if (demandes.length) out.push({ cle: 'demandes', level: 'error', msg: `${plural(demandes.length, 'demande du site attend', 'demandes du site attendent')} depuis plus de deux heures : ${demandes.slice(0, 3).map((p) => p.nom).join(', ')}. ${demandes.length > 1 ? 'Elles sont' : 'Elle est'} en tête de « À appeler »${demandes.some((p) => !p.demande_site.telephone) ? ', ou dans Suivi si la personne n\'a laissé qu\'une adresse' : ''}.` });
   // Réponses de prospects sans suite depuis plus de 24 h. Si tu as donné suite depuis (réponse envoyée, « je m'en
   // occupe »), Inès attend 3 jours avant de redemander où tu en es, sans alerte grave.
-  const enAttente = (await db.listProspects({ statut: 'repondu', light: true, limit: 200 })).filter((p) => p.date_reponse);
+  const enAttente = (await db.listProspects({ statut: 'repondu', light: true, limit: 200 })).filter((p) => p.date_reponse && !demandeOuverte(p));
   const repondus = enAttente.filter((p) => !suivie(p) && now - new Date(p.date_reponse) > 24 * 3600_000);
   const aSuivre = enAttente.filter((p) => suivie(p) && now - new Date(p.suite_le) > 3 * 86400_000);
   if (aSuivre.length) out.push({ cle: 'reponses_suivi', level: 'warn', msg: `Où en es-tu avec ${aSuivre.slice(0, 3).map((p) => p.nom).join(', ')} ? Tu t'en occupes depuis plus de 3 jours : note « RDV », « Refusé » ou la suite dans Suivi.` });

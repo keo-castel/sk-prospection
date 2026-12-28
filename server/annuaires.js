@@ -5,14 +5,15 @@
 //  - Région Île-de-France, auto-écoles partenaires ;
 //  - OpenStreetMap : commerces et agences, par SIRET, ou par nom exact dans la commune.
 // Une source en panne ne bloque jamais la chasse : elle est simplement ignorée.
-import { adresseHorsEntreprise, estPrestataire, domaineEmail, FREE_MAIL } from './adresses.js';
+import { adresseValide, adresseHorsEntreprise, estPrestataire, domaineEmail, FREE_MAIL } from './adresses.js';
 import { isOfficialCandidate } from './websearch.js';
+import { motsPropres } from './correspondance.js';
 
 // mention : phrase ajoutée au premier e-mail. La personne sait d'où vient son adresse (RGPD, article 14), et une source
 // publique connue rassure plus qu'un message sorti de nulle part.
 export const SOURCES_PUBLIQUES = {
   rge: { label: 'Liste publique des entreprises RGE (ADEME)', mention: 'Votre adresse figure dans la liste publique des entreprises RGE.' },
-  rge_historique: { label: 'Historique public des entreprises RGE (ADEME)', mention: 'Votre adresse figure dans la liste publique des entreprises RGE.' },
+  rge_historique: { label: 'Historique public des entreprises RGE (ADEME)', mention: "Votre adresse vient de l'historique public des entreprises RGE." },
   auto_ecoles_idf: { label: "Liste publique des auto-écoles d'Île-de-France", mention: "Votre adresse figure dans la liste publique des auto-écoles d'Île-de-France." },
   osm: { label: 'OpenStreetMap', mention: 'Votre adresse figure sur OpenStreetMap.' },
 };
@@ -33,8 +34,10 @@ export function telFr(brut) {
   return /^0[1-79]\d{8}$/.test(t) ? t.replace(/(\d{2})(?=\d)/g, '$1 ') : null;
 }
 export function emailPropre(brut) {
-  const e = String(brut || '').split(/[;,\s]+/).find((x) => x.includes('@'))?.toLowerCase().replace(/^mailto:/, '').replace(/[.>]+$/, '') || '';
-  if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(e) || estPrestataire(e) || adresseHorsEntreprise(e)) return null;
+  // « Paul Durand <paul@exemple.fr> » : l'adresse entre chevrons. Tout autre décor est refusé (voir adresseValide).
+  const t = /<([^<>\s]+@[^<>\s]+)>/.exec(String(brut || ''))?.[1] || String(brut || '');
+  const e = t.split(/[;,\s]+/).find((x) => x.includes('@'))?.toLowerCase().replace(/^mailto:/, '').replace(/\.+$/, '') || '';
+  if (!adresseValide(e) || estPrestataire(e) || adresseHorsEntreprise(e)) return null;
   if (CERTIFICATEURS.some((d) => domaineEmail(e) === d)) return null;
   return e;
 }
@@ -79,6 +82,22 @@ async function autoEcolesIdf(c) {
 }
 
 // ---------- OpenStreetMap ----------
+// Même nom dans la même commune, mais pas de SIRET sur la carte : le métier affiché doit être le bon (« Durand » le boucher
+// n'est pas « Durand » le plombier). Métier non précisé sur la carte : il faut un nom d'au moins deux mots propres.
+const METIERS_OSM = {
+  maconnerie: ['builder', 'stonemason', 'construction_company'], construction: ['builder', 'construction_company', 'stonemason', 'carpenter'], electricite: ['electrician', 'electrical', 'electronics_repair', 'hvac'],
+  plomberie: ['plumber', 'hvac', 'heating', 'bathroom_furnishing'], menuiserie: ['carpenter', 'joiner', 'window_construction', 'cabinet_maker', 'doors', 'windows', 'kitchen', 'glaziery'], couverture: ['roofer', 'carpenter'],
+  finitions: ['painter', 'plasterer', 'floorer', 'tiler', 'parquet_layer', 'paint', 'flooring', 'tiles'], isolation: ['insulation', 'plasterer'], paysagiste: ['gardener', 'garden_centre', 'landscaper'], architecte: ['architect'],
+  agence_immo: ['estate_agent'], gestion_immo: ['estate_agent', 'property_management'], promoteur: ['estate_agent', 'property_management', 'construction_company'], comptable: ['accountant', 'tax_advisor', 'financial'], conseil: ['consulting', 'consultant', 'advertising_agency', 'it'],
+  nettoyage: ['cleaning'], garage: ['car_repair', 'car', 'tyres', 'car_parts', 'motorcycle', 'motorcycle_repair', 'truck_repair'], demenagement: ['moving_company', 'storage_rental'], assurance: ['insurance'],
+  formation: ['educational_institution', 'training', 'college', 'language_school', 'prep_school'], auto_ecole: ['driving_school'], location_materiel: ['tool_hire', 'rental', 'car_rental'],
+  restaurant: ['restaurant', 'fast_food', 'cafe', 'bar', 'pub', 'bakery', 'caterer'], coiffure: ['hairdresser', 'beauty', 'barber'], materiaux: ['trade', 'doityourself', 'hardware', 'building_materials'],
+};
+const memeMetier = (tags, c) => {
+  const vus = ['shop', 'office', 'craft', 'amenity', 'tourism'].flatMap((k) => String(tags[k] || '').split(';')).map((x) => x.trim()).filter((x) => x && !['yes', 'company', 'vacant'].includes(x));
+  if (vus.length && METIERS_OSM[c.secteur]) return vus.some((x) => METIERS_OSM[c.secteur].includes(x));
+  return motsPropres(c.nom) >= 2;
+};
 // Un nom devient une expression sans caractère spécial : tout ce qui n'est pas une lettre ou un chiffre simple vaut « . ».
 const motif = (nom) => String(nom || '').trim().replace(/[^a-zA-Z0-9 ]/g, '.').replace(/\s+/g, '.');
 async function osm(c) {
@@ -93,7 +112,7 @@ async function osm(c) {
   ].join('');
   const j = await lire(`https://overpass-api.de/api/interpreter?data=${encodeURIComponent(q)}`, 20000);
   // Le SIRET affiché sur la carte doit être celui de cette entreprise : un même nom peut en désigner une autre.
-  const lignes = (j.elements || []).filter((e) => e.type !== 'area').map((e) => e.tags || {}).filter((t) => !t['ref:FR:SIRET'] || t['ref:FR:SIRET'].replace(/\s/g, '').startsWith(c.siren));
+  const lignes = (j.elements || []).filter((e) => e.type !== 'area').map((e) => e.tags || {}).filter((t) => (t['ref:FR:SIRET'] ? t['ref:FR:SIRET'].replace(/\s/g, '').startsWith(c.siren) : memeMetier(t, c)));
   lignes.sort((a, b) => !!b['ref:FR:SIRET'] - !!a['ref:FR:SIRET']);
   // Deux lieux du même nom dans la commune, sans SIRET : on ne sait pas lequel est le bon.
   if (lignes.length > 1 && !lignes[0]['ref:FR:SIRET']) return null;

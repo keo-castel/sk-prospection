@@ -1,5 +1,6 @@
 // Accès aux données, indépendant du stockage :
 // Supabase en ligne (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY), sinon fichier local data/db.json.
+import { adressesNues, domainePartage } from './adresses.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_SENDER } from './rules.js';
@@ -151,7 +152,7 @@ export async function findDuplicate({ siren, site, email }, exceptId = null) {
   const base = { light: true, limit: 1, ...(exceptId ? { not_id: exceptId } : {}) };
   if (siren) { const [p] = await store().pList({ ...base, siren }); if (p) return p; }
   const d = site && domainOfUrl(site);
-  if (d) { const [p] = await store().pList({ ...base, site_domain: d }); if (p) return p; }
+  if (d && !domainePartage(d)) { const [p] = await store().pList({ ...base, site_domain: d }); if (p) return p; }
   if (email) { const [p] = await store().pList({ ...base, email }); if (p) return p; }
   return null;
 }
@@ -183,10 +184,11 @@ export async function addOpposition(value) {
 }
 export const removeOpposition = (v) => store().oppRemove(v);
 export async function isOpposed(emailOrPhone) {
-  const e = (emailOrPhone || '').toLowerCase().replace(/\s/g, '');
-  if (!e) return false;
+  const brut = String(emailOrPhone || '').toLowerCase();
+  if (!brut.trim()) return false;
   const list = await store().oppList();
-  return list.some((o) => o === e || o === domainOfEmail(e));
+  // « Paul <paul@exemple.fr> » ou une adresse décorée : c'est l'adresse à l'intérieur qui compte.
+  return [brut.replace(/\s/g, ''), ...adressesNues(brut)].some((e) => list.some((o) => o === e || o === domainOfEmail(e)));
 }
 
 // ---------- Corrections et exemples (apprentissage du style) ----------

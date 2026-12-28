@@ -3,14 +3,15 @@
 // a bien plus de chances d'aboutir qu'une demande lue le lendemain dans une boîte mail.
 import crypto from 'node:crypto';
 import * as db from './db.js';
-import { prevenir } from './prevenir.js';
+import { prevenir, reessayer, panne } from './prevenir.js';
 import { sendEmail, smtpConfigured } from './mailer.js';
-import { getCompany, searchCompanies } from './sirene.js';
-import { refresh } from './pipeline.js';
+import { searchCompanies } from './sirene.js';
+import { refresh, entrepriseDuSite, cleNom } from './pipeline.js';
 import { normalizeUrl } from './site.js';
-import { domaineRecoitMails, domaineEmail } from './adresses.js';
+import { domaineRecoitMails, domaineEmail, adresseValide } from './adresses.js';
+import { isOfficialCandidate } from './websearch.js';
 import { emailPropre, telFr } from './annuaires.js';
-import { signature, telLisible } from './rules.js';
+import { signature, telLisible, demandeOuverte } from './rules.js';
 import { interlocuteur } from './apercu.js';
 
 // ---------- Signature du webhook (JWS HS256 : en-tête X-Webhook-Signature) ----------
@@ -39,6 +40,7 @@ export function lireDemande(payload) {
   let url = null;
   try { url = /\./.test(site) ? normalizeUrl(site) : null; } catch { /* pas une adresse */ }
   const tel = texte(d.telephone, 30);
+  const brut = texte(d.email, 120).toLowerCase();
   return {
     id: String(payload?.id || '').slice(0, 80),
     // Jamais dans le futur (horloges décalées) : l'appel qui suit doit toujours être « après » la demande.
@@ -46,39 +48,64 @@ export function lireDemande(payload) {
     nom: texte(d.nom, 80).replace(/\n/g, ' '),
     entreprise: texte(d.entreprise, 120).replace(/\n/g, ' '),
     telephone: telFr(tel) || tel || null,
-    email: emailPropre(d.email) || texte(d.email, 120).toLowerCase() || null,
+    email: emailPropre(d.email) || (adresseValide(brut) ? brut : null),
+    // Adresse mal tapée : jamais utilisée pour écrire, mais montrée, pour ne pas perdre la demande.
+    ...(brut && !emailPropre(d.email) && !adresseValide(brut) ? { email_a_corriger: brut } : {}),
     site: url,
     besoin: texte(d.besoin, 120),
     message: texte(d.message, 3000),
   };
 }
 
-// Client ou affaire en cours : la demande est notée sans bousculer l'étape où en est la fiche.
+// Client, affaire en cours ou prospect déjà en conversation : on garde ses coordonnées. Le formulaire est public : n'importe
+// qui peut y écrire le nom d'un client. Celles du formulaire restent à côté, « à confirmer ».
 const AVANCEES = ['rdv', 'devis', 'signe'];
-const enRappel = (demande) => ({ demande_site: demande, rappel_demande: { date: demande.date, moment: 'peu_importe' }, rappel_le: null });
+const uniques = (l) => [...new Set(l.filter(Boolean))];
 
 function fiche(p, d) {
   const garde = AVANCEES.includes(p.statut);
+  const connu = garde || (!!p.a_repondu && !!(p.email || p.telephone));
+  const autre = (a, b) => !!a && !!b && a !== b;
+  const aConfirmer = connu && (autre(d.email, p.email) || autre(d.telephone, p.telephone));
+  // Un numéro ou une adresse donnés par la personne elle-même valent mieux que ceux trouvés en ligne.
+  const email = connu && !p.bounce ? p.email || d.email : d.email || p.email;
+  const texteRecu = [d.besoin, d.message].filter(Boolean).join(' · ') || 'Demande laissée sur le formulaire du site';
   return {
-    ...enRappel(d),
-    // Un numéro ou une adresse donnés par la personne elle-même valent mieux que ceux trouvés en ligne.
-    telephone: d.telephone || p.telephone, phones: [...new Set([d.telephone, ...(p.phones || [])].filter(Boolean))],
-    ...(d.email ? { email: d.email, email_source: 'demande', emails: [...new Set([d.email, ...(p.emails || [])])], bounce: false, adresse_hors: null } : {}),
-    a_repondu: true, relance_suspendue: null, ...(garde ? {} : { statut: 'repondu', raison_ecart: null }),
+    demande_site: aConfirmer ? { ...d, a_confirmer: true } : d, rappel_le: null,
+    rappel_demande: d.telephone ? { date: d.date, moment: 'peu_importe' } : null,
+    telephone: (connu ? p.telephone || d.telephone : d.telephone || p.telephone) || null,
+    phones: uniques([...(connu ? [p.telephone, d.telephone] : [d.telephone, p.telephone]), ...(p.phones || [])]),
+    phones_ko: (p.phones_ko || []).filter((t) => t !== d.telephone),
+    ...(d.email ? { emails: uniques([email, d.email, ...(p.emails || [])]) } : {}),
+    ...(email && email !== p.email ? { email, email_source: 'demande', adresse_hors: null, reponse_de: null } : {}),
+    ...(d.email && email === d.email ? { bounce: false } : {}), // la personne vient de la donner elle-même
+    a_repondu: true, relance_suspendue: null,
+    // C'est une nouvelle prise de contact : un ancien « stop » ou « pas intéressé » n'est plus ce qu'il faut lire.
+    date_reponse: d.date, reponse_extrait: texteRecu.slice(0, 2000), analyse_reponse: null, ines_vu: true, fin_sequence: false,
+    ...(garde ? {} : { statut: 'repondu', raison_ecart: null }),
   };
 }
 
-export async function recevoirDemande(payload) {
+// Sans e-mail ni site, la même personne se reconnaît à son numéro.
+async function parNumero(tel) {
+  if (!telFr(tel)) return null;
+  return (await db.listProspects({ light: true, limit: 5000 })).find((p) => [p.telephone, ...(p.phones || [])].some((t) => telFr(t) === telFr(tel))) || null;
+}
+
+const VIEILLE = 10 * 86400_000; // Netlify réessaie quelques heures, pas des jours : au-delà, c'est une demande rejouée
+const ALERTES_JOUR = 15;
+export async function recevoirDemande(payload, { now = Date.now() } = {}) {
   const d = lireDemande(payload);
-  if (!d.telephone && !d.email) return { ignoree: 'ni téléphone ni e-mail' };
-  const nom = d.entreprise || d.nom || d.email || d.telephone;
+  if (!d.telephone && !d.email && !d.email_a_corriger) return { ignoree: 'ni téléphone ni e-mail' };
+  if (now - new Date(d.date) > VIEILLE) return { ignoree: 'trop ancienne' };
+  const nom = d.entreprise || d.nom || d.email || d.telephone || 'Demande du site';
   // Netlify peut renvoyer deux fois la même demande.
-  if (d.id && !(await db.lock(`demande:${d.id}`, 3 * 86400))) return { ignoree: 'déjà reçue' };
+  if (d.id && !(await db.lock(`demande:${d.id}`, (2 * VIEILLE) / 1000))) return { ignoree: 'déjà reçue' };
   let p;
   try {
-    const connue = await db.findDuplicate({ site: d.site, email: d.email });
+    const connue = await db.findDuplicate({ site: d.site, email: d.email }) || await parNumero(d.telephone);
     p = connue
-      ? await db.updateProspect(connue.id, fiche(await db.getProspect(connue.id), d), 'A rempli le formulaire de notre site')
+      ? await db.updateProspect(connue.id, (cur) => fiche(cur, d), 'A rempli le formulaire de notre site')
       : await db.addProspect({ nom, contact: d.nom, site: d.site, source: 'site', score: 100, canal: d.email ? 'email' : 'appel', ...fiche({}, d), historique: [{ date: d.date, action: 'Demande reçue depuis notre site' }] });
     await db.addJobs([{ type: 'demande', payload: { id: p.id }, priority: 20 }]);
   } catch (err) {
@@ -87,12 +114,22 @@ export async function recevoirDemande(payload) {
   }
   await db.activity('standardiste', `Nouvelle demande depuis le site : ${nom} 🔥`).catch(() => {});
   await db.log(`Demande reçue depuis le site : ${nom}${d.besoin ? ` (${d.besoin})` : ''}`);
-  await prevenir(`Nouvelle demande : ${nom}`, [
-    `${d.nom || nom} vient de remplir le formulaire du site. Plus on rappelle vite, plus on a de chances de signer.`,
-    [`Entreprise : ${nom}`, d.telephone && `Téléphone : ${d.telephone}`, d.email && `E-mail : ${d.email}`, d.site && `Site : ${d.site}`, d.besoin && `Besoin : ${d.besoin}`].filter(Boolean).join('\n'),
-    d.message && `Son message :\n${d.message}`,
-  ].filter(Boolean).join('\n\n'), { page: 'calls', equipe: true });
-  await accuserReception(p, d).catch((err) => db.log(`Accusé de réception de ${nom} : ${err.message}`, 'error'));
+  await db.countSend('demande').catch(() => {});
+  const n = await db.sentToday('demande').catch(() => 1);
+  if (n <= ALERTES_JOUR) {
+    await prevenir(`Nouvelle demande : ${nom}`, [
+      `${d.nom || nom} vient de remplir le formulaire du site. Plus on rappelle vite, plus on a de chances de signer.`,
+      [`Entreprise : ${nom}`, d.telephone && `Téléphone : ${d.telephone}`, d.email && `E-mail : ${d.email}`, d.email_a_corriger && `E-mail mal tapé, à deviner : ${d.email_a_corriger}`, d.site && `Site : ${d.site}`, d.besoin && `Besoin : ${d.besoin}`].filter(Boolean).join('\n'),
+      d.message && `Son message :\n${d.message}`,
+      p.demande_site?.a_confirmer && "Attention : ce client est déjà dans le QG avec d'autres coordonnées. Vérifie que c'est bien lui avant de les remplacer.",
+    ].filter(Boolean).join('\n\n'), { page: 'calls', equipe: true });
+  } else if (n === ALERTES_JOUR + 1 || n % 50 === 0) {
+    await prevenir(`${n} demandes reçues aujourd'hui`, "C'est beaucoup : le formulaire du site reçoit peut-être des messages automatiques. Je ne t'écris plus à chaque demande aujourd'hui, elles sont toutes dans « À appeler ».", { page: 'calls', equipe: true });
+  }
+  await accuserReception(p, d).catch(async (err) => {
+    await db.log(`Accusé de réception de ${nom} : ${err.message}`, 'error');
+    if (panne(err)) await reessayer({ accuse: p.id });
+  });
   return { id: p.id, nouvelle: p.source === 'site' };
 }
 
@@ -112,35 +149,67 @@ export async function accuserReception(p, d) {
     `Bonne journée,\n${signature(s.sender)}`,
     "Vous recevez ce message parce que cette adresse a été indiquée dans le formulaire de notre site. Si ce n'est pas vous, ignorez-le : nous n'écrirons pas d'autre message automatique.",
   ].join('\n\n');
-  const r = await sendEmail({ to: d.email, subject: 'Votre demande est bien arrivée', text: corps, senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), interne: true });
+  let r;
+  try {
+    r = await sendEmail({ to: d.email, subject: 'Votre demande est bien arrivée', text: corps, senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), interne: true });
+  } catch (err) {
+    if (panne(err)) await db.unlock(`accuse:${d.email}`).catch(() => {}); // pas parti : on pourra le refaire
+    throw err;
+  }
   await db.countSend('accuse');
-  await db.updateProspect(p.id, { demande_site: { ...d, accuse: new Date().toISOString() }, message_id: p.message_id || r.messageId, boite: p.boite || r.boite, ecrit_le: new Date().toISOString() }, 'Accusé de réception envoyé');
+  await db.updateProspect(p.id, (cur) => ({ demande_site: { ...cur.demande_site, accuse: new Date().toISOString() }, message_id: cur.message_id || r.messageId, message_ids: [...(cur.message_ids || []), r.messageId].filter(Boolean).slice(-30), boite: cur.boite || r.boite, ecrit_le: new Date().toISOString() }), 'Accusé de réception envoyé');
   return true;
+}
+// Accusé resté en plan (boîte en panne) : repris par la tâche planifiée, sauf si l'on a déjà rappelé la personne.
+export async function refaireAccuse(id) {
+  const p = await db.getProspect(id);
+  if (!p?.demande_site || p.demande_site.accuse || !demandeOuverte(p)) return false;
+  return accuserReception(p, p.demande_site);
 }
 
 // ---------- Compléter la fiche (tâche de fond) ----------
 // Registre national et analyse du site, sans IA : de quoi préparer l'appel. L'entreprise n'est reconnue que sans ambiguïté.
-const cle = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/\b(sarl|sas|sasu|eurl|sci|ets|entreprise|societe)\b/g, '').replace(/[^a-z0-9]/g, '');
+const cle = cleNom;
 export async function completerDemande(id) {
   let p = await db.getProspect(id);
   if (!p?.demande_site) return null;
-  if (p.site) p = await refresh(p.id, { reaudit: true });
+  // Une page Facebook ou une fiche d'annuaire ne s'analyse pas comme un site.
+  if (p.site && isOfficialCandidate(p.site)) p = await refresh(p.id, { reaudit: true });
   if (p.siren) return p;
-  let c = p.audit?.sirens?.[0] ? await getCompany(p.audit.sirens[0]).catch(() => null) : null;
+  let c = await entrepriseDuSite(p.audit, p.nom);
   if (!c && cle(p.nom).length >= 4) {
     const { results } = await searchCompanies({ q: p.nom }).catch(() => ({ results: [] }));
     const memes = results.filter((r) => cle(r.nom) === cle(p.nom) || cle(r.raison_sociale) === cle(p.nom));
     if (memes.length === 1) [c] = memes;
   }
   if (!c) return p;
-  // Entreprise déjà suivie sous une autre fiche : la demande y est rattachée, la fiche créée à l'instant disparaît.
+  // Entreprise déjà suivie sous une autre fiche : la demande y est rattachée, la fiche créée à l'instant disparaît. On relit
+  // d'abord : l'analyse a pris une minute, et quelqu'un a pu l'appeler ou prendre rendez-vous entre-temps.
   const autre = await db.findDuplicate({ siren: c.siren }, p.id);
   if (autre) {
-    const q = await db.updateProspect(autre.id, { ...fiche(await db.getProspect(autre.id), p.demande_site), message_id: p.message_id || autre.message_id || null }, 'A rempli le formulaire de notre site');
-    if (p.source === 'site' && !(p.appels || []).length) await db.deleteProspect(p.id);
+    const neuve = await db.getProspect(p.id);
+    if (!neuve) return null;
+    const q = await db.updateProspect(autre.id, (cur) => rattacher(cur, neuve), 'A rempli le formulaire de notre site');
+    if (neuve.source === 'site' && !(await db.getProspect(p.id))?.brief_appel) await db.deleteProspect(p.id);
     return q;
   }
   const { telephone, email, phones, emails, ...reste } = c;
-  await db.updateProspect(p.id, { ...reste, nom: p.nom, registre_vu: new Date().toISOString() }, 'Entreprise reconnue au registre');
+  await db.updateProspect(p.id, (cur) => ({ ...reste, nom: cur.nom, registre_vu: new Date().toISOString() }), 'Entreprise reconnue au registre');
   return refresh(p.id);
+}
+// Ce qui s'est passé sur la fiche neuve (appels, rendez-vous, rappel, e-mails) suit la demande sur l'ancienne.
+const parDate = (a, b) => String(a.date).localeCompare(String(b.date));
+function rattacher(cur, neuve) {
+  const base = fiche(cur, neuve.demande_site);
+  const nu = ({ avant, ...x }) => x; // l'ancienne fiche ne peut pas revenir à l'état de la neuve
+  const bouge = (neuve.appels || []).length || (neuve.visites || []).length || neuve.statut !== 'repondu';
+  return {
+    ...base,
+    message_id: neuve.message_id || cur.message_id || null, message_ids: uniques([...(cur.message_ids || []), ...(neuve.message_ids || [])]).slice(-30), ecrit_le: neuve.ecrit_le || cur.ecrit_le || null, boite: neuve.boite || cur.boite || null,
+    ...(neuve.appels?.length ? { appels: [...(cur.appels || []), ...neuve.appels].map(nu).sort(parDate) } : {}),
+    ...(neuve.visites?.length ? { visites: [...(cur.visites || []), ...neuve.visites].map(nu).sort(parDate) } : {}),
+    ...(bouge && !AVANCEES.includes(cur.statut) ? { statut: neuve.statut, raison_ecart: neuve.raison_ecart || null, injoignable: neuve.injoignable || 0 } : {}),
+    ...(neuve.rappel_le ? { rappel_le: neuve.rappel_le } : {}), ...(neuve.suite_le ? { suite_le: neuve.suite_le } : {}),
+    ...(neuve.rdv_le && !['devis', 'signe'].includes(cur.statut) ? Object.fromEntries(['rdv_le', 'rdv_mode', 'rdv_confirmer', 'rdv_confirme', 'rdv_note_le', 'rdv_origine', 'rdv_rappele'].map((k) => [k, neuve[k] ?? null])) : {}),
+  };
 }

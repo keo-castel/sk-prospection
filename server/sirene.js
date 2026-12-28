@@ -103,7 +103,8 @@ export function normalizeCompany(r) {
     code_commune: s.commune || null,
     // Le registre national note les entreprises qui refusent que leurs données servent à la prospection (article R.123-320
     // du Code de commerce, article 21 du RGPD) : on ne les contacte pas.
-    opposition_prospection: r.opposition_diffusion_commerciale === true,
+    // « P » : diffusion partielle demandée par la personne, ses données ne servent pas non plus à démarcher.
+    opposition_prospection: r.opposition_diffusion_commerciale === true || r.statut_diffusion === 'P',
     rge: r.complements?.est_rge === true,
     entrepreneur_individuel: !!r.complements?.est_entrepreneur_individuel,
   };
@@ -123,6 +124,16 @@ export async function searchCompanies({ naf = [], zoneParams = {}, tranches = []
     totalPages: data.total_pages || 0,
     results: (data.results || []).map(normalizeCompany),
   };
+}
+
+// Ce que dit le registre aujourd'hui : l'entreprise, ou « fermee » si elle a cessé, ou rien si elle est introuvable.
+// Annuaire en panne : l'erreur remonte, on ne conclut rien.
+export async function lireRegistre(siren) {
+  const c = await getCompany(siren);
+  if (c) return { c, fermee: false };
+  const data = await throttled(`${API}/search?${new URLSearchParams({ q: siren, per_page: '5', page: '1' })}`);
+  const r = (data.results || []).find((x) => x.siren === siren);
+  return { c: null, fermee: r?.etat_administratif === 'C' };
 }
 
 // Une entreprise précise, par SIREN ou SIRET.

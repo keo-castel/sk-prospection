@@ -4,12 +4,14 @@ import * as db from './db.js';
 import * as gestion from './gestion.js';
 import * as ines from './ines.js';
 import { fileAppels } from './telephone.js';
-import { telLisible } from './rules.js';
+import { telLisible, demandeOuverte } from './rules.js';
 import { localParts } from './calendrier.js';
 
 // Une réponse reste « à traiter » tant que personne n'a donné suite : ni e-mail, ni « je m'en occupe », ni appel noté
 // après elle. Une fiche collée à la main n'a pas de date de réponse : seule une suite la sort de la liste.
 export function aTraiter(p) {
+  // Une demande laissée sur le site attend quelqu'un, même si elle vient d'un client.
+  if (demandeOuverte(p)) return true;
   if (p.statut !== 'repondu') return false;
   const depuis = p.date_reponse || '';
   if (p.suite_le && p.suite_le >= depuis) return false;
@@ -21,7 +23,7 @@ export const parUrgence = (a, b) => aTraiter(b) - aTraiter(a)
   || (aTraiter(a) ? (b.date_reponse || '').localeCompare(a.date_reponse || '') : derniereNouvelle(b).localeCompare(derniereNouvelle(a)));
 
 export async function reponsesATraiter() {
-  return (await db.listProspects({ statut: 'repondu', light: true, limit: 1000 })).filter(aTraiter).sort(parUrgence);
+  return (await db.listProspects({ statut: ['repondu', 'rdv', 'devis', 'signe'], light: true, limit: 2000 })).filter(aTraiter).sort(parUrgence);
 }
 
 // Début de la réponse, coupé entre deux mots.

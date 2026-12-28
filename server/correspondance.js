@@ -58,6 +58,9 @@ export function matchScore(company, page) {
   return s;
 }
 
+// Combien de mots propres à l'entreprise dans son nom (« Durand Chauffage » : un ; « Agence du Fleuve » : un ; « Atelier Martin Leroy » : trois).
+export const motsPropres = (nom) => new Set(sansAccent(nom).split(/[^a-z0-9]+/).filter((t) => t.length > 2 && !MOTS_VIDES.has(t) && !MOTS_METIER.has(t))).size;
+
 // Fiche dont le site, attribué automatiquement, ne correspond sans doute pas à l'entreprise (fiches d'avant la règle
 // renforcée, ou page changée depuis). Un site saisi à la main ou confirmé sur la fiche (« C'est bien son site »)
 // porte site_source « manuel », et un site déclaré par l'entreprise dans un annuaire public (retrouvé par son SIREN)

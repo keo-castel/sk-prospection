@@ -11,24 +11,25 @@ process.env.SKP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'demandes-'));
 for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY', 'TAVILY_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'SMTP_HOST']) delete process.env[k];
 Object.assign(process.env, { SK_SMTP_HOST: 'smtp.exemple', SK_SMTP_USER: 'contact@sk-exemple.fr', SK_SMTP_PASS: 'x', SK_FROM_EMAIL: 'contact@sk-exemple.fr' });
 const nodemailer = (await import('nodemailer')).default;
-let partis = [];
-nodemailer.createTransport = () => ({ use: () => {}, sendMail: async (m) => { partis.push(m); return { messageId: `<${partis.length}@exemple>`, accepted: [m.to], rejected: [] }; } });
+let partis = []; let panneMail = null;
+nodemailer.createTransport = () => ({ use: () => {}, sendMail: async (m) => { if (panneMail) throw panneMail; partis.push(m); return { messageId: `<${partis.length}@exemple>`, accepted: [m.to], rejected: [] }; } });
 const dns = (await import('node:dns')).promises;
 dns.resolveMx = async () => [{ exchange: 'mx.exemple', priority: 10 }];
 const db = await import('./db.js');
 const { createMemoryStore } = await import('./store/memory.js');
 const { signatureValide, lireDemande, recevoirDemande, completerDemande } = await import('./demandes.js');
-const { fileAppels } = await import('./telephone.js');
+const { fileAppels, noterAppel } = await import('./telephone.js');
+const { reprendreAlertes } = await import('./prevenir.js');
 const { callScript } = await import('./rules.js');
 let reponse = () => null;
 globalThis.fetch = async (u) => { const r = reponse(String(u)); if (!r) throw new Error('réseau coupé pour le test'); return new Response(JSON.stringify(r), { status: 200 }); };
 
 beforeEach(async () => {
-  partis = []; reponse = () => null;
+  partis = []; panneMail = null; reponse = () => null;
   db.useStore(createMemoryStore(fs.mkdtempSync(path.join(os.tmpdir(), 'demandes-'))));
   await db.updateSettings({ dryRun: false, sender: { nom: 'Kéo Exemple', societe: 'SK Exemple', telephone: '0600000000', appelant: 'Samba' }, alertes: { email: 'equipe@sk-exemple.fr', parEmail: true, appelant: 'samba@sk-exemple.fr' } });
 });
-const envoi = (x = {}, id = 'dem-1') => ({ id, created_at: '2026-12-28T10:00:00Z', data: { nom: 'Paul Durand', entreprise: 'Durand Plomberie Exemple', telephone: '06 00 00 00 17', email: 'Paul@Durand-Exemple.fr', site: '', besoin: 'Refaire ou améliorer mon site', message: 'J&#39;ai un site &lt;ancien&gt;', ...x } });
+const envoi = (x = {}, id = 'dem-1') => ({ id, created_at: new Date().toISOString(), data: { nom: 'Paul Durand', entreprise: 'Durand Plomberie Exemple', telephone: '06 00 00 00 17', email: 'Paul@Durand-Exemple.fr', site: '', besoin: 'Refaire ou améliorer mon site', message: 'J&#39;ai un site &lt;ancien&gt;', ...x } });
 const signer = (corps, secret, { iss = 'netlify', alg = 'HS256', sha } = {}) => {
   const b = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const t = `${b({ alg, typ: 'JWT' })}.${b({ iss, sha256: sha || crypto.createHash('sha256').update(corps).digest('hex') })}`;
@@ -116,8 +117,92 @@ test('entreprise reconnue au registre seulement si le nom est le même et unique
   assert.equal(p.statut, 'repondu');
   assert.equal(p.telephone, '06 00 00 00 17');
   const deja = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'ecarte' });
-  const r = await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: 'autre@durand-exemple.fr' }, 'dem-4'));
+  const r = await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: 'autre@durand-exemple.fr', telephone: '06 00 00 00 44' }, 'dem-4'));
   await completerDemande(r.id);
   assert.equal(await db.getProspect(r.id), null);
   assert.equal((await db.getProspect(deja.id)).statut, 'repondu');
+});
+
+// ---------- Coordonnées, clients, doublons ----------
+const signataire = (x = {}) => db.addProspect({ nom: 'Client Exemple', email: 'client@exemple-client.fr', telephone: '02 00 00 00 88', phones: ['02 00 00 00 88'], statut: 'signe', a_repondu: true, ...x });
+
+test('un inconnu qui se dit client ne remplace pas ses coordonnées : elles restent à côté, à confirmer', async () => {
+  const c = await signataire({ site: 'https://exemple-client.fr', site_domain: 'exemple-client.fr' });
+  await recevoirDemande(envoi({ email: 'pirate@ailleurs-exemple.fr', telephone: '06 00 00 00 66', site: 'exemple-client.fr' }, 'dem-a'));
+  const p = await db.getProspect(c.id);
+  assert.deepEqual([p.email, p.telephone, p.statut], ['client@exemple-client.fr', '02 00 00 00 88', 'signe']);
+  assert.equal(p.demande_site.a_confirmer, true);
+  assert.deepEqual([p.demande_site.email, p.demande_site.telephone], ['pirate@ailleurs-exemple.fr', '06 00 00 00 66']);
+  assert.match(partis[0].text, /Vérifie que c'est bien lui/);
+});
+
+test('un client qui remplit le formulaire est en tête des appels, avec son numéro du jour, et garde son étape', async () => {
+  const c = await signataire();
+  await recevoirDemande(envoi({ email: 'client@exemple-client.fr' }, 'dem-b'));
+  const [ligne] = (await fileAppels()).file;
+  assert.deepEqual([ligne.id, ligne.rang, ligne.telephone], [c.id, -1, '06 00 00 00 17']);
+  await noterAppel(c.id, { resultat: 'injoignable' });
+  let p = await db.getProspect(c.id);
+  assert.equal(p.statut, 'signe'); assert.ok(p.rappel_le);
+  assert.ok((await fileAppels({ now: new Date(Date.parse(p.rappel_le) + 1000) })).file.some((x) => x.id === c.id), 'pas joint : il revient dans la liste');
+  await noterAppel(c.id, { resultat: 'rappeler' }); p = await db.getProspect(c.id); assert.equal(p.statut, 'signe');
+  await noterAppel(c.id, { resultat: 'pas_interesse' }); p = await db.getProspect(c.id); assert.equal(p.statut, 'signe');
+  assert.ok(!(await fileAppels()).file.some((x) => x.id === c.id));
+});
+
+test('ancien refus : la demande devient la dernière nouvelle, et l\'ancienne réponse n\'est plus affichée', async () => {
+  const a = await db.addProspect({ nom: 'Durand', email: 'paul@durand-exemple.fr', statut: 'refuse', a_repondu: true, reponse_extrait: 'Non merci', date_reponse: '2026-11-02T09:00:00Z' });
+  await recevoirDemande(envoi());
+  const p = await db.getProspect(a.id);
+  assert.equal(p.statut, 'repondu'); assert.match(p.reponse_extrait, /J'ai un site/); assert.ok(p.date_reponse > '2026-12-01');
+});
+
+test('sans e-mail ni site : la même personne est reconnue à son numéro', async () => {
+  const a = await db.addProspect({ nom: 'Durand Plomberie', phones: ['06 00 00 00 17'], statut: 'a_appeler' });
+  assert.equal((await recevoirDemande(envoi({ email: '', site: '' }, 'dem-c'))).id, a.id);
+});
+
+test('adresse mal tapée : la demande n\'est pas perdue, et rien n\'est envoyé à cette adresse', async () => {
+  const r = await recevoirDemande(envoi({ email: 'paul@durand', telephone: '' }, 'dem-d'));
+  const p = await db.getProspect(r.id);
+  assert.equal(p.email ?? null, null); assert.equal(p.demande_site.email_a_corriger, 'paul@durand');
+  assert.equal(partis.length, 1); assert.match(partis[0].text, /mal tapé, à deviner : paul@durand/);
+});
+
+test('demande rejouée des semaines plus tard : ignorée', async () => {
+  const vieille = { ...envoi({}, 'dem-e'), created_at: new Date(Date.now() - 20 * 86400_000).toISOString() };
+  assert.deepEqual(await recevoirDemande(vieille), { ignoree: 'trop ancienne' });
+  assert.equal(partis.length, 0);
+});
+
+test('rafale de demandes : au-delà de quinze par jour, un seul message les résume', async () => {
+  for (let i = 0; i < 20; i++) await recevoirDemande(envoi({ email: '', telephone: `06 00 00 01 ${String(10 + i)}`, entreprise: `Rafale ${i}` }, `raf-${i}`));
+  const alertes = partis.map((m) => m.subject);
+  assert.equal(alertes.filter((x) => /^Nouvelle demande/.test(x)).length, 15);
+  assert.equal(alertes.filter((x) => /demandes reçues aujourd'hui/.test(x)).length, 1);
+});
+
+test('boîte en panne : alerte et accusé repartent plus tard, une seule fois', async () => {
+  panneMail = Object.assign(new Error('connexion refusée'), { code: 'ECONNREFUSED' });
+  const { id } = await recevoirDemande(envoi());
+  assert.equal(partis.length, 0);
+  assert.equal((await db.getState('alertes')).attente.length, 2);
+  panneMail = null;
+  assert.equal(await reprendreAlertes(), 2);
+  assert.deepEqual(partis.map((m) => m.to), ['equipe@sk-exemple.fr, samba@sk-exemple.fr', 'paul@durand-exemple.fr']);
+  assert.ok((await db.getProspect(id)).demande_site.accuse);
+  await db.unlock('alertes'); assert.equal(await reprendreAlertes(), 0); assert.equal(partis.length, 2);
+});
+
+test('rattachée à une fiche existante : l\'appel et le rendez-vous notés entre-temps suivent', async () => {
+  const api = (siren, nom) => ({ siren, nom_complet: nom, nom_raison_sociale: nom, dirigeants: [], siege: { siret: `${siren}00011`, activite_principale: '43.22A', code_postal: '27200', libelle_commune: 'VERNON', departement: '27' } });
+  const deja = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé' });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-f'));
+  const rdv_le = new Date(Date.now() + 4 * 86400_000).toISOString();
+  await noterAppel(id, { resultat: 'rdv', rdv_le, notes: 'veut un devis' });
+  reponse = () => ({ results: [api('900000033', 'DURAND TOITURE')] });
+  await completerDemande(id);
+  assert.equal(await db.getProspect(id), null);
+  const p = await db.getProspect(deja.id);
+  assert.deepEqual([p.statut, p.rdv_le, p.appels.length, p.appels[0].notes], ['rdv', rdv_le, 1, 'veut un devis']);
 });

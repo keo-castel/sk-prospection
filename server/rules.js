@@ -1,7 +1,7 @@
 // Règles de prospection de SK Automation : besoins détectés, score, messages types, validateur, relances, script d'appel.
 // Tout est déterministe (pas d'IA ici) : l'outil marche même sans clé IA.
 import { secteurById, OFFRES } from './sectors.js';
-import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEntreprise, adresseRessemble, RAISONS_HORS_ENTREPRISE } from './adresses.js';
+import { adresseValide, adresseGenerique, estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEntreprise, adresseRessemble, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { adresseWeb, domainesCites, domainesEtrangers } from '../partage/liens.js';
 import { dirigeantSur } from './sirene.js';
 import { siteDouteux } from './correspondance.js';
@@ -113,11 +113,14 @@ export function signature(sender = DEFAULT_SENDER) {
 export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
 
 // D'où vient l'adresse, quand elle sort d'une liste publique : dit une fois, juste après la phrase de désinscription.
-// L'information est due à la personne (RGPD, article 14), et une source connue rassure. Rien si l'adresse vient du site.
-const MENTIONS = [...new Set(Object.values(SOURCES_PUBLIQUES).map((x) => x.mention))];
+// L'information est due à la personne (RGPD, article 14), et une source connue rassure.
+const MENTION_SITE = 'Votre adresse figure sur votre site internet.';
+const MENTIONS = [...new Set([...Object.values(SOURCES_PUBLIQUES).map((x) => x.mention), 'Votre adresse figure dans la liste publique des entreprises RGE.', MENTION_SITE])];
 export function mentionSource(corps, p) {
   if (typeof corps !== 'string') return corps;
-  const mention = SOURCES_PUBLIQUES[p?.sources_contact?.[String(p?.email || '').toLowerCase()]]?.mention;
+  // Adresse au nom d'une personne, lue sur le site : on le dit aussi. Une adresse contact@ n'est pas une donnée personnelle.
+  const mention = SOURCES_PUBLIQUES[p?.sources_contact?.[String(p?.email || '').toLowerCase()]]?.mention
+    || (p?.email_source === 'site' && p.email && !adresseGenerique(p.email) ? MENTION_SITE : null);
   let t = corps;
   for (const m of MENTIONS) if (m !== mention) t = t.replace(` ${m}`, '');
   if (!mention || t.includes(mention) || !t.includes(OPT_OUT)) return t;
@@ -348,9 +351,18 @@ export function groundedIn(detail, text) {
   return toks.filter((t) => hay.includes(t)).length / toks.length >= 0.6;
 }
 
-// Une adresse e-mail complète : quelque chose, @, un domaine et sa fin (.fr, .com…). « contact@entreprise » ou
-// « contact entreprise.fr » ne partiraient jamais : on le dit à la saisie plutôt qu'au retour en erreur.
-export const adresseValide = (e) => /^[^\s@,;:<>()"']+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[a-z]{2,}$/iu.test(String(e || '')) && !/\.\.|\.@|^\./.test(e);
+// Demande laissée sur notre site, à laquelle personne n'a encore donné suite (ni appel, ni visite, ni e-mail).
+export const demandeOuverte = (p) => {
+  const d = p?.demande_site;
+  if (!d) return false;
+  const apres = (x) => !!x && x > d.date;
+  return !apres(p.suite_le) && ![...(p.appels || []).filter((a) => a.resultat !== 'mauvais_numero'), ...(p.visites || [])].some((x) => apres(x.date));
+};
+
+// Écartées seulement parce qu'on n'a pas pu les joindre : on peut encore aller les voir.
+export const ECARTS_SANS_CONTACT = /^(Aucun e-mail ni téléphone|Mauvais numéro|Injoignable)/;
+
+export { adresseValide };
 
 // Adresses web citées qui ne sont ni à l'entreprise ni à nous. Le texte est rédigé à partir du site du prospect : une
 // adresse glissée là pour être recopiée ne doit pas partir sous notre nom. Permis : son site, son domaine e-mail, le

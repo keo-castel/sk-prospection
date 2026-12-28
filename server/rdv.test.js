@@ -9,17 +9,17 @@ process.env.SKP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'rdv-'));
 for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'SMTP_HOST']) delete process.env[k];
 Object.assign(process.env, { SK_SMTP_HOST: 'smtp.exemple', SK_SMTP_USER: 'contact@sk-exemple.fr', SK_SMTP_PASS: 'x', SK_FROM_EMAIL: 'contact@sk-exemple.fr' });
 const nodemailer = (await import('nodemailer')).default;
-let partis = [];
-nodemailer.createTransport = () => ({ use: () => {}, sendMail: async (m) => { partis.push(m); return { messageId: `<${partis.length}@exemple>`, accepted: [m.to], rejected: [] }; } });
+let partis = []; let panneMail = null;
+nodemailer.createTransport = () => ({ use: () => {}, sendMail: async (m) => { if (panneMail) throw panneMail; partis.push(m); return { messageId: `<${partis.length}@exemple>`, accepted: [m.to], rejected: [] }; } });
 (await import('node:dns')).promises.resolveMx = async () => [{ exchange: 'mx.exemple', priority: 10 }];
 globalThis.fetch = async () => { throw new Error('réseau coupé pour le test'); };
 const db = await import('./db.js');
 const { createMemoryStore } = await import('./store/memory.js');
-const { suivreRdv, jourDuRappel, fichierAgenda } = await import('./rdv.js');
+const { suivreRdv, jourDuRappel, fichierAgenda, decommander } = await import('./rdv.js');
 const { noterAppel, annulerAppel, listeDuMatin } = await import('./telephone.js');
 
 beforeEach(async () => {
-  partis = [];
+  partis = []; panneMail = null;
   db.useStore(createMemoryStore(fs.mkdtempSync(path.join(os.tmpdir(), 'rdv-'))));
   await db.updateSettings({ dryRun: false, sender: { nom: 'Kéo Exemple', societe: 'SK Exemple', telephone: '0600000000', appelant: 'Samba' }, alertes: { appelant: 'samba@sk-exemple.fr' } });
 });
@@ -83,4 +83,83 @@ test('fichier d\'agenda : caractères protégés, lignes de 75 octets', () => {
   assert.equal(f.split('\r\n').filter((l) => l.startsWith('BEGIN:VEVENT')).length, 1);
   assert.ok(!/^X-MAL/m.test(f));
   assert.ok(f.split('\r\n').every((l) => Buffer.byteLength(l) <= 75));
+});
+
+const dans = (jours, min = 0) => new Date(Date.now() + jours * 86400_000 + min * 60_000);
+
+test('boîte en panne : la confirmation repart au passage suivant, et le RDV déplacé entre-temps n\'est pas confirmé à l\'ancienne heure', async () => {
+  const p = await nouvelle();
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: dans(6).toISOString(), confirmer: true });
+  panneMail = Object.assign(new Error('connexion refusée'), { code: 'ECONNREFUSED' });
+  assert.equal((await suivreRdv({ now: dans(0, 5) })).confirmes, 0);
+  let f = await db.getProspect(p.id);
+  assert.deepEqual([f.rdv_confirmer, f.rdv_confirme, f.rdv_essais], [true, null, 1]);
+  panneMail = null; await db.unlock(`rdv:${p.id}`);
+  assert.equal((await suivreRdv({ now: dans(0, 16) })).confirmes, 1);
+  f = await db.getProspect(p.id);
+  assert.equal(partis.length, 1); assert.equal(f.rdv_confirme.le, f.rdv_le);
+});
+
+test('on ne sait pas si elle est partie : elle n\'est pas renvoyée, et l\'équipe le voit', async () => {
+  const p = await nouvelle();
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: dans(6).toISOString(), confirmer: true });
+  panneMail = Object.assign(new Error('délai dépassé'), { code: 'ETIMEDOUT', incertain: true });
+  await suivreRdv({ now: dans(0, 5) });
+  panneMail = null; await db.unlock(`rdv:${p.id}`);
+  await suivreRdv({ now: dans(0, 20) });
+  assert.equal(partis.length, 0);
+  assert.equal((await db.getProspect(p.id)).rdv_confirmer, false);
+});
+
+test('RDV déplacé après confirmation : un message dit le nouvel horaire ; renoté à l\'identique : aucun', async () => {
+  const p = await nouvelle(); const un = dans(6).toISOString(); const deux = dans(8).toISOString();
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: un, confirmer: true });
+  await suivreRdv({ now: dans(0, 5) });
+  await db.updateProspect(p.id, (c) => ({ appels: c.appels.map((a) => ({ ...a, date: dans(0, -10).toISOString() })) }));
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: un, confirmer: true });
+  await db.unlock(`rdv:${p.id}`); await suivreRdv({ now: dans(0, 30) });
+  assert.equal(partis.length, 1, 'même rendez-vous : déjà confirmé');
+  await db.updateProspect(p.id, (c) => ({ appels: c.appels.map((a) => ({ ...a, date: dans(0, -10).toISOString() })) }));
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: deux, confirmer: true });
+  await db.unlock(`rdv:${p.id}`); await suivreRdv({ now: dans(0, 45) });
+  assert.equal(partis.length, 2);
+  assert.match(partis[1].subject, /^Nouvel horaire/); assert.match(partis[1].text, /Il remplace celui du/);
+});
+
+test('RDV annulé après la confirmation : le QG le dit, et peut écrire un mot, une seule fois', async () => {
+  const p = await nouvelle();
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: dans(6).toISOString(), confirmer: true });
+  await suivreRdv({ now: dans(0, 5) });
+  const f = await annulerAppel(p.id);
+  assert.equal(f.statut, 'a_appeler'); assert.equal(f.rdv_le, null); assert.ok(f.rdv_a_decommander.le);
+  await decommander(p.id);
+  assert.match(partis[1].subject, /annulé$/); assert.equal(partis[1].to, 'paul@durand-exemple.fr');
+  await assert.rejects(decommander(p.id), /pas de confirmation/);
+  // Sans confirmation partie, rien à dire.
+  const q = await nouvelle({ email: 'autre@durand-exemple.fr' });
+  await noterAppel(q.id, { resultat: 'rdv', rdv_le: dans(6).toISOString(), confirmer: true });
+  assert.ok(!(await annulerAppel(q.id)).rdv_a_decommander);
+});
+
+test('client signé qui prend rendez-vous : confirmé par écrit, et il reste signé', async () => {
+  const p = await nouvelle({ statut: 'signe', a_repondu: true });
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: dans(6).toISOString(), confirmer: true });
+  assert.equal((await suivreRdv({ now: dans(0, 5) })).confirmes, 1);
+  assert.equal((await db.getProspect(p.id)).statut, 'signe');
+  assert.equal((await annulerAppel(p.id)).statut, 'signe');
+});
+
+test('RDV noté sans réseau, reçu plus tard : l\'heure est jugée au moment de l\'appel', async () => {
+  const p = await nouvelle();
+  const f = await noterAppel(p.id, { resultat: 'rappeler', rappel_le: dans(0, -30).toISOString(), fait_le: dans(0, -120).toISOString() });
+  assert.ok(f.rappel_le);
+  await assert.rejects(noterAppel((await nouvelle()).id, { resultat: 'rappeler', rappel_le: dans(0, -120).toISOString() }), /déjà passée/);
+});
+
+test('annuler ne défait pas ce qui est arrivé entre-temps', async () => {
+  const p = await nouvelle({ a_repondu: false });
+  await noterAppel(p.id, { resultat: 'rappeler', rappel_le: dans(3).toISOString() });
+  await db.updateProspect(p.id, { statut: 'repondu', a_repondu: true, date_reponse: new Date().toISOString() }); // sa réponse arrive
+  const f = await annulerAppel(p.id);
+  assert.deepEqual([f.statut, f.a_repondu, f.rappel_le], ['repondu', true, null]);
 });
