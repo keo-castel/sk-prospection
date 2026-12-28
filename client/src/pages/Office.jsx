@@ -5,9 +5,10 @@ import Chibi from '../office/Chibi.jsx';
 import Scene2D from '../office/Scene2D.jsx';
 import { TEAM, BY_ID } from '../office/team.js';
 import { useOfficeBrain } from '../office/brain.js';
+import { NIVEAUX, POSTES } from '../office/tour/lieux.js';
 
 // Chargée à part : Three.js ne pèse que sur cet onglet.
-const Scene3D = lazy(() => import('../office/Scene3D.jsx'));
+const Tour3D = lazy(() => import('../office/Tour3D.jsx'));
 
 const webgl = (() => {
   try {
@@ -18,8 +19,8 @@ const webgl = (() => {
   }
 })();
 
-// Points de vue de la villa en 3D
-const VUES = [['villa', 'Villa'], ['bureaux', 'Bureaux'], ['direction', 'Direction'], ['dortoir', 'Dortoir'], ['terrasse', 'Terrasse']];
+// Points de vue de la tour en 3D : la tour entière, puis les étages de SK, du hall au sommet.
+const VUES = [{ vue: 'tour', nom: 'Tour' }, ...NIVEAUX];
 
 const ago = (iso, now) => {
   const s = Math.max(0, Math.round((now - new Date(iso)) / 1000));
@@ -32,15 +33,18 @@ export default function Office({ go }) {
   const brain = useOfficeBrain();
   const { events, state, now, busy, night, sleeping } = brain;
   const [view, setView] = useState(() => (webgl ? localStorage.getItem('bureau-vue') || '3d' : '2d'));
-  const [focus, setFocus] = useState('villa');
+  const [focus, setFocus] = useState('tour');
   const choose = (v) => { setView(v); localStorage.setItem('bureau-vue', v); };
+
+  // Étages où quelqu'un travaille en ce moment (un point sur le bouton de l'étage).
+  const actifs = new Set(TEAM.filter((a) => now < brain.rt[a.id].busyUntil).map((a) => POSTES[a.id].niveau));
 
   return (
     <div className="stack" style={{ gap: 22 }}>
       <div className="row between">
         <div>
-          <h1 className="title">La <em>villa</em></h1>
-          <p className="subtitle" style={{ margin: 0 }}>L'équipe en direct dans la villa : chaque action réelle de l'outil fait bouger quelqu'un ; la nuit, ceux qui ne travaillent pas dorment.{view === '3d' ? ' Fais glisser pour tourner, molette pour zoomer.' : ''}</p>
+          <h1 className="title">La <em>tour</em></h1>
+          <p className="subtitle" style={{ margin: 0 }}>L'équipe en direct dans la tour SK : chaque action réelle de l'outil fait bouger quelqu'un ; la nuit, ceux qui ne travaillent pas dorment.{view === '3d' ? ' Clique sur un étage pour y entrer, fais glisser pour tourner.' : ''}</p>
         </div>
         <div className="row">
           {night && !busy
@@ -61,11 +65,11 @@ export default function Office({ go }) {
         <div className="stack" style={{ gap: 14 }}>
           {view === '3d' && (
             <div className="office-views">
-              {VUES.map(([id, label]) => <button key={id} className={`chip ${focus === id ? 'on' : ''}`} onClick={() => setFocus(id)}>{label}</button>)}
+              {VUES.map(({ vue, nom, n }) => <button key={vue} className={`chip ${focus === vue ? 'on' : ''}`} onClick={() => setFocus(vue)}>{nom}{actifs.has(n) && <span className="dot on" title="Quelqu'un y travaille" />}</button>)}
             </div>
           )}
           {view === '3d'
-            ? <Suspense fallback={<div className="scene3d loading">Chargement de la villa 3D…</div>}><Scene3D brain={brain} focus={focus} /></Suspense>
+            ? <Suspense fallback={<div className="scene3d loading">Chargement de la tour…</div>}><Tour3D brain={brain} focus={focus} onFocus={setFocus} /></Suspense>
             : <Scene2D brain={brain} />}
           <div className="team">
             {TEAM.map((a) => (

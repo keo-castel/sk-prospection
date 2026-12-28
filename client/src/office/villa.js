@@ -1,4 +1,4 @@
-// Plan de la villa du QG, partagé par la vue 2D et la vue 3D (unités du plan : 50 = 1 mètre ;
+// Plan de la villa du QG, utilisé par la vue 2D et le « cerveau » du bureau (unités du plan : 50 = 1 mètre ;
 // x vers la droite, y vers l'avant). Bureaux en open space, bureau vitré de la direction, dortoir,
 // grande terrasse avec piscine, bar et salon de jardin. Les obstacles servent au calcul des trajets.
 export const W = 1440;

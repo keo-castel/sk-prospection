@@ -12,7 +12,7 @@
     "server": "node server/index.js",
     "build": "vite build",
     "start": "vite build && node server/index.js",
-    "test": "node --test --test-concurrency=1 server/*.test.js",
+    "test": "node --test --test-concurrency=1 server/*.test.js client/src/office/tour/*.test.js",
     "check": "node scripts/check-setup.mjs"
   },
   "dependencies": {
