@@ -2,11 +2,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, CANAL_LABELS, fmtDate, fmtTime, annulerStatut, adresseValide, lireAction } from './api.js';
 import { telHref, smsHref, quand, agenda } from './rdv.js';
+import { DemandeSite, Decommander } from './Demande.jsx';
 import { Pill, StatutPill, ScorePill, Checks, Field, Spinner, copy, googleUrl, linkedinSearchUrl } from './ui.jsx';
 import { adresseWeb, lienLinkedin } from '../../partage/liens.js';
 
 // Adresse lue sur un site inconnu : cliquable seulement si c'est une vraie adresse web.
 const Lien = ({ href, children }) => (href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>);
+// D'où vient l'adresse : à dire si la personne le demande.
+const ORIGINE_EMAIL = { site: 'lue sur son site', annuaire: 'liste publique', demande: 'donnée sur notre site', appel: 'donnée au téléphone', visite: 'donnée sur place', manuel: 'saisie à la main' };
+const VISITES = { absent: 'absent', interesse: 'intéressé', rdv: 'RDV pris', pas_interesse: 'pas intéressé', ferme: 'plus rien à cette adresse' };
 const yesNo = (v) => (v ? 'oui' : 'non');
 
 export function CompanyCard({ p, rules, notify, onChange }) {
@@ -38,8 +42,9 @@ export function CompanyCard({ p, rules, notify, onChange }) {
           {p.canal && <Pill>{CANAL_LABELS[p.canal]}</Pill>}
         </div>
       </div>
-      {p.rdv_le && p.statut === 'rdv' && (
-        <div className="notice ok row between" style={{ marginTop: 12 }}><span>RDV {quand(p.rdv_le)}</span><a href={agenda(p)} target="_blank" rel="noreferrer">Mettre dans l'agenda</a></div>
+      {(p.demande_site || p.rdv_a_decommander) && <div className="stack" style={{ marginTop: 12, gap: 8 }}><Decommander p={p} notify={notify} onChange={onChange} /><DemandeSite p={p} /></div>}
+      {p.rdv_le && (p.statut === 'rdv' || (['devis', 'signe'].includes(p.statut) && new Date(p.rdv_le) > new Date())) && (
+        <div className="notice ok row between" style={{ marginTop: 12 }}><span>RDV {quand(p.rdv_le)}{p.rdv_confirme?.le === p.rdv_le ? ', confirmé par e-mail' : p.rdv_confirmer ? ', confirmation prête à partir' : ''}</span><a href={agenda(p)} target="_blank" rel="noreferrer">Mettre dans l'agenda</a></div>
       )}
       <hr className="rule" style={{ margin: '14px 0' }} />
       <div className="signals">
@@ -48,7 +53,8 @@ export function CompanyCard({ p, rules, notify, onChange }) {
         <div>Site : {p.site ? <Lien href={adresseWeb(p.site)}>{p.site.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</Lien> : <b>aucun trouvé</b>}</div>
         <div>LinkedIn : {lienLinkedin(p.linkedin_url) ? <Lien href={lienLinkedin(p.linkedin_url)}>profil</Lien> : <b>pas trouvé</b>}</div>
         <div>Téléphone : {tels.length ? tels.map((t) => <a key={t} className="lien-tel" href={telHref(t)}>{t}</a>) : <b>pas trouvé</b>}</div>
-        {p.email && <div>E-mail : <b className="mot-long">{p.email}</b></div>}
+        {p.email && <div>E-mail : <b className="mot-long">{p.email}</b>{ORIGINE_EMAIL[p.email_source] ? ` (${ORIGINE_EMAIL[p.email_source]})` : ''}</div>}
+        {(p.visites || []).length > 0 && <div>Visite : <b>{VISITES[p.visites.at(-1).resultat] || p.visites.at(-1).resultat}</b>, le {fmtDate(p.visites.at(-1).date)}{p.visites.at(-1).notes ? ` : ${p.visites.at(-1).notes}` : ''}</div>}
         <div>Ajouté : <b>{fmtDate(p.date_ajout)}</b>{p.source ? ` (${p.source})` : ''}</div>
       </div>
       {p.site_douteux && (

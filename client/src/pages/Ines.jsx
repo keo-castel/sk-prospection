@@ -8,7 +8,10 @@ import { BY_ID } from '../office/team.js';
 
 const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', envoi: 'Envoi à vérifier', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', facture: 'Facture à envoyer', seuil: 'Seuil à surveiller', urssaf: 'Déclaration Urssaf', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
 
-function Question({ q, notify, onDone }) {
+// Questions qui parlent d'une entreprise : sa fiche s'ouvre à côté, pour décider en connaissance de cause.
+const AVEC_FICHE = ['message', 'reponse', 'envoi'];
+
+function Question({ q, notify, onDone, go }) {
   const [texte, setTexte] = useState(q.texte || '');
   const [objet, setObjet] = useState(q.objet || '');
   const [busy, setBusy] = useState(null);
@@ -38,12 +41,13 @@ function Question({ q, notify, onDone }) {
       )}
       <div className="row" style={{ marginTop: 12 }}>
         {q.options.map((o) => <button key={o.id} className={`btn ${o.tone || ''}`} disabled={!!busy} onClick={() => answer(o.id)}>{busy === o.id ? <Spinner /> : null}{o.label}</button>)}
+        {AVEC_FICHE.includes(q.type) && q.ref && <button className="btn ghost" onClick={() => go('tracker', q.ref)}>Voir la fiche</button>}
       </div>
     </div>
   );
 }
 
-export default function Ines({ notify, refresh }) {
+export default function Ines({ notify, refresh, go }) {
   const [v, setV] = useState(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => api.get('/ines').then(setV).catch((e) => notify(e.message, true)), [notify]);
@@ -73,7 +77,7 @@ export default function Ines({ notify, refresh }) {
       <div className="stack">
         <p className="eyebrow" style={{ margin: 0 }}>Ses questions ({v.questions.length})</p>
         {!v.questions.length ? <Empty>Rien à te demander pour l'instant. Inès fait une ronde toutes les heures en journée.</Empty>
-          : v.questions.map((q) => <Question key={q.id} q={q} notify={notify} onDone={() => { load(); refresh?.(); }} />)}
+          : v.questions.map((q) => <Question go={go} key={q.id} q={q} notify={notify} onDone={() => { load(); refresh?.(); }} />)}
       </div>
 
       <div className="split">

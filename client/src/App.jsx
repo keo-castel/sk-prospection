@@ -132,7 +132,7 @@ export default function App({ user, onLogout }) {
   // Sur téléphone, les lignes d'onglets défilent : l'onglet ouvert reste visible.
   useEffect(() => {
     document.querySelectorAll('.nav .on, .subnav .on').forEach((el) => el.scrollIntoView({ block: 'nearest', inline: 'center' }));
-  }, [tab]);
+  }, [tab, !!status]); // eslint-disable-line react-hooks/exhaustive-deps -- les compteurs élargissent la ligne quand ils arrivent
   const section = sectionOf(tab);
   const Page = PAGES[tab] || Home;
   const ctx = { status, rules, refresh, notify, go, detail, setNbAppels };

@@ -6,6 +6,7 @@ import { api, fmtTime, couper, RESULTAT_LABELS } from '../api.js';
 import { Empty, ScorePill, Spinner, Chargement, Erreur } from '../ui.jsx';
 import { CompanyCard, AuditCard } from '../Prospect.jsx';
 import { quand, heure, smsHref, telHref, agenda } from '../rdv.js';
+import { DemandeSite, Decommander } from '../Demande.jsx';
 import { lireBrouillon, garderBrouillon, effacerBrouillon, purgerBrouillons, lireSeance, garderSeance, lireEnvois, useEnvois, nouvelleCle } from '../appels-local.js';
 import Script from '../appels/Script.jsx';
 import Barre from '../appels/Barre.jsx';
@@ -251,8 +252,10 @@ export default function Calls({ rules, notify, go, detail, setNbAppels }) {
                 <p className="appel-motif">{rdvNote ? `RDV pris ${quand(rdvNote.rdv_le)}` : ligne?.motif || (base.rappel_le ? `Rappel prévu ${quand(base.rappel_le)}` : 'Appel choisi par toi')}</p>
                 <h2 className="h3">{base.nom}</h2>
                 <p className="small" style={{ margin: 0 }}>{[contact(base), base.ville, rules.SECTEURS.find((x) => x.id === base.secteur)?.label].filter(Boolean).join(' · ')}</p>
+                <DemandeSite p={base} />
+                <Decommander p={base} notify={notify} onChange={(x) => { prets.current.delete(x.id); setFiche((f) => (f?.id === x.id ? { ...f, rdv_a_decommander: null } : f)); load(); }} />
                 {base.rappel_demande?.message && <div className="notice info">Son message : « {base.rappel_demande.message} »</div>}
-                {base.reponse_extrait && !base.rappel_demande && <div className="notice info">Sa réponse : « {couper(base.reponse_extrait, 400)} »</div>}
+                {base.reponse_extrait && !base.rappel_demande && !base.demande_site && <div className="notice info">Sa réponse : « {couper(base.reponse_extrait, 400)} »</div>}
                 {note && <div className="appel-note"><span className="small">Dernière note, {fmtTime(note.date)} ({RESULTAT_LABELS[note.resultat] || note.resultat})</span>{note.notes}</div>}
                 {base.notes && <div className="appel-note"><span className="small">Note de la fiche</span>{base.notes}</div>}
                 {base.site_douteux && <div className="notice">Le site trouvé n'est peut-être pas le leur : n'en parle pas avant d'avoir vérifié avec eux.</div>}

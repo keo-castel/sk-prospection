@@ -237,10 +237,11 @@ export async function preparation(id) {
 // n'est pas réglée : un lien vers le QG n'inspire pas confiance.
 export async function smsApercu(p, s) {
   const lien = baseApercu(s) ? lienApercu(p, s) : null;
-  const qui = await interlocuteur(s);
+  // Le SMS part du téléphone de la personne qui appelle : même prénom que dans le script.
+  const prenom = (s.sender.appelant || '').trim().split(/\s+/)[0] || (await interlocuteur(s)).prenom;
   return {
     mobile: mobileOf(p) || null,
-    sms: lien ? `Bonjour, ${qui.prenom} de ${s.sender.societe}. Comme convenu, l'aperçu préparé pour ${p.nom} : ${lien}` : null,
+    sms: lien ? `Bonjour, ${prenom} de ${s.sender.societe}. Comme convenu, l'aperçu préparé pour ${p.nom} : ${lien}` : null,
   };
 }
 

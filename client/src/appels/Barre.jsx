@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { adresseValide } from '../api.js';
 import { Field, Spinner } from '../ui.jsx';
 import { telHref, champ, dans, raccourcis, quand, agenda } from '../rdv.js';
+import { Lieu } from '../Demande.jsx';
 
 // Clavier ouvert : la barre remonte au-dessus au lieu de rester cachée derrière.
 function useClavier(ref) {
@@ -21,8 +22,12 @@ export default function Barre({ p, brouillon, maj, mode, setMode, busy, rdvNote,
   useClavier(el);
   const [date, setDate] = useState('');
   const [numero, setNumero] = useState('');
+  const [lieu, setLieu] = useState(null);
   const mail = brouillon.mail || {};
-  const adresse = mail.email ?? p.email ?? '';
+  const adresse = mail.email ?? (p.bounce ? '' : p.email) ?? '';
+  // Proposée d'office quand on a son adresse ; un RDV confirmé par écrit est bien plus souvent tenu.
+  const [voulu, setConfirmer] = useState(null);
+  const confirmer = voulu ?? !!adresse;
   const ouvrir = (m, d) => { setMode(mode === m ? null : m); if (d) setDate(champ(d)); };
   const vers = (iso) => { const d = iso ? new Date(iso) : null; return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null; };
 
@@ -74,7 +79,13 @@ export default function Barre({ p, brouillon, maj, mode, setMode, busy, rdvNote,
         {mode === 'rdv' && (
           <div className="stack appel-choix">
             <Retour titre="Le RDV, c'est quand ?" onClick={() => setMode(null)} />
-            <div className="appel-ligne"><input type="datetime-local" aria-label="Date et heure du RDV" value={date} onChange={(e) => setDate(e.target.value)} /><button type="button" className="btn primary" disabled={!vers(date)} onClick={() => onNoter('rdv', { rdv_le: vers(date) })}>Noter le RDV</button></div>
+            <input type="datetime-local" aria-label="Date et heure du RDV" value={date} onChange={(e) => setDate(e.target.value)} />
+            <Lieu valeur={lieu} onChange={setLieu} />
+            <label className="row appel-confirmer"><input type="checkbox" checked={confirmer} onChange={(e) => setConfirmer(e.target.checked)} /> <span>Lui confirmer par e-mail</span></label>
+            {confirmer && <input type="email" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck="false" aria-label="Son adresse e-mail pour la confirmation" value={adresse} onChange={(e) => maj({ mail: { ...mail, email: e.target.value } })} placeholder="Son adresse e-mail" />}
+            {confirmer && adresse.trim().length > 5 && !adresseValide(adresse) && <span className="small alerte">Adresse incomplète : il faut par exemple contact@entreprise.fr</span>}
+            <button type="button" className="btn primary" disabled={!vers(date) || (confirmer && (!lieu || !adresseValide(adresse)))} onClick={() => onNoter('rdv', { rdv_le: vers(date), rdv_mode: lieu, confirmer, ...(confirmer ? { email: adresse.trim() } : {}) })}>Noter le RDV</button>
+            <span className="small">{!confirmer ? 'Aucun e-mail ne partira.' : !lieu ? 'Choisis où se passe le RDV : c\'est écrit dans la confirmation.' : !adresseValide(adresse) ? 'Demande-lui son adresse, ou décoche la confirmation.' : 'La confirmation part dans cinq minutes, le temps d\'annuler si tu t\'es trompé. Un rappel part la veille.'}</span>
           </div>
         )}
         {mode === 'numero' && (

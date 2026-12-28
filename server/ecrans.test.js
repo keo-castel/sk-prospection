@@ -170,6 +170,6 @@ test('aperçu : le lien et le SMS accompagnent la fiche une fois l\'adresse publ
   r = await call('GET', `/prospects/${p.id}`);
   assert.ok(r.apercu_public && r.apercu_lien.startsWith('https://exemple-sk.fr/apercu/'));
   assert.equal(r.mobile, '06 00 00 00 81');
-  assert.ok(r.sms.includes(r.apercu_lien) && r.sms.startsWith('Bonjour, Alix de SK Automation'));
+  assert.ok(r.sms.includes(r.apercu_lien) && r.sms.startsWith('Bonjour, Noé de SK Automation'), 'signé de la personne qui appelle, comme le script');
   await vider();
 });

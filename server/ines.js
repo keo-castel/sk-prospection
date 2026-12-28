@@ -512,7 +512,7 @@ export async function demanderEnvoi(p, t, absent) {
 }
 
 // La réponse part dans le fil et depuis la boîte de la conversation, à l'adresse d'où il a écrit.
-async function envoyerReponse(p, { corps, objet, auto = false, action, encore }) {
+export async function envoyerReponse(p, { corps, objet, auto = false, action, encore }) {
   const { sender, dryRun } = await db.settings();
   const to = p.reponse_de || p.email;
   const senderName = [sender.nom, sender.societe].filter(Boolean).join(' · ');

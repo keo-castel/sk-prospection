@@ -117,6 +117,12 @@ export async function decommander(id) {
   return db.updateProspect(p.id, { rdv_a_decommander: null }, 'Message envoyé : le RDV confirmé par erreur est annulé');
 }
 
+export async function oublierDecommande(id) {
+  const p = await db.getProspect(id);
+  if (!p?.rdv_a_decommander) throw Object.assign(new Error("Il n'y a pas de confirmation à annuler"), { status: 409 });
+  return db.updateProspect(id, { rdv_a_decommander: null }, 'RDV annulé : personne prévenue autrement, ou pas nécessaire');
+}
+
 // Dernier jour ouvré avant le rendez-vous (le vendredi pour un lundi).
 export function jourDuRappel(rdv) {
   const { ymd } = localParts(new Date(rdv));

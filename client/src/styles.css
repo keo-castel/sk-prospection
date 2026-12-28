@@ -68,7 +68,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
   /* Toutes les rubriques et toutes les pages visibles d'un coup, sans défilement de côté. */
   .nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; }
   .nav button { justify-content: center; padding: 9px 6px; }
-  .subnav { flex-wrap: wrap; overflow: visible; }
+  /* Une seule ligne qui défile, le bord s'efface pour montrer qu'il y a une suite ; les voyants restent sur l'accueil et
+     l'autopilote : le contenu commence plus haut. */
+  .subnav { margin-right: -18px; padding-right: 40px; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 44px), transparent); }
+  .shell:not(.page-home, .page-autopilot) .health { display: none; }
 }
 
 .page { padding-top: 32px; }
@@ -564,3 +567,7 @@ summary.appel-titre { cursor: pointer; margin: 0; }
 .visite-form .btn { min-height: 44px; }
 .visite-reglages { display: flex; flex-wrap: wrap; gap: 14px 28px; }
 .visite-cp { width: 120px; }
+.appel-confirmer { min-height: 44px; gap: 10px; cursor: pointer; }
+.appel-confirmer input { width: 20px; height: 20px; flex: none; }
+.chips.lieux, .appel-choix .chips.lieux { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.chips.lieux .chip { min-height: 44px; }

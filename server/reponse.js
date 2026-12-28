@@ -3,7 +3,7 @@
 // même fil et depuis la boîte de la conversation.
 import * as db from './db.js';
 import * as ines from './ines.js';
-import { smtpConfigured, sendEmail, boiteDe } from './mailer.js';
+import { smtpConfigured } from './mailer.js';
 import { adresseValide } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -19,7 +19,7 @@ export async function envoyerReponse(id, { texte = '', objet = '' } = {}) {
   const corps = String(texte).trim();
   if (corps.length < 10) throw fail(400, 'La réponse est vide');
   if (/\[[^\]\n]{2,40}\]/.test(corps)) throw fail(400, 'Il reste un champ à compléter dans la réponse');
-  if (!adresseValide(p.email)) throw fail(400, "Il faut une adresse e-mail complète sur la fiche");
+  if (!adresseValide(p.reponse_de || p.email)) throw fail(400, "Il faut une adresse e-mail complète sur la fiche");
   if (['stop', 'refuse', 'ecarte'].includes(p.statut) || await db.isOpposed(p.email)) throw fail(409, 'Cette entreprise ne veut plus être contactée');
   if (!smtpConfigured()) throw fail(409, "La boîte d'envoi n'est pas réglée");
   const s = await db.settings();
@@ -30,14 +30,14 @@ export async function envoyerReponse(id, { texte = '', objet = '' } = {}) {
     const q = await questionDe(p.id);
     if (q) await ines.repondre(q.id, { choix: 'envoyer', texte: corps, objet: sujet });
     else {
-      await sendEmail({ to: p.email, subject: sujet, text: corps, inReplyTo: p.message_id || null, senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), boite: boiteDe(p) });
-      const le = new Date().toISOString();
-      await db.updateProspect(p.id, { derniere_reponse: { date: le, texte: corps }, suite_le: le, ...(p.statut === 'a_appeler' ? {} : { a_repondu: true }) }, 'Réponse envoyée depuis Suivi');
+      const r = await ines.envoyerReponse(p, { corps, objet: sujet, action: 'Réponse envoyée depuis Suivi' });
+      if (r.incertain) throw Object.assign(new Error(`La connexion a coupé pendant l'envoi à ${p.nom} : le QG vérifie si la réponse est partie avant d'en refaire une`), { status: 502, incertain: true });
+      if (p.statut !== 'a_appeler') await db.updateProspect(p.id, { a_repondu: true });
       await db.activity('facteur', `Réponse envoyée à ${p.nom} ✉️`);
     }
   } catch (err) {
-    // Rien n'est parti : on peut réessayer tout de suite.
-    await db.unlock(`reponse:${p.id}`);
+    // Rien n'est parti : on peut réessayer tout de suite. Dans le doute, non.
+    if (!err.incertain) await db.unlock(`reponse:${p.id}`);
     throw err;
   }
   return db.getProspect(p.id);

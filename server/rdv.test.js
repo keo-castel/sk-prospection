@@ -15,7 +15,8 @@ nodemailer.createTransport = () => ({ use: () => {}, sendMail: async (m) => { if
 globalThis.fetch = async () => { throw new Error('réseau coupé pour le test'); };
 const db = await import('./db.js');
 const { createMemoryStore } = await import('./store/memory.js');
-const { suivreRdv, jourDuRappel, fichierAgenda, decommander } = await import('./rdv.js');
+const { suivreRdv, jourDuRappel, fichierAgenda, decommander, oublierDecommande } = await import('./rdv.js');
+const { envoyerReponse } = await import('./reponse.js');
 const { noterAppel, annulerAppel, listeDuMatin } = await import('./telephone.js');
 
 beforeEach(async () => {
@@ -162,4 +163,39 @@ test('annuler ne défait pas ce qui est arrivé entre-temps', async () => {
   await db.updateProspect(p.id, { statut: 'repondu', a_repondu: true, date_reponse: new Date().toISOString() }); // sa réponse arrive
   const f = await annulerAppel(p.id);
   assert.deepEqual([f.statut, f.a_repondu, f.rappel_le], ['repondu', true, null]);
+});
+
+test('RDV annulé après la confirmation, personne déjà prévenue : on peut fermer la question sans écrire', async () => {
+  const p = await nouvelle();
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: dans(6).toISOString(), confirmer: true });
+  await suivreRdv({ now: dans(0, 5) });
+  await annulerAppel(p.id);
+  assert.equal((await oublierDecommande(p.id)).rdv_a_decommander, null);
+  assert.equal(partis.length, 1);
+  await assert.rejects(oublierDecommande(p.id), /pas de confirmation/);
+});
+
+test('réponse depuis Suivi : à l\'adresse d\'où la personne a écrit ; coupure en plein envoi, elle ne repart pas toute seule', async () => {
+  const x = { statut: 'repondu', a_repondu: true, objet: 'Votre site', message_ids: ['<m0@exemple>'], date_reponse: dans(-1).toISOString(), reponse_de: 'paul.perso@durand-exemple.fr' };
+  const p = await nouvelle(x);
+  await envoyerReponse(p.id, { texte: 'Bonjour, voici ma réponse complète.' });
+  assert.equal(partis[0].to, 'paul.perso@durand-exemple.fr'); assert.equal(partis[0].inReplyTo, '<m0@exemple>');
+  const f = await db.getProspect(p.id);
+  assert.equal(f.derniere_reponse.texte, 'Bonjour, voici ma réponse complète.'); assert.ok(!f.envoi_en_cours);
+
+  const q = await nouvelle({ ...x, email: 'lea@martin-exemple.fr', reponse_de: null, nom: 'Martin Exemple' });
+  panneMail = Object.assign(new Error('délai dépassé'), { code: 'ETIMEDOUT', incertain: true });
+  await assert.rejects(envoyerReponse(q.id, { texte: 'Bonjour, voici ma réponse complète.' }), (e) => e.status === 502 && /vérifie si la réponse est partie/.test(e.message));
+  panneMail = null;
+  await assert.rejects(envoyerReponse(q.id, { texte: 'Bonjour, voici ma réponse complète.' }), /vient déjà/);
+  assert.equal(partis.length, 1);
+  assert.equal((await db.getProspect(q.id)).envoi_en_cours.type, 'reponse', 'la vérification dans « Envoyés » tranchera');
+
+  // Refus net : rien n'est parti, on peut réessayer tout de suite.
+  const r = await nouvelle({ ...x, email: 'zoe@petit-exemple.fr', reponse_de: null, nom: 'Petit Exemple' });
+  panneMail = Object.assign(new Error('connexion refusée'), { code: 'ECONNREFUSED' });
+  await assert.rejects(envoyerReponse(r.id, { texte: 'Bonjour, voici ma réponse complète.' }));
+  panneMail = null;
+  await envoyerReponse(r.id, { texte: 'Bonjour, voici ma réponse complète.' });
+  assert.equal(partis.length, 2);
 });

@@ -1,5 +1,5 @@
 // Résultats : ce qui marche vraiment, de l'e-mail parti au devis signé. D'abord quoi faire, ensuite les chiffres.
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Spinner, Stat, Empty } from '../ui.jsx';
 
@@ -10,7 +10,7 @@ const OUVRIR = { calls: 'Voir la liste d\'appels', hunt: 'Ouvrir la chasse', aut
 
 // Une seule mesure, une seule couleur : la barre redit le taux écrit à côté. Pas de barre quand il y a trop peu d'envois.
 function Taux({ valeur, max, assez, titre }) {
-  if (!assez) return <span className="small" title={titre}>trop tôt</span>;
+  if (!assez) return <span className="small">trop tôt</span>;
   return <span className="res-taux" title={titre}><span className="res-barre" aria-hidden="true"><i style={{ width: `${max ? (valeur / max) * 100 : 0}%` }} /></span><span className="res-pct">{pct(valeur)}</span></span>;
 }
 
@@ -18,14 +18,15 @@ export default function Results({ notify, go }) {
   const [r, setR] = useState(null);
   const [erreur, setErreur] = useState(null);
   const [critere, setCritere] = useState('secteur');
-  useEffect(() => { api.get('/resultats').then(setR).catch((e) => { setErreur(e.message); notify(e.message, true); }); }, [notify]);
+  const charger = useCallback(() => { setErreur(null); api.get('/resultats').then(setR).catch((e) => setErreur(e.message)); }, []);
+  useEffect(() => { charger(); }, [charger]);
   const [envoi, setEnvoi] = useState(false);
   const raccourcir = async () => {
     setEnvoi(true);
     try { const x = await api.post('/file/raccourcir'); setR((v) => ({ ...v, longs: { ...v.longs, encours: true } })); notify(`${x.n > 1 ? `${x.n} messages sont` : 'Un message est'} en cours de réécriture : quelques minutes`); }
     catch (e) { notify(e.message, true); } finally { setEnvoi(false); }
   };
-  if (erreur) return <div className="notice">{erreur}</div>;
+  if (erreur) return <div className="notice row between"><span>{erreur}</span><button className="btn sm" onClick={charger}>Réessayer</button></div>;
   if (!r) return <Spinner />;
   const c = r.criteres.find((x) => x.id === critere) || r.criteres[0];
   const max = Math.max(0, ...c.lignes.filter((l) => l.assez).map((l) => l.taux));
@@ -37,7 +38,7 @@ export default function Results({ notify, go }) {
         <p className="subtitle" style={{ margin: 0 }}>De l'e-mail parti au devis signé, et quoi faire ensuite.</p>
       </div>
 
-      {!t.partis && !r.appels.total ? <Empty>Rien n'est encore parti : les résultats s'afficheront après les premiers envois.</Empty> : (
+      {!t.partis && !r.appels.total && !r.demandes && !r.origines.length ? <Empty>Rien n'est encore parti : les résultats s'afficheront après les premiers envois.</Empty> : (
         <>
           {r.conseils.length > 0 && (
             <div className="card">
@@ -67,6 +68,17 @@ export default function Results({ notify, go }) {
             <Stat label="RDV pris" value={nb(t.rdv)} />
             <Stat label="Devis signés" value={nb(t.signes)} tone={t.signes ? 'green' : ''} />
           </div>
+
+          {r.origines.length > 0 && (
+            <div className="card">
+              <h2 className="res-titre">D'où viennent les rendez-vous et les clients ?</h2>
+              <table className="res-table">
+                <thead><tr><th scope="col">Moyen</th><th scope="col">Contactés</th><th scope="col">RDV</th><th scope="col">Devis</th><th scope="col">Signés</th></tr></thead>
+                <tbody>{r.origines.map((o) => <tr key={o.id}><th scope="row">{o.nom}</th><td>{o.id === 'autre' ? '' : nb(o.contactes)}</td><td>{nb(o.rdv)}</td><td>{nb(o.devis)}</td><td>{nb(o.signes)}</td></tr>)}</tbody>
+              </table>
+              <p className="small" style={{ margin: '12px 0 0' }}>Chaque rendez-vous est compté une fois, pour le dernier geste qui l'a obtenu : un e-mail suivi d'un appel qui décroche le RDV compte pour l'appel.</p>
+            </div>
+          )}
 
           <div className="card">
             <div className="row between" style={{ marginBottom: 14 }}>

@@ -24,6 +24,7 @@ import * as telephone from './telephone.js';
 import * as accueil from './accueil.js';
 import { envoyerReponse, questionDe } from './reponse.js';
 import * as visites from './visites.js';
+import * as rdv from './rdv.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
@@ -325,6 +326,7 @@ route('POST', '/file/raccourcir', async () => { const r = await (await import('.
 route('GET', '/telephone', () => telephone.vue());
 route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
 route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));
+route('POST', '/prospects/:id/rdv/decommander', async ({ params, body }) => fiche(await (body.ignorer ? rdv.oublierDecommande(params.id) : rdv.decommander(params.id))));
 route('POST', '/prospects/:id/appel/annuler', async ({ params, body }) => fiche(await telephone.annulerAppel(params.id, body)));
 // « Envoyez-moi ça par e-mail » : le message relu à l'écran part tout de suite.
 route('POST', '/prospects/:id/appel/email', async ({ params, body }) => fiche(await telephone.envoyerSuivi(params.id, body)));
