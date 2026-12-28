@@ -441,3 +441,32 @@ test('ronde d\'Inès : ni le week-end ni un jour férié', async () => {
     assert.equal(!!(await db.getState('supervision')).derniereRonde, attendu, jour);
   }
 });
+
+// ---------- Relecture ----------
+test('un client signé répond à sa confirmation de RDV : lu, il reste client, et son « stop » ne l\'efface pas', async () => {
+  const c = await fiche('Signeo', { statut: 'signe', a_repondu: true, date_envoi: null, message_id: null, ecrit_le: jours(1), message_ids: ['<rdv-signeo@sk-exemple.test>'], rdv_le: jours(-3) });
+  const apres = await fiche('Annulo', { statut: 'a_appeler', date_envoi: null, message_id: null, ecrit_le: jours(1), message_ids: ['<annul-annulo@sk-exemple.test>'] });
+  await releve([recu('contact@signeo-exemple.fr', 'Je ne peux plus jeudi.', { enReponse: '<rdv-signeo@sk-exemple.test>' }), recu('contact@annulo-exemple.fr', 'Pas de souci, rappelez-moi en janvier.', { enReponse: '<annul-annulo@sk-exemple.test>' })]);
+  let f = await db.getProspect(c.id);
+  assert.equal(f.statut, 'signe'); assert.match(f.reponse_extrait, /plus jeudi/);
+  assert.match((await db.getProspect(apres.id)).reponse_extrait, /rappelez-moi/);
+  const q = (await questions()).find((x) => x.ref === c.id);
+  assert.match(q.titre, /\(client\)/); assert.ok(!q.options.some((o) => o.id === 'refus'));
+  await ines.repondre(q.id, { choix: 'rdv' }); assert.equal((await db.getProspect(c.id)).statut, 'signe', '« RDV pris » ne refait pas d\'un client un prospect');
+  await releve([recu('contact@signeo-exemple.fr', 'STOP', { enReponse: '<rdv-signeo@sk-exemple.test>' })]);
+  f = await db.getProspect(c.id); assert.equal(f.statut, 'signe'); assert.ok(await db.isOpposed('contact@signeo-exemple.fr'));
+});
+
+test('vieux message découvert à la première lecture, ou fiche que tu avais écartée : Inès demande, elle n\'envoie pas seule', async () => {
+  const c = await import('./calendrier.js');
+  const vieux = await fiche('Vieillo', { date_envoi: jours(30) }); const ecartee = await fiche('Ecarto', { statut: 'ecarte' }); const neuve = await fiche('Recento');
+  avecIA({ intention: 'interesse', reponse: BONNE, prochaine_etape: '' });
+  await releve([
+    recu('contact@vieillo-exemple.fr', 'Oui, cela m\'intéresse, dites-m\'en plus.', { date: jours(12), enReponse: '<premier-vieillo@sk-exemple.test>' }),
+    recu('contact@ecarto-exemple.fr', 'Oui, cela m\'intéresse, dites-m\'en plus.', { enReponse: '<premier-ecarto@sk-exemple.test>' }),
+    recu('contact@recento-exemple.fr', 'Oui, cela m\'intéresse, dites-m\'en plus.', { enReponse: '<premier-recento@sk-exemple.test>' }),
+  ]);
+  const q = Object.fromEntries((await questions()).map((x) => [x.ref, x]));
+  assert.ok(q[vieux.id] && !q[vieux.id].auto_at); assert.ok(q[ecartee.id] && !q[ecartee.id].auto_at);
+  assert.ok(q[neuve.id].auto_at, 'une réponse du jour, elle, part toujours seule');
+});

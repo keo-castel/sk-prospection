@@ -206,3 +206,51 @@ test('rattachée à une fiche existante : l\'appel et le rendez-vous notés entr
   const p = await db.getProspect(deja.id);
   assert.deepEqual([p.statut, p.rdv_le, p.appels.length, p.appels[0].notes], ['rdv', rdv_le, 1, 'veut un devis']);
 });
+
+// ---------- Relecture : deux fiches pour la même entreprise ----------
+const registreDe = (siren, nom) => () => ({ results: [{ siren, nom_complet: nom, nom_raison_sociale: nom, dirigeants: [], siege: { siret: `${siren}00011`, activite_principale: '43.22A', code_postal: '27200', libelle_commune: 'VERNON', departement: '27' } }] });
+
+test('fiche ajoutée à la main puis rattachée : elle est rangée, un seul rendez-vous reste', async () => {
+  const deja = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'envoye', date_envoi: '2026-12-10T09:00:00Z' });
+  const main = await db.addProspect({ nom: 'Durand Toiture', email: 'paul@durand-exemple.fr', statut: 'a_appeler', source: 'manuel' });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-g')); assert.equal(id, main.id);
+  const rdv_le = new Date(Date.now() + 4 * 86400_000).toISOString();
+  await noterAppel(id, { resultat: 'rdv', rdv_le, confirmer: true });
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  const [a, b] = [await db.getProspect(deja.id), await db.getProspect(main.id)];
+  assert.deepEqual([a.statut, a.rdv_le, a.rdv_confirmer], ['rdv', rdv_le, true]);
+  assert.deepEqual([b.statut, b.rdv_le, b.rdv_confirmer, b.demande_site], ['ecarte', null, null, null]);
+  assert.match(b.raison_ecart, /Même entreprise/);
+});
+
+test('rendez-vous pris sur la nouvelle fiche d\'un client : il n\'est pas perdu, et l\'ancien horaire confirmé est remplacé', async () => {
+  const [ancien, rdv_le] = [3, 5].map((n) => new Date(Date.now() + n * 86400_000).toISOString());
+  const client = await signataire({ nom: 'Durand Toiture', siren: '900000033', rdv_le: ancien, rdv_confirme: { le: ancien, mode: 'visio' } });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-h'));
+  await noterAppel(id, { resultat: 'rdv', rdv_le, rdv_mode: 'visio', confirmer: true });
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  const c = await db.getProspect(client.id);
+  assert.deepEqual([c.statut, c.rdv_le, c.rdv_remplace, c.rdv_confirmer], ['signe', rdv_le, ancien, true]);
+});
+
+test('devis déjà fait sur la fiche de la demande : elle continue, l\'autre sort de la prospection', async () => {
+  const autre = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'relance', date_envoi: '2026-12-10T09:00:00Z' });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-i'));
+  await db.updateProspect(id, { statut: 'devis' });
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  assert.equal((await db.getProspect(id)).statut, 'devis');
+  assert.equal((await db.getProspect(autre.id)).statut, 'ecarte');
+});
+
+test('accusé en attente pendant le rattachement : il suit la demande, et seul un vrai envoi est compté', async () => {
+  const deja = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'ecarte' });
+  panneMail = Object.assign(new Error('connexion refusée'), { code: 'ECONNREFUSED' });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-j'));
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  assert.equal(await db.getProspect(id), null);
+  panneMail = null;
+  assert.equal(await reprendreAlertes(), 2);
+  assert.ok((await db.getProspect(deja.id)).demande_site.accuse);
+  await db.setState('alertes', { attente: [{ id: 'x', essais: 1, accuse: 'inconnue' }] }); await db.unlock('alertes');
+  assert.equal(await reprendreAlertes(), 0, 'fiche disparue : rien n\'est parti, rien n\'est compté');
+});

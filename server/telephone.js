@@ -66,7 +66,7 @@ export async function fileAppels({ now = new Date() } = {}) {
 // ---------- Compte rendu d'un appel ----------
 // Pendant l'appel, l'entreprise a pu demander à ne plus être contactée (bouton de l'aperçu, réponse « stop ») : ni le
 // compte rendu ni l'e-mail promis ne la remettent dans le circuit. Sans opposition, « stop » n'est qu'une fin de séquence.
-async function verifierOpposition(p) {
+export async function verifierOpposition(p) {
   if (p.statut === 'stop' && p.email && (await db.isOpposed(p.email))) throw fail(409, `${p.nom} ne veut plus être contacté : la fiche est fermée`);
 }
 export const RESULTATS = ['rdv', 'rappeler', 'injoignable', 'pas_interesse', 'mauvais_numero', 'email'];
@@ -105,12 +105,24 @@ export function champsRdv(p, { rdv_le: rdv = null, rdv_mode: mode = null, confir
   const ecrit = p.rdv_confirme || p.rdv_a_decommander || null;
   const deja = !!le && ecrit?.le === le && (ecrit.mode ?? vers) === vers;
   return {
-    statut: ['devis', 'signe'].includes(p.statut) ? p.statut : 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rdv_mode: vers, rdv_origine: origine, rdv_essais: 0,
+    statut: ['devis', 'signe'].includes(p.statut) ? p.statut : 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rappel_le: null, rdv_mode: vers, rdv_origine: origine, rdv_essais: 0,
     // Un autre horaire avait déjà été confirmé par écrit : la nouvelle confirmation dira qu'elle le remplace.
     rdv_remplace: ecrit && ecrit.le !== le && new Date(ecrit.le) > now ? ecrit.le : null, rdv_confirme: deja ? ecrit : null, rdv_a_decommander: null,
     rdv_confirmer: !!(confirmer && le && !deja && (a || (p.email && !p.bounce))),
-    ...(a && a !== p.email ? { email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], bounce: false, adresse_hors: null } : {}),
+    ...(a ? adresseDonnee(p, a, 'appel') : {}),
   };
+}
+// Adresse donnée de vive voix : même si c'est celle qui nous était revenue, la personne vient de la confirmer.
+export const adresseDonnee = (p, a, source) => ({ ...(a !== p.email ? { email: a, email_source: source, emails: [...new Set([a, ...(p.emails || [])])] } : {}), bounce: false, adresse_hors: null });
+
+// Date d'un RDV posée ou changée depuis Suivi : mêmes règles qu'au téléphone (une confirmation déjà partie est remplacée).
+export async function poserRdv(id, corps = {}, { now = new Date() } = {}) {
+  const p = await db.getProspect(id);
+  if (!p) throw fail(404, 'Fiche introuvable');
+  if (!corps.rdv_le) throw fail(400, 'Choisis la date et l\'heure du RDV');
+  await verifierOpposition(p);
+  const le = dateValide(corps.rdv_le, now);
+  return db.updateProspect(id, (cur) => champsRdv(cur, { rdv_mode: cur.rdv_mode, ...corps, rdv_le: le, origine: cur.rdv_origine || 'suivi' }, now), `RDV noté pour le ${jourFr(le)} à ${heureFr(le)}`);
 }
 // Ce que le compte rendu va changer sur la fiche, gardé avec l'appel ou la visite : « Annuler » remet tout comme avant. Un
 // champ qui a encore changé depuis (une réponse reçue entre-temps, par exemple) n'est pas remis en arrière.
@@ -121,10 +133,14 @@ export const memoire = (p, patch) => {
 const pareil = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 export const restaurer = (cur, { avant = {}, pose = null }) => Object.fromEntries(Object.entries(avant).filter(([k]) => !pose || pareil(cur[k], pose[k])));
 export const sansMemoire = ({ avant, pose, ...x }) => x;
+// Pendant qu'on écrit le compte rendu, la fiche a changé (un « stop » lu à l'instant, l'autre téléphone) : on refait le
+// calcul sur la nouvelle, au lieu d'écraser ce qui vient d'arriver.
+const reperes = (p) => [p.statut, p.email, !!p.bounce, p.rdv_le, p.rdv_confirme, p.rappel_le, p.telephone, (p.appels || []).length, (p.visites || []).length];
+export const aBouge = (avant, cur) => !pareil(reperes(avant), reperes(cur));
 
 // cle : identifiant tiré par le téléphone pour ce compte rendu. S'il est renvoyé après une coupure de réseau alors que
 // le premier envoi était bien arrivé, il n'est pas compté deux fois. fait_le : l'heure du vrai appel.
-export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '', telephone = '', cle = '', fait_le: fait = null } = {}, { now = new Date() } = {}) {
+export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '', telephone = '', cle = '', fait_le: fait = null } = {}, { now = new Date(), essai = 0 } = {}) {
   if (!RESULTATS.includes(resultat) || resultat === 'email') throw fail(400, "Résultat d'appel inconnu");
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
@@ -134,7 +150,8 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
   if (dernier && dernier.resultat === resultat && now - new Date(dernier.date) < 5000) return p;
   if (resultat !== 'pas_interesse') await verifierOpposition(p);
   const heure = fait && new Date(fait) <= now && now - new Date(fait) < 2 * JOUR ? new Date(fait).toISOString() : now.toISOString();
-  const appel = { date: heure, resultat, notes: String(notes || '').slice(0, 4000), statut_avant: p.statut, ...(cle ? { cle: String(cle).slice(0, 60) } : {}) };
+  // recu : quand le QG l'a appris. Sans réseau, c'est bien après l'appel, et c'est de là que court le délai pour annuler.
+  const appel = { date: heure, ...(heure !== now.toISOString() ? { recu: now.toISOString() } : {}), resultat, notes: String(notes || '').slice(0, 4000), statut_avant: p.statut, ...(cle ? { cle: String(cle).slice(0, 60) } : {}) };
   const acquis = etapeAcquise(p, now);
   let patch = { rappel_le: null };
   let action;
@@ -161,7 +178,9 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
     }
   } else if (resultat === 'pas_interesse') {
     // Un client qui dit non à une nouvelle idée reste un client. Un rendez-vous refusé, lui, tombe.
-    patch = ['devis', 'signe'].includes(p.statut) ? patch : { ...patch, statut: 'refuse', rdv_confirmer: false };
+    // Et s'il a demandé par écrit à ne plus rien recevoir, c'est ce « stop » qui reste.
+    const arrete = p.statut === 'stop' && !p.fin_sequence;
+    patch = ['devis', 'signe'].includes(p.statut) ? patch : { ...patch, statut: arrete ? 'stop' : 'refuse', rdv_confirmer: false };
     action = 'Appel : pas intéressé';
   } else {
     // Mauvais numéro : on passe au suivant, ou au numéro donné par la personne.
@@ -174,16 +193,32 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
   }
   // Un seul appel s'annule, le dernier : les précédents n'ont plus besoin de leur « avant ».
   const appels = [...(p.appels || []).map(sansMemoire), { ...appel, ...memoire(p, patch) }];
-  const apres = await db.updateProspect(p.id, { ...patch, appels }, `${action}${notes ? ` · ${String(notes).slice(0, 160)}` : ''}`);
+  let bouge = false;
+  const apres = await db.updateProspect(p.id, (cur) => { bouge = aBouge(p, cur); return bouge ? null : { ...patch, appels }; }, `${action}${notes ? ` · ${String(notes).slice(0, 160)}` : ''}`);
+  if (bouge) {
+    if (essai >= 4) throw fail(409, 'La fiche vient de changer : réessaie');
+    return noterAppel(id, { resultat, notes, rappel_le: rappel, rdv_le: rdv, rdv_mode: mode, confirmer, email, telephone, cle, fait_le: fait }, { now, essai: essai + 1 });
+  }
   await db.countSend('appel').catch(() => {});
   if (['rdv', 'rappeler', 'pas_interesse'].includes(resultat)) await db.countSend('appel_joint').catch(() => {});
   if (resultat === 'rdv') { await db.countSend('appel_rdv').catch(() => {}); await db.activity('standardiste', `📅 RDV pris avec ${p.nom} !`); }
   return apres;
 }
 
-// Rendez-vous annulé alors que sa confirmation écrite est déjà partie : la personne croit avoir rendez-vous. On le note, et
-// l'écran propose de lui envoyer un mot (voir rdv.js, decommander).
-export const aDecommander = (p) => (p.rdv_le && p.rdv_confirme?.le === p.rdv_le ? { rdv_a_decommander: { ...p.rdv_confirme, email: p.email }, rdv_confirme: null } : {});
+// Compte rendu annulé alors qu'une confirmation écrite est déjà partie. remis : ce que l'annulation remet en place.
+//  - le rendez-vous confirmé tient toujours (noté deux fois) : rien à dire à la personne ;
+//  - la fiche revient à un autre horaire : une nouvelle confirmation part, elle remplace la mauvaise ;
+//  - plus de rendez-vous : la personne croit en avoir un. L'écran propose de lui envoyer un mot (rdv.js, decommander).
+export function suiteAnnulation(cur, remis, now = new Date()) {
+  const ecrit = cur.rdv_confirme;
+  if (!ecrit?.le || new Date(ecrit.le) <= now) return {};
+  const f = { ...cur, ...remis };
+  if (!['rdv', 'devis', 'signe'].includes(f.statut) || !f.rdv_le || new Date(f.rdv_le) <= now) return { rdv_a_decommander: { ...ecrit, email: cur.email }, rdv_confirme: null };
+  if (f.rdv_le === ecrit.le && (ecrit.mode ?? f.rdv_mode ?? null) === (f.rdv_mode ?? null)) return { rdv_confirme: ecrit, rdv_confirmer: false };
+  return { rdv_confirme: null, rdv_remplace: f.rdv_le === ecrit.le ? null : ecrit.le, rdv_confirmer: true, rdv_essais: 0, rdv_note_le: now.toISOString(), email: cur.email, bounce: !!cur.bounce };
+}
+// Dernier geste noté il y a moins d'un quart d'heure ? Compté depuis que le QG l'a reçu.
+export const recent = (x, now = Date.now()) => now - new Date(x.recu || x.date) <= 15 * 60_000;
 
 // Dernier compte rendu annulé (mauvais bouton) : la fiche revient comme avant l'appel.
 export async function annulerAppel(id, { cle = '' } = {}) {
@@ -191,7 +226,7 @@ export async function annulerAppel(id, { cle = '' } = {}) {
   const dernier = (p?.appels || []).at(-1);
   // Un autre appel a été noté depuis (l'autre téléphone, par exemple) : ce n'est pas celui-là qu'on veut effacer.
   if (cle && dernier?.cle !== cle) throw fail(409, "Il n'y a pas d'appel récent à annuler");
-  if (!dernier?.statut_avant || Date.now() - new Date(dernier.date) > 15 * 60_000) throw fail(409, "Il n'y a pas d'appel récent à annuler");
+  if (!dernier?.statut_avant || !recent(dernier)) throw fail(409, "Il n'y a pas d'appel récent à annuler");
   if (dernier.resultat === 'email') throw fail(409, "L'e-mail est déjà parti : rien à annuler");
   await verifierOpposition(p);
   const defait = (cur) => (dernier.avant ? restaurer(cur, dernier) : {
@@ -199,9 +234,10 @@ export async function annulerAppel(id, { cle = '' } = {}) {
     ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (cur.injoignable || 1) - 1) } : {}),
     ...(dernier.resultat === 'rdv' ? { rdv_le: null, rdv_confirmer: false, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
   });
-  return db.updateProspect(p.id, (cur) => ({
-    ...defait(cur), appels: (cur.appels || []).filter((a) => a.date !== dernier.date), ...(dernier.resultat === 'rdv' ? aDecommander(cur) : {}),
-  }), 'Appel annulé (erreur de bouton)');
+  return db.updateProspect(p.id, (cur) => {
+    const remis = defait(cur);
+    return { ...remis, appels: (cur.appels || []).filter((a) => a.date !== dernier.date), ...(dernier.resultat === 'rdv' ? suiteAnnulation(cur, remis) : {}) };
+  }, 'Appel annulé (erreur de bouton)');
 }
 
 export async function compteurs() {
@@ -281,9 +317,11 @@ export async function envoyerSuivi(id, { email = '', objet = '', message = '', n
   await db.countSend('appel').catch(() => {});
   await db.countSend('appel_joint').catch(() => {});
   const garde = ['repondu', 'rdv', 'devis', 'signe'].includes(p.statut);
+  // Le premier e-mail de prospection (texte, adresse, date) reste compté dans Résultats, tel qu'il était.
+  const prospection = p.date_envoi && !p.apres_appel ? { prospection: { date_envoi: p.date_envoi, email: p.email || null, email_source: p.email_source || null, message: p.message || null, besoin_principal: p.besoin_principal || null, bounce: !!(p.bounce || p.rebond_corrige) } } : {};
   // Nouveau départ avec la bonne adresse : les relances suivront ce message, et les réponses y seront rattachées.
   const apres = await db.updateProspect(p.id, {
-    email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], canal: 'email', objet: String(objet).trim(), message: String(message), message_ia: String(message),
+    ...prospection, email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], canal: 'email', objet: String(objet).trim(), message: String(message), message_ia: String(message),
     statut: garde ? p.statut : 'envoye', date_envoi: now.toISOString(), message_id: r.messageId, boite: r.boite, relances: [], bounce: false, rebond_corrige: false, adresse_hors: null, erreur: null, fin_sequence: false, apres_appel: true,
     rappel_le: garde ? instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString() : null, injoignable: 0,
     appels: [...(p.appels || []), { date: now.toISOString(), resultat: 'email', notes: String(notes || '').slice(0, 4000), statut_avant: p.statut }],

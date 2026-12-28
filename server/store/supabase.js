@@ -61,6 +61,7 @@ export function createSupabaseStore({ url, key }) {
     if (f.envoye === false) query = query.is('date_envoi', null);
     if (f.envoye_avant) query = query.lte('date_envoi', f.envoye_avant);
     if (f.envoye_apres) query = query.gte('date_envoi', f.envoye_apres);
+    if (f.ecrit_apres) query = query.gte('data->>ecrit_le', f.ecrit_apres); // confirmation de RDV, accusé de réception
     if (f.siren) query = query.in('siren', arr(f.siren));
     if (f.email) query = query.eq('email', f.email.toLowerCase());
     if (f.email_domain) query = query.ilike('email', `%@${clean(f.email_domain)}`);

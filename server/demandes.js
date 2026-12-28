@@ -189,8 +189,18 @@ export async function completerDemande(id) {
   if (autre) {
     const neuve = await db.getProspect(p.id);
     if (!neuve) return null;
+    // Déjà un devis ou un client sur cette fiche : c'est elle qui continue. L'autre sort de la prospection, pour ne pas
+    // relancer comme un inconnu quelqu'un avec qui on travaille.
+    if (['devis', 'signe'].includes(neuve.statut)) {
+      await db.updateProspect(autre.id, (cur) => (AVANCEES.includes(cur.statut) ? null : doublonDe(neuve)), `Même entreprise que « ${neuve.nom} » : la suite est sur l'autre fiche`);
+      return neuve;
+    }
     const q = await db.updateProspect(autre.id, (cur) => rattacher(cur, neuve), 'A rempli le formulaire de notre site');
-    if (neuve.source === 'site' && !(await db.getProspect(p.id))?.brief_appel) await db.deleteProspect(p.id);
+    // Une fiche qui existait avant la demande n'est pas effacée : elle est rangée, sans rendez-vous ni rappel (ils sont sur l'autre).
+    if (neuve.source === 'site' && !neuve.brief_appel) await db.deleteProspect(p.id);
+    else await db.updateProspect(p.id, doublonDe(q), `Même entreprise que « ${q.nom} » : la suite est sur l'autre fiche`);
+    // Accusé de réception encore en attente (boîte en panne) : il suit la demande.
+    await db.setState('alertes', (st) => ({ attente: (st.attente || []).map((x) => (x.accuse === p.id ? { ...x, accuse: q.id } : x)) }));
     return q;
   }
   const { telephone, email, phones, emails, ...reste } = c;
@@ -199,6 +209,19 @@ export async function completerDemande(id) {
 }
 // Ce qui s'est passé sur la fiche neuve (appels, rendez-vous, rappel, e-mails) suit la demande sur l'ancienne.
 const parDate = (a, b) => String(a.date).localeCompare(String(b.date));
+const CHAMPS_RDV = ['rdv_le', 'rdv_mode', 'rdv_confirmer', 'rdv_confirme', 'rdv_note_le', 'rdv_origine', 'rdv_rappele', 'rdv_remplace', 'rdv_essais', 'rdv_a_decommander'];
+const doublonDe = (p) => ({ statut: 'ecarte', raison_ecart: `Même entreprise que « ${p.nom} »`, demande_site: null, rappel_le: null, rappel_demande: null, ines_vu: true, ...Object.fromEntries(CHAMPS_RDV.map((k) => [k, null])) });
+// Le rendez-vous pris à l'instant est le bon, même chez un client. S'il en avait un autre, déjà confirmé par écrit, la
+// personne doit l'apprendre : dans la confirmation si elle n'est pas encore partie, sinon par un mot à part.
+function rdvRattache(cur, neuve, now = new Date()) {
+  if (!neuve.rdv_le && !neuve.rdv_a_decommander) return {};
+  const ancien = cur.rdv_confirme && new Date(cur.rdv_confirme.le) > now && cur.rdv_confirme.le !== neuve.rdv_le ? cur.rdv_confirme : null;
+  return {
+    ...Object.fromEntries(CHAMPS_RDV.filter((k) => neuve.rdv_le || k === 'rdv_a_decommander').map((k) => [k, neuve[k] ?? null])),
+    ...(ancien && neuve.rdv_confirmer ? { rdv_remplace: ancien.le } : {}),
+    ...(ancien && neuve.rdv_confirme ? { rdv_a_decommander: { ...ancien, email: cur.email } } : {}),
+  };
+}
 function rattacher(cur, neuve) {
   const base = fiche(cur, neuve.demande_site);
   const nu = ({ avant, ...x }) => x; // l'ancienne fiche ne peut pas revenir à l'état de la neuve
@@ -210,6 +233,6 @@ function rattacher(cur, neuve) {
     ...(neuve.visites?.length ? { visites: [...(cur.visites || []), ...neuve.visites].map(nu).sort(parDate) } : {}),
     ...(bouge && !AVANCEES.includes(cur.statut) ? { statut: neuve.statut, raison_ecart: neuve.raison_ecart || null, injoignable: neuve.injoignable || 0 } : {}),
     ...(neuve.rappel_le ? { rappel_le: neuve.rappel_le } : {}), ...(neuve.suite_le ? { suite_le: neuve.suite_le } : {}),
-    ...(neuve.rdv_le && !['devis', 'signe'].includes(cur.statut) ? Object.fromEntries(['rdv_le', 'rdv_mode', 'rdv_confirmer', 'rdv_confirme', 'rdv_note_le', 'rdv_origine', 'rdv_rappele'].map((k) => [k, neuve[k] ?? null])) : {}),
+    ...rdvRattache(cur, neuve),
   };
 }

@@ -107,7 +107,7 @@ test('opposition reçue pendant l\'appel : ni le compte rendu ni l\'e-mail promi
   await assert.rejects(tel.annulerAppel(id), /ne veut plus être contacté/);
   assert.equal((await db.getProspect(id)).statut, 'stop');
   await tel.noterAppel(id, { resultat: 'pas_interesse' });
-  assert.equal((await db.getProspect(id)).statut, 'refuse');
+  assert.equal((await db.getProspect(id)).statut, 'stop', 'le « stop » reste, il est plus fort que « pas intéressé »');
 });
 
 test('e-mail promis : une seule adresse, sans séparateur ni second destinataire', async () => {

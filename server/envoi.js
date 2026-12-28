@@ -15,7 +15,7 @@ const attendre = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 // Écriture en base juste après un envoi : la perdre ferait croire que rien n'est parti. On insiste quelques secondes.
 export const ATTENTES = { ms: [500, 2000, 5000] };
-async function insister(fn) {
+export async function insister(fn) {
   for (const ms of [...ATTENTES.ms, null]) {
     try { return await fn(); } catch (err) {
       if (err.status === 404 || ms === null) throw err;

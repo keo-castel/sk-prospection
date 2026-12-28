@@ -199,3 +199,95 @@ test('réponse depuis Suivi : à l\'adresse d\'où la personne a écrit ; coupur
   await envoyerReponse(r.id, { texte: 'Bonjour, voici ma réponse complète.' });
   assert.equal(partis.length, 2);
 });
+
+// ---------- Relecture : ce qui se passe quand la confirmation est déjà partie ----------
+const J5 = '2027-01-05T09:00:00.000Z';
+const confirmeAu = async (rdv_le, x = {}) => { const p = await nouvelle(x); const now = new Date(Date.now() - 30_000); await noterAppel(p.id, { resultat: 'rdv', rdv_le, rdv_mode: 'sur_place', confirmer: true }, { now }); await suivreRdv({ now: new Date(Date.now() + 5 * 60_000) }); return p; };
+const jourJ = (j, h = 9) => { const d = new Date(Date.now() + j * 86400_000); d.setUTCHours(h, 0, 0, 0); return d.toISOString(); };
+
+test('même RDV noté deux fois, le doublon annulé : le vrai rendez-vous tient toujours, personne n\'est décommandé', async () => {
+  const le = jourJ(6); const p = await confirmeAu(le);
+  assert.equal(partis.length, 1);
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: le, rdv_mode: 'sur_place', confirmer: true }, { now: new Date(Date.now() + 10_000) });
+  await annulerAppel(p.id);
+  const f = await db.getProspect(p.id);
+  assert.deepEqual([f.statut, f.rdv_le, f.rdv_confirme?.le, f.rdv_a_decommander ?? null, f.rdv_confirmer], ['rdv', le, le, null, false]);
+  await suivreRdv({ now: new Date(Date.now() + 30 * 60_000) });
+  assert.equal(partis.length, 1);
+});
+
+test('RDV déplacé par erreur, nouvel horaire déjà confirmé, puis annulé : la bonne heure est reconfirmée', async () => {
+  const [a, b] = [jourJ(6), jourJ(7)]; const p = await confirmeAu(a);
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: b, rdv_mode: 'sur_place', confirmer: true }, { now: new Date(Date.now() + 6 * 60_000) });
+  await db.unlock(`rdv:${p.id}`); await suivreRdv({ now: new Date(Date.now() + 11 * 60_000) });
+  assert.equal(partis.length, 2);
+  await annulerAppel(p.id);
+  let f = await db.getProspect(p.id);
+  assert.deepEqual([f.rdv_le, f.rdv_remplace, f.rdv_confirmer, f.rdv_a_decommander ?? null], [a, b, true, null]);
+  await db.unlock(`rdv:${p.id}`); await suivreRdv({ now: new Date(Date.now() + 6 * 60_000) });
+  assert.equal(partis.length, 3); assert.match(partis[2].text, /nouvel horaire[\s\S]*Il remplace celui du/);
+  f = await db.getProspect(p.id); assert.equal(f.rdv_confirme.le, a);
+});
+
+test('adresse revenue en erreur, mais redonnée au téléphone : la confirmation part', async () => {
+  const p = await nouvelle({ bounce: true });
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: J5, rdv_mode: 'visio', confirmer: true, email: 'paul@durand-exemple.fr' }, { now: t('2026-12-29T09:00:00Z') });
+  assert.deepEqual([(await db.getProspect(p.id)).bounce, (await db.getProspect(p.id)).rdv_confirmer], [false, true]);
+  assert.equal((await suivreRdv({ now: t('2026-12-29T09:06:00Z') })).confirmes, 1);
+});
+
+test('confirmation impossible : l\'équipe est prévenue, au lieu de croire que c\'est fait', async () => {
+  const p = await nouvelle(); await db.addOpposition('paul@durand-exemple.fr');
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: J5, confirmer: true }, { now: t('2026-12-29T09:00:00Z') });
+  await suivreRdv({ now: t('2026-12-29T09:06:00Z') });
+  assert.equal(partis.length, 0);
+  assert.ok((await db.journal(20)).some((l) => /pas confirmé par écrit .*préviens la personne/.test(l.msg)));
+});
+
+test('compte rendu gardé sans réseau : on peut l\'annuler un quart d\'heure après sa réception ; trop tard pour confirmer, on le dit', async () => {
+  const p = await nouvelle({ rappel_le: '2026-12-20T09:00:00Z' });
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: jourJ(6), confirmer: true, fait_le: new Date(Date.now() - 3 * 3600_000).toISOString() });
+  assert.equal((await db.getProspect(p.id)).rappel_le, null, 'un RDV pris efface le rappel prévu');
+  await annulerAppel(p.id);
+  assert.equal((await db.getProspect(p.id)).statut, 'a_appeler');
+  const q = await nouvelle();
+  await noterAppel(q.id, { resultat: 'rdv', rdv_le: '2026-12-29T10:00:00Z', confirmer: true, fait_le: '2026-12-29T08:00:00Z' }, { now: t('2026-12-29T10:30:00Z') });
+  await suivreRdv({ now: t('2026-12-29T10:40:00Z') });
+  assert.equal(partis.length, 0);
+  assert.equal((await db.getProspect(q.id)).rdv_confirmer, false);
+  assert.ok((await db.journal(20)).some((l) => /n'a pas pu être confirmé par écrit avant l'heure/.test(l.msg)));
+});
+
+test('base coupée juste après l\'envoi : ce n\'est pas un échec, rien ne repart', async () => {
+  const { ATTENTES } = await import('./envoi.js'); const avant = ATTENTES.ms; ATTENTES.ms = [];
+  const p = await confirmeAu(jourJ(6));
+  await annulerAppel(p.id);
+  const vrai = db.store(); const lent = { ...vrai, pUpdate: async () => { throw new Error('base coupée'); } };
+  db.useStore(lent);
+  await assert.rejects(decommander(p.id), /base coupée/);
+  db.useStore(vrai); ATTENTES.ms = avant;
+  assert.equal(partis.length, 2);
+  await assert.rejects(decommander(p.id), /vient déjà de partir/);
+  assert.equal(partis.length, 2, 'un seul message d\'annulation');
+});
+
+test('date changée depuis Suivi : nouvelle confirmation, l\'ancienne est remplacée', async () => {
+  const [a, b] = [jourJ(6), jourJ(8)]; const p = await confirmeAu(a);
+  const { poserRdv } = await import('./telephone.js');
+  await poserRdv(p.id, { rdv_le: b, rdv_mode: 'telephone', confirmer: true, email: 'paul@durand-exemple.fr' });
+  await db.unlock(`rdv:${p.id}`); await suivreRdv({ now: new Date(Date.now() + 6 * 60_000) });
+  assert.equal(partis.length, 2); assert.match(partis[1].text, /Il remplace celui du/);
+  await assert.rejects(poserRdv(p.id, { rdv_le: '2020-01-01T09:00:00Z' }), /déjà passée/);
+  // Premier RDV noté depuis Suivi (réponse écrite) : pas de « merci pour votre temps au téléphone ».
+  const q = await nouvelle({ statut: 'repondu' });
+  await poserRdv(q.id, { rdv_le: a, rdv_mode: 'visio', confirmer: true }); await suivreRdv({ now: new Date(Date.now() + 6 * 60_000) });
+  assert.match(partis[2].text, /Comme convenu, je vous confirme/);
+});
+
+test('un « stop » lu pendant qu\'on écrit le compte rendu n\'est pas écrasé', async () => {
+  const p = await nouvelle(); const vrai = db.store(); let une = true;
+  db.useStore({ ...vrai, pUpdate: async (id, patch, o) => { if (une) { une = false; await vrai.pUpdate(id, { statut: 'stop' }); await db.addOpposition('paul@durand-exemple.fr'); } return vrai.pUpdate(id, patch, o); } });
+  await assert.rejects(noterAppel(p.id, { resultat: 'rappeler' }), /ne veut plus être contacté/);
+  db.useStore(vrai);
+  const f = await db.getProspect(p.id); assert.deepEqual([f.statut, (f.appels || []).length], ['stop', 0]);
+});

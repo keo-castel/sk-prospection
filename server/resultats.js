@@ -31,11 +31,21 @@ function compter(c, p) {
 // D'où vient un rendez-vous, un devis, une signature ? Le dernier geste qui l'a obtenu.
 const avancee = (p) => AVANCEE[p.statut] || (p.rdv_le ? 1 : 0);
 const ORIGINES = [['email', 'E-mails de prospection'], ['appel', 'Appels'], ['visite', 'Visites'], ['site', 'Formulaire du site'], ['autre', 'Autres (ajoutées à la main)']];
-const prospecte = (p) => !!p.date_envoi && p.source !== 'site' && !p.apres_appel;
+const prospecte = (p) => p.source !== 'site' && (p.prospection?.date_envoi || (!p.apres_appel && p.date_envoi) || null);
+// La fiche telle qu'elle était pour l'e-mail de prospection : un e-mail promis au téléphone a pu, depuis, changer
+// l'adresse, le texte et la date. Une réponse venue après cet e-mail-là n'est pas une réponse à la prospection.
+const vueProspection = (p) => {
+  if (!p.prospection?.date_envoi) return p;
+  const avant = (p.reponses || []).filter((r) => r.date < p.date_envoi).at(-1)?.date || null;
+  return { ...p, ...p.prospection, rebonds: null, rebond_corrige: false, date_reponse: avant, a_repondu: !!avant };
+};
 export function origineDe(p) {
   const dernier = (l) => (l || []).filter((x) => x.resultat === 'rdv').at(-1)?.date || '';
   const [a, v] = [dernier(p.appels), dernier(p.visites)];
   if (p.source === 'site') return 'site';
+  // Déjà contactée, puis venue d'elle-même par le formulaire : c'est le site, sauf si le rendez-vous était déjà pris avant.
+  const [venue, ecrit] = [p.demande_site?.date || '', (p.relances || []).at(-1)?.date || p.date_envoi || ''];
+  if (venue && venue > ecrit && !((a || v) && (a > v ? a : v) < venue)) return 'site';
   if (a || v) return a > v ? 'appel' : 'visite';
   if (prospecte(p)) return 'email';
   return p.demande_site ? 'site' : p.appels?.length ? 'appel' : p.visites?.length ? 'visite' : 'autre';
@@ -76,7 +86,7 @@ const CRITERES = [
 // Les fiches → tableaux et conseils. Séparé de la base pour être testé.
 export function analyser(list, { now = new Date(), parJour = 20, approuves = 0, aAppeler = 0 } = {}) {
   // Ni les demandes venues du site, ni les e-mails promis au téléphone : ce ne sont pas des e-mails de prospection.
-  const partis = list.filter(prospecte);
+  const partis = list.filter(prospecte).map(vueProspection);
   const total = partis.reduce(compter, vide());
   // Réponse possible pendant deux semaines : les envois tout récents ne sont pas encore jugés dans les comparaisons.
   const juges = partis.filter((p) => now - new Date(p.date_envoi) > 5 * 86400_000);
@@ -124,9 +134,10 @@ export function analyser(list, { now = new Date(), parJour = 20, approuves = 0, 
   const gagnants = compares.map(({ c, l }) => ({ c, l, reste: { n: base.partis - l.partis, oui: base.interesses - l.interesses } }))
     .filter(({ l, reste }) => l.interesses >= 3 && l.interesses / l.partis >= (2 * reste.oui) / reste.n && chance(l.interesses, l.partis, reste.oui, reste.n) < 0.05 / compares.length);
   for (const { c, l, reste } of gagnants) dire(`${c.label} : « ${l.nom} » intéresse nettement plus que le reste (${l.interesses} intéressés pour ${l.partis} e-mails, contre ${reste.oui} pour ${reste.n}).${c.id === 'secteur' ? ' Mets ce secteur en premier dans la chasse.' : ''}`, c.id === 'secteur' ? 'hunt' : null);
+  // Meilleur créneau contre pire créneau : autant de comparaisons possibles que de paires ordonnées.
   const joignable = appels.creneaux.filter((c) => c.total >= MINI_APPELS).sort((a, b) => pct(b.joints, b.total) - pct(a.joints, a.total));
   const [haut, bas] = [joignable[0], joignable.at(-1)];
-  if (joignable.length > 1 && chance(haut.joints, haut.total, bas.joints, bas.total) < 0.05 / (joignable.length - 1)) dire(`On joint mieux les gens ici : ${haut.nom.toLowerCase()}, ${pct(haut.joints, haut.total)} % des appels (${pct(bas.joints, bas.total)} % ${bas.nom.toLowerCase()}).`, 'calls');
+  if (joignable.length > 1 && chance(haut.joints, haut.total, bas.joints, bas.total) < 0.05 / (joignable.length * (joignable.length - 1))) dire(`On joint mieux les gens ici : ${haut.nom.toLowerCase()}, ${pct(haut.joints, haut.total)} % des appels (${pct(bas.joints, bas.total)} % ${bas.nom.toLowerCase()}).`, 'calls');
   if (approuves && approuves < parJour * 3) dire(`Il reste ${plur(approuves, 'message')} prêt${approuves > 1 ? 's' : ''}, au rythme de ${parJour} par jour : moins de trois jours d'envois. Lance une chasse.`, 'hunt');
   if (!approuves && total.partis) dire("Plus aucun message prêt à partir : lance une chasse ou valide ceux qui attendent.", 'hunt');
   if (base.partis < MINI * 2) dire(`Encore trop peu d'e-mails jugés (${base.partis}) pour comparer les secteurs. Les comparaisons s'allumeront toutes seules à partir de ${MINI} e-mails par groupe.`);

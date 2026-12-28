@@ -201,7 +201,7 @@ test('registre relu tous les quatre mois ; entreprise fermée : elle sort, et so
   // Introuvable n'est pas fermée : on ne conclut rien.
   routes = registre(() => []);
   const d = await db.addProspect({ siren: '900000033', nom: 'D', statut: 'approuve', email: 'd@d-exemple.fr', source: 'chasse' });
-  await verifierRegistre(d); assert.deepEqual([(await db.getProspect(d.id)).statut, (await db.getProspect(d.id)).registre_vu ?? null], ['approuve', null]);
+  await verifierRegistre(d); const lue = await db.getProspect(d.id); assert.deepEqual([lue.statut, lue.fermee ?? null, lue.registre_introuvable, !!lue.registre_vu], ['approuve', null, true, true], 'notée comme lue : pas redemandée tous les jours');
 });
 
 test('rendez-vous pris pendant la lecture du registre : la fiche n\'est pas écartée', async () => {
@@ -259,5 +259,48 @@ test('fiche visitée ou rappelée entre-temps : la recherche de contact n\'y tou
   for (const x of [{ visites: [{ date: '2026-12-20', resultat: 'absent' }] }, { rappel_le: '2027-01-04T09:00:00Z' }, { demande_site: { date: '2026-12-20' } }]) {
     const p = await db.addProspect({ siren: String(900000100 + Math.floor(Math.random() * 800)), nom: 'X', secteur: 'plomberie', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé', source: 'chasse', ...x });
     const n = appels.length; assert.equal(await retrouverContact(p.id), null); assert.equal(appels.length, n);
+  }
+});
+
+// ---------- Relecture : registre en panne, fiche à appeler ----------
+test('registre en panne pendant l\'entretien : ni message préparé, ni fiche notée « vérifiée »', async () => {
+  const p = await db.addProspect({ siren: S, nom: 'Durand Chauffage', secteur: 'plomberie', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé', source: 'chasse' });
+  routes = [[/entreprises-rge-2.*email_eq/, { results: [{ siret: `${S}00012` }] }], [/entreprises-rge-2/, { results: [rge()] }]]; // le registre, lui, ne répond pas
+  assert.equal(await retrouverContact(p.id), null);
+  const q = await db.getProspect(p.id);
+  assert.deepEqual([q.statut, q.registre_vu ?? null, q.email ?? null], ['ecarte', null, null]);
+});
+
+test('envoi : une entreprise jamais lue au registre attend si le registre est en panne ; si elle refuse, rien ne part', async () => {
+  const autopilot = await import('./autopilot.js');
+  const x = { secteur: 'plomberie', canal: 'email', statut: 'approuve', objet: 'Bonjour', message: 'Bonjour', source: 'chasse' };
+  const p = await db.addProspect({ ...x, siren: S, nom: 'Durand', email: 'a@a-exemple.fr', score: 90 });
+  const lue = await db.addProspect({ ...x, siren: '900000025', nom: 'Martin', email: 'b@b-exemple.fr', score: 50, registre_vu: new Date().toISOString() });
+  await db.updateSettings({ dryRun: false, warmup: false });
+  assert.deepEqual(await autopilot.sendFirst(p), { registre: true });
+  assert.equal((await db.getProspect(p.id)).statut, 'approuve', 'elle garde sa place');
+  assert.equal((await autopilot.nextAction()).p.id, lue.id, 'celles déjà lues passent devant pendant une heure');
+  await db.setState('autopilot', { registreKo: null });
+  routes = [[/recherche-entreprises/, { results: [api(S, { opposition_diffusion_commerciale: true })] }]];
+  assert.deepEqual(await autopilot.sendFirst(await db.getProspect(p.id)), { registre: true });
+  assert.equal((await db.getProspect(p.id)).statut, 'ecarte');
+});
+
+test('registre injoignable : l\'entretien s\'arrête tout de suite et le dit', async () => {
+  for (let i = 0; i < 8; i++) await db.addProspect({ siren: `90000010${i}`, nom: `E${i}`, statut: 'approuve', email: `a@e${i}-exemple.fr`, source: 'chasse' });
+  await assert.rejects(entretien({ deadline: Date.now() + 300_000 }), /registre national ne répond pas/);
+  assert.equal(new Set(appels.map((u) => u.match(/q=(\d{9})/)?.[1])).size, 5);
+});
+
+test('entretien coupé en route : relancé dans la journée, trois fois au plus', async () => {
+  const autopilot = await import('./autopilot.js');
+  const { localParts, apresJoursOuvres, instant } = await import('./calendrier.js');
+  const ymd = apresJoursOuvres(localParts(new Date()).ymd, 1);
+  const enFile = () => db.jobsPending('entretien');
+  for (let i = 1; i <= 4; i++) {
+    await db.unlock('entretien');
+    await autopilot.routines({ now: instant(ymd, 9, i * 10) }).catch(() => {});
+    assert.equal(await enFile(), i <= 3 ? 1 : 0, `passage ${i}`);
+    const j = i <= 3 && await db.claimJob(); if (j) await db.jobDone(j.id, 'coupé');
   }
 });

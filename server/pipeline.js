@@ -2,6 +2,7 @@
 // Chasse : l'annuaire donne les entreprises, elles entrent dans une file de travail (jobs) que le worker vide
 // (fonction Netlify en arrière-plan, ou boucle locale), 3 entreprises à la fois.
 import * as db from './db.js';
+import { localParts } from './calendrier.js';
 import { searchCompanies, resolveZone, getCompany, lireRegistre } from './sirene.js';
 import { auditSite, rankEmails, normalizeUrl, domainOf } from './site.js';
 import { profilLinkedin } from '../partage/liens.js';
@@ -276,7 +277,9 @@ export const registreALire = (p, now = Date.now()) => !!p.siren && (!p.registre_
 export async function verifierRegistre(p) {
   if (!p || !registreALire(p)) return p;
   const r = await lireRegistre(p.siren).catch(() => null);
-  if (!r || (!r.c && !r.fermee)) return p; // annuaire en panne, ou entreprise introuvable : on ne conclut rien, on réessaiera
+  if (!r) return p; // registre en panne : on ne conclut rien, on réessaiera
+  // Le registre répond, mais ne connaît pas ce numéro : noté comme lu (inutile de redemander chaque jour), rien d'autre ne bouge.
+  if (!r.c && !r.fermee) return db.updateProspect(p.id, { registre_vu: new Date().toISOString(), registre_introuvable: true });
   const { c } = r;
   const patch = { registre_vu: new Date().toISOString(), ...(c ? { opposition_prospection: c.opposition_prospection, rge: c.rge, code_commune: c.code_commune } : { fermee: true }) };
   const motif = r.fermee ? 'Entreprise fermée au registre national' : c.en_liquidation ? 'Entreprise en liquidation (un liquidateur est nommé)' : c.opposition_prospection ? RAISON_REGISTRE : null;
@@ -307,6 +310,8 @@ export async function retrouverContact(id) {
   if (!p || !aRetrouver(p)) return null;
   p = await verifierRegistre(p);
   if (!aRetrouver(p) || p.opposition_prospection || p.fermee) return null;
+  // Registre en panne : sans savoir si l'entreprise refuse la prospection, on ne lui prépare pas de message. Demain.
+  if (registreALire(p)) return null;
   let panne = false;
   const pub = await contactsPublics(p, { log: () => { panne = true; } });
   // Rien de neuf : la fiche ne bouge pas (et on ne la relit plus, sauf si une source était en panne, cinq fois au plus).
@@ -324,7 +329,9 @@ export async function retrouverContact(id) {
     repris = !!aRetrouver(cur) && cur.statut === p.statut && !cur.opposition_prospection;
     if (!repris) return { annuaires_vus: new Date().toISOString(), ...(!cur.email && neuf.email && !['refuse', 'stop'].includes(cur.statut) ? { email: neuf.email, email_source: neuf.email_source, emails: neuf.emails, sources_contact: neuf.sources_contact } : {}) };
     // Une fiche à appeler garde son numéro, même s'il ne vient pas du site.
-    return { ...neuf, phones: [...new Set([...(cur.phones || []), ...neuf.phones])], telephone: cur.telephone || neuf.telephone, raison_ecart: neuf.raison_ecart || null };
+    // Elle reste à appeler, même si sa note recalculée passe sous le minimum : c'est l'adresse qu'on cherchait, pas un nouvel avis.
+    const garder = cur.statut === 'a_appeler' && neuf.statut === 'ecarte';
+    return { ...neuf, phones: [...new Set([...(cur.phones || []), ...neuf.phones])], telephone: cur.telephone || neuf.telephone, raison_ecart: garder ? null : neuf.raison_ecart || null, ...(garder ? { statut: 'a_appeler' } : {}) };
   });
   if (!repris) return null;
   await db.updateProspect(p.id, {}, `Contact retrouvé dans une liste publique (${[pub.emails.length && 'e-mail', pub.phones.length && 'téléphone'].filter(Boolean).join(' et ')})`);
@@ -336,15 +343,21 @@ export async function entretien({ deadline = Date.now() + 5 * 60_000, max = 80 }
   const fin = () => Date.now() > deadline;
   // Les écartées faute de contact aussi : elles sont proposées dans « À visiter ».
   const actives = (await db.listProspects({ statut: ['approuve', 'a_valider', 'a_appeler', 'erreur', 'envoye', 'relance', 'ecarte'], light: true, limit: 5000 })).filter((p) => registreALire(p) && (p.statut !== 'ecarte' || ECARTS_SANS_CONTACT.test(p.raison_ecart || '')));
-  let refus = 0;
+  let refus = 0; let rates = 0;
   // Celles qui partiraient en premier d'abord.
   const ordre = ['approuve', 'envoye', 'relance', 'a_appeler', 'a_valider', 'erreur', 'ecarte'];
   for (const p of actives.sort((a, b) => ordre.indexOf(a.statut) - ordre.indexOf(b.statut))) {
     if (fin()) break;
     const apres = await verifierRegistre(p);
     if (apres.statut !== p.statut) refus++;
+    // Registre injoignable : inutile d'insister sur des centaines de fiches, l'entretien sera refait dans deux heures.
+    rates = registreALire(apres) ? rates + 1 : 0;
+    if (rates >= 5) throw new Error('le registre national ne répond pas, nouvel essai dans deux heures');
   }
   if (refus) await db.log(`${refus} fiche${refus > 1 ? 's' : ''} arrêtée${refus > 1 ? 's' : ''} : entreprise qui refuse la prospection au registre national, fermée ou en liquidation`);
+  // Une adresse retrouvée, c'est un message écrit par l'IA : rien si le budget du mois est épuisé.
+  const budget = await (await import('./autopilot.js')).budgetChasse(await db.settings()).catch(() => null);
+  if (budget && !budget.fichesParJour) return { refus, vus: 0, retrouves: 0 };
   const cherche = (await db.listProspects({ statut: ['ecarte', 'a_appeler'], light: true, order: 'score', limit: 5000 })).filter(aRetrouver).slice(0, max);
   let retrouves = 0; let vus = 0;
   for (const p of cherche) {
@@ -546,7 +559,10 @@ export async function processJobs({ deadline, concurrency = 3 } = {}) {
         else if (job.type === 'analyse-compte') await (await import('./comptes.js')).runAnalyse(job.payload.id);
         else if (job.type === 'demande') await (await import('./demandes.js')).completerDemande(job.payload.id);
         else if (job.type === 'raccourcir') await (await import('./raccourcir.js')).executer({ deadline: Math.min(deadline - 60_000, Date.now() + 8 * 60_000) });
-        else if (job.type === 'entretien') await entretien({ deadline: Math.min(deadline - 90_000, Date.now() + 8 * 60_000) });
+        else if (job.type === 'entretien') {
+          await entretien({ deadline: Math.min(deadline - 90_000, Date.now() + 8 * 60_000) });
+          await db.setState('autopilot', { entretienFait: localParts(new Date()).ymd });
+        }
         else if (job.type === 'posts-semaine') await (await import('./communication.js')).runPosts(job.payload);
         await db.jobDone(job.id);
       } catch (err) {

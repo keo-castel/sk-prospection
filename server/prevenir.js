@@ -48,9 +48,7 @@ export async function reprendreAlertes() {
   for (const a of attente) {
     let garder = false;
     try {
-      if (a.accuse) await (await import('./demandes.js')).refaireAccuse(a.accuse);
-      else await envoyer(a);
-      partis++;
+      if (await (a.accuse ? (await import('./demandes.js')).refaireAccuse(a.accuse) : envoyer(a))) partis++;
     } catch (err) {
       garder = panne(err) && a.essais < ESSAIS;
       if (!garder) await db.log(`Abandonné après ${a.essais} essai${a.essais > 1 ? 's' : ''} : « ${a.sujet || 'accusé de réception'} » (${err.message})`, 'error');

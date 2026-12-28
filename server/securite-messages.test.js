@@ -62,7 +62,7 @@ test('noms de domaine cités : liens, adresses, texte simple, déguisements ; pa
     'PIEGE.COM': ['piege.com'], 'pie\u200bge.com': ['piege.com'], 'piege．com': ['piege.com'], 'bit.ly/abc': ['bit.ly'], 'http://1.2.3.4/x': ['1.2.3.4'], 'l\'adresse (éclair.fr)': ['éclair.fr'],
   };
   for (const [t, attendu] of Object.entries(cas)) assert.deepEqual(domainesCites(t), attendu, t);
-  for (const t of ['S.A.S. J.B. Elec, M. Dupont, etc. Nous', 'ouvert de 8h.30 à 12h, 3.5 km', 'Bonjour.\nMerci.Bonne journée', 'n.b. : art. L.441-10']) assert.deepEqual(domainesCites(t), [], t);
+  for (const t of ['S.A.S. J.B. Elec, M. Dupont, etc. Nous', 'ouvert de 8h.30 à 12h, 3.5 km', 'Bonjour.\nMerci.Bonne journée', 'n.b. : art. L.441-10', 'ouvert 7j/7.De plus', 'vos client.es']) assert.deepEqual(domainesCites(t), [], t);
   assert.deepEqual(domainesEtrangers('sk-exemple.fr, www.vasset-exemple.fr, contact@vasset-exemple.fr, vasset-exemple.fr.piege.com', ['www.sk-exemple.fr', 'vasset-exemple.fr', null]), ['vasset-exemple.fr.piege.com']);
 });
 

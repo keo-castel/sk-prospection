@@ -191,6 +191,8 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   const p = await mustGet(params.id);
   if (statut === 'approuve') throw fail(400, 'Pour approuver, utilise le bouton « Approuver » (le validateur vérifie le message).');
   if (statut) patch.statut = statut;
+  // Une date de RDV passe toujours par les mêmes règles (date plausible, confirmation déjà partie remplacée).
+  if (patch.rdv_le) Object.assign(patch, telephone.champsRdv(p, { rdv_mode: p.rdv_mode, rdv_le: patch.rdv_le, origine: p.rdv_origine || 'suivi' }, new Date()));
   if (['repondu', 'rdv', 'devis', 'signe'].includes(statut)) patch.a_repondu = true;
   let oppositionAjoutee = false;
   if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
@@ -326,6 +328,7 @@ route('POST', '/file/raccourcir', async () => { const r = await (await import('.
 route('GET', '/telephone', () => telephone.vue());
 route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
 route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));
+route('POST', '/prospects/:id/rdv', async ({ params, body }) => fiche(await telephone.poserRdv(params.id, body)));
 route('POST', '/prospects/:id/rdv/decommander', async ({ params, body }) => fiche(await (body.ignorer ? rdv.oublierDecommande(params.id) : rdv.decommander(params.id))));
 route('POST', '/prospects/:id/appel/annuler', async ({ params, body }) => fiche(await telephone.annulerAppel(params.id, body)));
 // « Envoyez-moi ça par e-mail » : le message relu à l'écran part tout de suite.

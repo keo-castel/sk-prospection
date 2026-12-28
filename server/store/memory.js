@@ -55,6 +55,7 @@ export function createMemoryStore(dataDir, { latence = null } = {}) {
     if (f.envoye != null && !!p.date_envoi !== f.envoye) return false;
     if (f.envoye_avant && (!p.date_envoi || new Date(p.date_envoi) > new Date(f.envoye_avant))) return false;
     if (f.envoye_apres && (!p.date_envoi || new Date(p.date_envoi) < new Date(f.envoye_apres))) return false;
+    if (f.ecrit_apres && !(p.ecrit_le >= f.ecrit_apres)) return false;
     if (f.siren && !asArr(f.siren).includes(p.siren)) return false;
     if (f.email && lc(p.email) !== lc(f.email)) return false;
     if (f.email_domain && !lc(p.email).endsWith(`@${lc(f.email_domain)}`)) return false;

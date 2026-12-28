@@ -9,7 +9,7 @@ process.env.SKP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'resultats-'));
 for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY']) delete process.env[k];
 const db = await import('./db.js');
 const { createMemoryStore } = await import('./store/memory.js');
-const { analyser, bilanSemaine, motsDuCoeur, chance } = await import('./resultats.js');
+const { analyser, bilanSemaine, motsDuCoeur, chance, origineDe } = await import('./resultats.js');
 const now = new Date('2026-12-28T08:00:00Z');
 const lot = (n, x) => Array.from({ length: n }, (_, i) => ({ statut: 'envoye', date_envoi: '2026-12-10T09:00:00Z', email: `contact@e${i}-exemple.fr`, email_source: 'site', secteur: 'plomberie', ...(typeof x === 'function' ? x(i) : x) }));
 
@@ -89,4 +89,19 @@ test('bilan, semaine du passage à l\'heure d\'été : rien de perdu ni compté 
   await db.addProspect({ nom: 'B', statut: 'envoye', date_envoi: '2027-03-21T22:30:00Z' });
   let vu; await bilanSemaine({ now: new Date('2027-03-29T07:00:00Z'), prevenir: async (sujet, texte) => { vu = texte; return true; } });
   assert.match(vu, /• 1 premier e-mail parti/);
+});
+
+test('e-mail promis au téléphone : l\'e-mail de prospection d\'avant reste compté, tel qu\'il était', () => {
+  const p = { statut: 'repondu', apres_appel: true, date_envoi: '2026-12-15T09:00:00Z', email: 'paul@gmail.com', a_repondu: true, date_reponse: '2026-12-16T09:00:00Z', reponses: [{ date: '2026-12-16T09:00:00Z' }], appels: [{ date: '2026-12-15T09:00:00Z', resultat: 'email' }],
+    prospection: { date_envoi: '2026-12-01T09:00:00Z', email: 'contact@durand-exemple.fr', email_source: 'site', bounce: true } };
+  const r = analyser([p], { now });
+  assert.deepEqual([r.total.partis, r.total.revenus, r.total.reponses], [1, 1, 0]);
+  assert.equal(r.criteres.find((c) => c.id === 'adresse').lignes[0].nom, 'contact@, info@…');
+});
+
+test('contactée par e-mail, puis venue par le formulaire : c\'est le site qui l\'a amenée', () => {
+  const p = { statut: 'devis', date_envoi: '2026-12-01T09:00:00Z', a_repondu: true, demande_site: { date: '2026-12-10T09:00:00Z' } };
+  assert.equal(origineDe(p), 'site');
+  assert.equal(origineDe({ ...p, relances: [{ date: '2026-12-12T09:00:00Z' }] }), 'email', 'un e-mail est reparti après la demande');
+  assert.equal(origineDe({ ...p, appels: [{ date: '2026-12-05T09:00:00Z', resultat: 'rdv' }] }), 'appel', 'RDV déjà pris avant');
 });

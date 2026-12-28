@@ -115,12 +115,18 @@ export async function sendEmail({ to, subject, text, inReplyTo = null, senderNam
     });
     return { messageId: info.messageId, accepted: info.accepted, rejected: info.rejected, boite: b, from };
   };
+  const tenter = async (b) => {
+    suivi.transmis = false;
+    try { return await envoyer(b); } catch (err) { if (suivi.transmis && !err.responseCode) err.incertain = true; throw err; }
+  };
   try {
-    return await envoyer(boite);
+    return await tenter(boite);
   } catch (err) {
-    if (suivi.transmis && !err.responseCode) err.incertain = true;
     if (interne && !err.incertain) {
-      for (const b of boitesEnvoi().filter((x) => x !== boite)) { try { return await envoyer(b); } catch { /* la première erreur est la plus parlante */ } }
+      for (const b of boitesEnvoi().filter((x) => x !== boite)) {
+        // Peut-être parti de cette boîte-ci : c'est ce qu'il faut savoir. Sinon, la première erreur est la plus parlante.
+        try { return await tenter(b); } catch (autre) { if (autre.incertain) throw autre; }
+      }
     }
     throw err;
   }

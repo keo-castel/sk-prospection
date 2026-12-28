@@ -28,7 +28,7 @@ before(async () => {
   await db.updateSettings({ sender: { nom: 'Alix Morel', appelant: 'Noé Garnier', telephone: '0600000001', site: 'exemple-sk.fr' }, alertes: { email: 'equipe@exemple-sk.fr' }, apercu: { base: BASE } });
 });
 let n = 0;
-const nouvelle = (x = {}) => db.addProspect({ nom: `Menuiserie Vasset ${++n}`, siren: String(100000000 + n), secteur: 'menuiserie', ville: 'Elbeuf', email: `contact@vasset${n}.fr`, telephone: '02 00 00 00 00', statut: 'envoye', date_envoi: new Date(Date.now() - 5 * 86400_000).toISOString(), objet: 'Votre site', message: 'Bonjour', ...x });
+const nouvelle = (x = {}) => db.addProspect({ nom: `Menuiserie Vasset ${++n}`, registre_vu: new Date().toISOString(), siren: String(100000000 + n), secteur: 'menuiserie', ville: 'Elbeuf', email: `contact@vasset${n}.fr`, telephone: '02 00 00 00 00', statut: 'envoye', date_envoi: new Date(Date.now() - 5 * 86400_000).toISOString(), objet: 'Votre site', message: 'Bonjour', ...x });
 const cleDe = async (id) => { const p = await db.getProspect(id); return apercu.cleApercu(p.id, p.apercu.secret); };
 
 const corps = (question) => `Bonjour,\n\nJ'ai regardé votre site.\n\nNous pouvons vous aider à recevoir vos demandes au même endroit.\n\n${question}\n\nBonne journée,\nAlix Morel\nSK Automation`;

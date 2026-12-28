@@ -29,13 +29,15 @@ export const profilLinkedin = (u) => { const l = lienLinkedin(u); return l && /^
 // Extensions courantes : au-delà, « M.Dupont » ou « S.A.S. » passeraient pour des sites.
 const EXTENSIONS = 'com|fr|net|org|eu|io|info|biz|pro|immo|paris|alsace|bzh|corsica|shop|store|site|online|website|web|app|dev|ai|co|me|tv|cc|xyz|top|club|live|life|link|click|page|blog|news|tech|agency|media|digital|studio|group|company|services|solutions|win|vip|buzz|icu|cyou|rest|bar|fun|space|world|today|email|support|cloud|host|be|ch|lu|de|es|it|pt|nl|uk|ie|pl|cz|ro|bg|gr|at|se|no|fi|dk|us|ca|ru|cn|in|br|ma|tn|dz|sn|ci|re|gp|mq|gf|nc|pf|mu|to|ly|gl|gd|gg|is|st|sh|so|ws|la|tk|ml|ga|cf|gq|pw|su|ms|am|fm|im|id|vn|tr|ua|za|jp|kr|hk|sg|au|nz|mx|ar|cl';
 const DOMAINE = new RegExp(`(?<![\\p{L}\\d.-])(?:[\\p{L}\\d](?:[\\p{L}\\d-]{0,61}[\\p{L}\\d])?\\.){1,8}(?:${EXTENSIONS})(?![\\p{L}\\d-])`, 'giu');
+// « 7j/7.De plus », « vos client.es » : un point oublié ou une écriture inclusive, pas un site.
+const PAS_UN_SITE = /^(?:\d+\.(?!com$|fr$|net$|org$)[a-z]+|(?:client|artisan|patient|habitant|commerçant|adhérent|étudiant|employé|salarié|intéressé|particulier|associé|gérant|dirigeant|voisin)\.es)$/iu;
 // Tous les noms de domaine d'un texte (liens, adresses e-mail, « exemple.fr » tapé tel quel), sans doublon.
 export function domainesCites(texte) {
   // Caractères invisibles ou pleine largeur : un lien déguisé reste un lien.
   const t = String(texte || '').normalize('NFKC').replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g, '').slice(0, 20_000);
   const out = new Set();
   for (const m of t.matchAll(/\bhttps?:\/\/[^\s<>"'»)\]]+/gi)) { try { out.add(new URL(m[0]).hostname); } catch { out.add(m[0].slice(0, 80)); } }
-  for (const m of t.matchAll(DOMAINE)) out.add(m[0].toLowerCase());
+  for (const m of t.matchAll(DOMAINE)) if (!PAS_UN_SITE.test(m[0])) out.add(m[0].toLowerCase());
   return [...new Set([...out].map((h) => h.toLowerCase().replace(/^www\./, '').replace(/\.$/, '')))];
 }
 // Ceux qui n'appartiennent ni à l'un des domaines permis, ni à un de leurs sous-domaines.

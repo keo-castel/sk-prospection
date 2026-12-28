@@ -6,6 +6,7 @@ import * as db from './db.js';
 import { sendEmail, smtpConfigured, boiteDe } from './mailer.js';
 import { signature, salutation, telLisible, adresseValide } from './rules.js';
 import { panne } from './prevenir.js';
+import { insister } from './envoi.js';
 import { interlocuteur } from './apercu.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
 import { localParts, jourOuvre, jourFr, heureFr } from './calendrier.js';
@@ -47,9 +48,11 @@ async function ecrire(p, s, { sujet, paragraphes, agenda }) {
     to: p.email, subject: sujet, text: [salutation(p), ...paragraphes, `À bientôt,\n${signature(s.sender)}`].filter(Boolean).join('\n\n'),
     senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), boite: boiteDe(p), inReplyTo: p.message_id || null, interne: true, agenda,
   });
+  // À partir d'ici, l'e-mail est parti : une base qui ne répond pas ne doit pas faire croire le contraire (il repartirait).
   await db.countSend('email').catch(() => {});
   // Sa réponse (« je ne peux plus jeudi ») doit être lue, même s'il n'a jamais reçu d'e-mail de prospection.
-  await db.updateProspect(p.id, (cur) => ({ ecrit_le: new Date().toISOString(), boite: cur.boite || r.boite, message_ids: [...(cur.message_ids || []), r.messageId].filter(Boolean).slice(-30) }));
+  await insister(() => db.updateProspect(p.id, (cur) => ({ ecrit_le: new Date().toISOString(), boite: cur.boite || r.boite, message_ids: [...(cur.message_ids || []), r.messageId].filter(Boolean).slice(-30) })))
+    .catch((err) => db.log(`E-mail envoyé à ${p.nom}, mais pas noté sur la fiche : ${err.message}`, 'error').catch(() => {}));
   return r;
 }
 
@@ -62,7 +65,11 @@ const uidRdv = (p) => `${crypto.createHash('sha256').update(`rdv:${p.id}`).diges
 export async function confirmer(p, { now = new Date() } = {}) {
   const s = await db.settings();
   const non = await peutEcrire(p, s);
-  if (non) { await db.updateProspect(p.id, { rdv_confirmer: false }, `Confirmation du RDV non envoyée : ${non}`); return false; }
+  if (non) {
+    await db.updateProspect(p.id, { rdv_confirmer: false }, `Confirmation du RDV non envoyée : ${non}`);
+    await db.activity('standardiste', `Le RDV avec ${p.nom} n'est pas confirmé par écrit (${non}) : préviens la personne toi-même`, 'error').catch(() => {});
+    return false;
+  }
   const qui = await interlocuteur(s);
   // Marqué avant l'envoi, sur la fiche telle qu'elle est à cet instant : un RDV annulé ou déplacé il y a une seconde n'est
   // pas confirmé, et une fonction coupée juste après ne l'enverra pas deux fois.
@@ -73,12 +80,12 @@ export async function confirmer(p, { now = new Date() } = {}) {
   });
   if (!bon) return false;
   const quand = `${jourFr(f.rdv_le)} à ${heureFr(f.rdv_le)}`;
-  const merci = f.rdv_origine === 'visite' ? 'Merci pour votre accueil.' : 'Merci pour votre temps au téléphone.';
+  const merci = { visite: 'Merci pour votre accueil. Je', appel: 'Merci pour votre temps au téléphone. Je' }[f.rdv_origine || 'appel'] || 'Comme convenu, je';
   try {
     await ecrire(f, s, {
       sujet: f.rdv_remplace ? `Nouvel horaire : notre rendez-vous du ${jourFr(f.rdv_le)}` : `Notre rendez-vous du ${jourFr(f.rdv_le)}`,
       paragraphes: [
-        f.rdv_remplace ? `Je vous confirme le nouvel horaire de notre rendez-vous : ${quand}. Il remplace celui du ${jourFr(f.rdv_remplace)} à ${heureFr(f.rdv_remplace)}.` : `${merci} Je vous confirme notre rendez-vous : ${quand}.`, ou(f, qui),
+        f.rdv_remplace ? `Je vous confirme le nouvel horaire de notre rendez-vous : ${quand}. Il remplace celui du ${jourFr(f.rdv_remplace)} à ${heureFr(f.rdv_remplace)}.` : `${merci} vous confirme notre rendez-vous : ${quand}.`, ou(f, qui),
         "Pour que ce moment vous soit utile, vous pouvez réfléchir à ceci : comment vos clients vous trouvent aujourd'hui, et ce qui vous prend le plus de temps chaque semaine. Rien d'autre à préparer.",
         `Un empêchement ? Répondez à cet e-mail ou appelez ${qui.prenom} au ${telLisible(qui.telephone)}, on trouvera un autre moment.`,
       ],
@@ -92,8 +99,8 @@ export async function confirmer(p, { now = new Date() } = {}) {
     if (!encore) await db.activity('standardiste', `Le RDV avec ${f.nom} n'a pas pu être confirmé par écrit : préviens la personne toi-même`, 'error').catch(() => {});
     throw err;
   }
-  await db.updateProspect(f.id, {}, `Confirmation du RDV envoyée à ${f.email}`);
-  await db.activity('standardiste', `RDV confirmé par écrit à ${f.nom} 📅`);
+  await db.updateProspect(f.id, {}, `Confirmation du RDV envoyée à ${f.email}`).catch(() => {});
+  await db.activity('standardiste', `RDV confirmé par écrit à ${f.nom} 📅`).catch(() => {});
   return true;
 }
 
@@ -106,15 +113,17 @@ export async function decommander(id) {
   const vers = { ...p, email: d.email || p.email };
   const non = await peutEcrire(vers, s);
   if (non) throw Object.assign(new Error(`Message non envoyé : ${non}`), { status: 409 });
-  if (!(await db.lock(`decommander:${p.id}`, 120))) throw Object.assign(new Error('Ce message vient déjà de partir'), { status: 409 });
+  // Un verrou par rendez-vous, gardé longtemps : même si la fiche n'a pas pu être mise à jour, un second clic n'écrit pas deux fois.
+  const verrou = `decommander:${p.id}:${d.le}`;
+  if (!(await db.lock(verrou, 7 * 86400))) throw Object.assign(new Error('Ce message vient déjà de partir'), { status: 409 });
   const qui = await interlocuteur(s);
   try {
     await ecrire(vers, s, {
       sujet: `Rendez-vous du ${jourFr(d.le)} annulé`,
       paragraphes: [`Je vous ai confirmé par erreur un rendez-vous le ${jourFr(d.le)} à ${heureFr(d.le)}. Il n'aura pas lieu : vous pouvez l'enlever de votre agenda. Toutes mes excuses pour ce message de trop.`, `Si vous souhaitez en parler quand même, ${qui.prenom} est au ${telLisible(qui.telephone)}.`],
     });
-  } catch (err) { if (!err.incertain) await db.unlock(`decommander:${p.id}`).catch(() => {}); throw Object.assign(err, { status: 502 }); }
-  return db.updateProspect(p.id, { rdv_a_decommander: null }, 'Message envoyé : le RDV confirmé par erreur est annulé');
+  } catch (err) { if (!err.incertain) await db.unlock(verrou).catch(() => {}); throw Object.assign(err, { status: 502 }); }
+  return insister(() => db.updateProspect(p.id, { rdv_a_decommander: null }, 'Message envoyé : le RDV confirmé par erreur est annulé'));
 }
 
 export async function oublierDecommande(id) {
@@ -153,8 +162,8 @@ async function rappeler(p, { now }) {
     if (panne(err)) await db.updateProspect(p.id, { rdv_rappele: null });
     throw err;
   }
-  await db.updateProspect(p.id, {}, 'Rappel du RDV envoyé');
-  await db.activity('standardiste', `Rappel de RDV envoyé à ${p.nom}`);
+  await db.updateProspect(p.id, {}, 'Rappel du RDV envoyé').catch(() => {});
+  await db.activity('standardiste', `Rappel de RDV envoyé à ${p.nom}`).catch(() => {});
   return true;
 }
 
@@ -163,7 +172,15 @@ export async function suivreRdv({ now = new Date() } = {}) {
   const local = localParts(now);
   const faits = { confirmes: 0, rappeles: 0 };
   for (const l of await db.listProspects({ statut: AVEC_RDV, light: true, limit: 2000 })) {
-    if (!l.rdv_le || new Date(l.rdv_le) < now) continue;
+    if (!l.rdv_le) continue;
+    if (new Date(l.rdv_le) < now) {
+      // Noté sans réseau et reçu trop tard, ou boîte restée en panne : l'heure est passée, plus rien à confirmer.
+      if (l.rdv_confirmer) {
+        await db.updateProspect(l.id, (cur) => (cur.rdv_confirmer && new Date(cur.rdv_le) < now ? { rdv_confirmer: false } : null), "Confirmation du RDV non envoyée : l'heure était déjà passée").catch(() => {});
+        await db.activity('standardiste', `Le RDV avec ${l.nom} n'a pas pu être confirmé par écrit avant l'heure`, 'error').catch(() => {});
+      }
+      continue;
+    }
     const age = l.rdv_note_le ? now - new Date(l.rdv_note_le) : Infinity;
     try {
       if (l.rdv_confirmer && age > 4 * MIN) {

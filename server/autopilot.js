@@ -7,7 +7,7 @@ import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress, boi
 import { expedier, reprendreEnvois, genreErreurEnvoi, adresseRefusee, pauserBoite, enPauseBoite, TRACE_MS } from './envoi.js';
 import { sendSms, smsConfigured } from './sms.js';
 import { relanceDue, relancePerimee, relanceText, doitStopper, telLisible, mobileOf, resigner, callScript, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
-import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
+import { validate, signatureAJour, startHunt, processJobs, registreALire, verifierRegistre } from './pipeline.js';
 import { verificationActive, verifierEmail, adresseSure } from './verif-email.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
@@ -217,6 +217,8 @@ async function premierEnvoi(p, { force = false } = {}) {
   }
   if (p.date_envoi || !['approuve', 'a_valider'].includes(p.statut)) throw new Error('Déjà envoyé ou plus en attente : rien ne part');
   if (p.envoi_en_cours) throw new Error("Déjà envoyé, peut-être : le dernier envoi a été interrompu, je vérifie avant d'en refaire un");
+  p = await registreLu(p, { force });
+  if (!p) return { registre: true };
   p = await signatureAJour(p);
   const validation = await validate(p);
   if (!validation.ok) {
@@ -298,6 +300,20 @@ export async function envoyerExemple(to) {
   return { ok: true, to, objet: exemple.objet, nom: exemple.nom };
 }
 
+// Avant d'écrire à une entreprise jamais lue au registre national (entretien du matin en panne) : elle y a peut-être noté
+// qu'elle refuse la prospection. Renvoie la fiche à jour, ou null si rien ne doit partir maintenant. Registre injoignable :
+// ces fiches-là attendent une heure, les autres partent. force : c'est toi qui envoies, seul un refus t'arrête.
+const REGISTRE_KO_MS = 3600_000;
+const registreAttend = (st, p) => registreALire(p) && Date.now() - new Date(st.registreKo || 0) < REGISTRE_KO_MS;
+async function registreLu(p, { force = false } = {}) {
+  if (!registreALire(p)) return p;
+  const lu = await verifierRegistre(p);
+  if (lu.statut !== p.statut) { if (force) throw new Error(`${lu.raison_ecart || 'Entreprise fermée ou opposée à la prospection'} : rien ne part`); return null; }
+  if (!registreALire(lu) || force) return lu;
+  await db.setState('autopilot', { registreKo: new Date().toISOString() });
+  return null;
+}
+
 export async function sendRelance(p) {
   if (!(await db.lock(`envoi:${p.id}`, 600))) return null;
   try { return await relancer(p); } finally { await db.unlock(`envoi:${p.id}`); }
@@ -316,6 +332,8 @@ async function relancer(p) {
   // est le bon quel que soit le site, la relance part.
   if (p.relance_suspendue || p.envoi_en_cours) return null;
   if (relancePerimee(p)) { await finDeSequence(p, s); return null; }
+  p = await registreLu(p);
+  if (!p) return null;
   // Premier message parti à une adresse qui n'est pas celle de l'entreprise (médiateur, exemple, faute de frappe) :
   // l'entreprise ne l'a jamais reçu. On arrête les relances et on bascule sur le téléphone.
   const hors = p.email_source === 'site' && adresseHorsEntreprise(p.email);
@@ -380,17 +398,20 @@ const ilYa = (jours, now = new Date()) => new Date(now - jours * 86400_000).toIS
 // Conversations relues jusqu'à 60 jours après le dernier message échangé (le nôtre ou le sien), quel que soit leur
 // statut : un prospect qui a dit non, qu'on appelle ou dont la séquence est finie peut encore écrire.
 export const SUIVI_JOURS = 60;
-const SUIVIS = ['envoye', 'relance', 'repondu', 'rdv', 'devis', 'a_appeler', 'refuse', 'stop', 'erreur', 'ecarte'];
+const SUIVIS = ['envoye', 'relance', 'repondu', 'rdv', 'devis', 'signe', 'a_appeler', 'refuse', 'stop', 'erreur', 'ecarte'];
 const dernierEchange = (p) => Math.max(0, ...[p.date_envoi, p.ecrit_le, p.date_reponse, p.suite_le, p.derniere_reponse?.date, ...(p.relances || []).map((r) => r.date)].filter(Boolean).map((d) => new Date(d).getTime()));
 export async function conversationsSuivies(now = new Date()) {
   const base = { light: true, order: 'date_envoi', limit: 10000 };
-  const [parties, vivantes, autres] = await Promise.all([
+  const finies = ['a_appeler', 'refuse', 'stop', 'erreur', 'ecarte'];
+  const [parties, vivantes, autres, ecrits] = await Promise.all([
     db.listProspects({ ...base, envoye: true, statut: ['envoye', 'relance'] }),
-    // Confirmation de RDV ou accusé de réception (ecrit_le) : parfois le seul e-mail reçu, la réponse est lue aussi.
-    db.listProspects({ ...base, statut: ['repondu', 'rdv', 'devis'] }),
-    db.listProspects({ ...base, statut: ['a_appeler', 'refuse', 'stop', 'erreur', 'ecarte'], envoye_apres: ilYa(2 * SUIVI_JOURS, now) }),
+    // Un client signé aussi : il répond à une confirmation de RDV, ou nous écrit tout court.
+    db.listProspects({ ...base, statut: ['repondu', 'rdv', 'devis', 'signe'] }),
+    db.listProspects({ ...base, statut: finies, envoye_apres: ilYa(2 * SUIVI_JOURS, now) }),
+    // Confirmation de RDV, annulation ou accusé de réception (ecrit_le) : parfois le seul e-mail reçu, la réponse est lue aussi.
+    db.listProspects({ ...base, statut: finies, ecrit_apres: ilYa(SUIVI_JOURS, now) }),
   ]);
-  return [...parties, ...vivantes, ...autres].filter((p) => p.email && (p.date_envoi || p.ecrit_le) && p.canal !== 'sms' && (['envoye', 'relance'].includes(p.statut) || dernierEchange(p) > now - SUIVI_JOURS * 86400_000));
+  return [...new Map([...parties, ...vivantes, ...autres, ...ecrits].map((p) => [p.id, p])).values()].filter((p) => p.email && (p.date_envoi || p.ecrit_le) && p.canal !== 'sms' && (['envoye', 'relance'].includes(p.statut) || dernierEchange(p) > now - SUIVI_JOURS * 86400_000));
 }
 // Boîte lue il y a peu ? Sans lecture récente, le prospect a peut-être déjà répondu : pas de relance.
 const LECTURE_VALABLE_MS = 45 * 60_000;
@@ -411,7 +432,7 @@ export async function nextAction() {
   // Une boîte en pause (son hébergeur refuse d'envoyer) garde ses messages pour plus tard.
   const boiteLibre = (p) => (boiteDe(p) !== 'sk' || rampe.place > 0) && !enPauseBoite(st, boiteDe(p));
   // Les meilleurs scores partent en premier.
-  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p) && !p.date_envoi && !p.envoi_en_cours);
+  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p) && !p.date_envoi && !p.envoi_en_cours && !registreAttend(st, p));
   const premier = jour.premiers < capPremiers ? approved.find((p) => p.canal === 'email' && boiteLibre(p)) : null;
   let relance = null;
   if (jour.relances < capRelances) {
@@ -419,7 +440,7 @@ export async function nextAction() {
     // relance depuis elle (le prospect a peut-être répondu), jusqu'à la prochaine lecture réussie.
     const illisibles = new Set(st.lectureKo || []);
     const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(RELANCE_JOURS[0]), light: true, order: 'date_envoi', asc: true, limit: 10000 });
-    relance = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p) && !enPause(p) && !p.envoi_en_cours && boiteLibre(p) && !illisibles.has(boiteDe(p)) && lueRecemment(st, boiteDe(p))) || null;
+    relance = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p) && !enPause(p) && !p.envoi_en_cours && !registreAttend(st, p) && boiteLibre(p) && !illisibles.has(boiteDe(p)) && lueRecemment(st, boiteDe(p))) || null;
   }
   // Les deux files avancent au même rythme dans la journée : celle qui a le moins entamé son plafond passe d'abord.
   if (premier && relance) return jour.premiers / capPremiers <= jour.relances / capRelances ? { type: 'email', p: premier } : { type: 'relance', p: relance };
@@ -444,11 +465,12 @@ function ficheApresReponse(cur, r, vus, nous) {
     reponses: [...(cur.reponses || []), { date, de: r.de || cur.email, sujet: (r.sujet || '').slice(0, 150), extrait: r.extrait.slice(0, 800), ...(r.stop ? { stop: true } : {}) }].slice(-12),
     reponse_par: r.par || null, reponse_illisible: !!r.illisible, reponse_doute: !!r.doute, envoi_incertain: null, ...(cur.relance_suspendue === 'envoi' ? { relance_suspendue: null } : {}),
   };
-  if (r.stop) return { ...suite, statut: 'stop', a_repondu: true, fin_sequence: false, ines_vu: true, rappel_demande: null, rappel_le: null };
+  // Un client signé qui ne veut plus d'e-mails reste un client : son adresse est dans la liste d'opposition, on te prévient.
+  if (r.stop) return { ...suite, statut: cur.statut === 'signe' ? 'signe' : 'stop', a_repondu: true, fin_sequence: false, ines_vu: true, rappel_demande: null, rappel_le: null };
   // Arrêté par toi, ou il avait demandé l'arrêt : la fiche ne rouvre pas seule, Inès te montre son message.
   if (cur.statut === 'stop' && !cur.fin_sequence) return { ...suite, ines_vu: false };
   // Message précédent resté sans suite : Inès le garde en tête (« oui, volontiers », puis « plutôt jeudi »).
-  const enAttente = ['repondu', 'rdv', 'devis'].includes(cur.statut) && cur.reponse_extrait && !(cur.suite_le && new Date(cur.suite_le) >= new Date(cur.date_reponse || 0));
+  const enAttente = ['repondu', 'rdv', 'devis', 'signe'].includes(cur.statut) && cur.reponse_extrait && !(cur.suite_le && new Date(cur.suite_le) >= new Date(cur.date_reponse || 0));
   const ko = new Set([...nous, ...(cur.phones_ko || []).map(memesChiffres)]);
   const tels = (r.telephones || []).filter((t) => !ko.has(memesChiffres(t)));
   const connus = [cur.telephone, ...(cur.phones || [])].filter(Boolean);
@@ -457,6 +479,7 @@ function ficheApresReponse(cur, r, vus, nous) {
   return {
     ...suite, a_repondu: true, ines_vu: false, fin_sequence: false, erreur: null, bounce: false, reponse_precedente: enAttente ? String(cur.reponse_extrait).slice(0, 800) : null,
     ...(['rdv', 'devis', 'signe'].includes(cur.statut) ? {} : { statut: 'repondu' }),
+    ...(['ecarte', 'refuse'].includes(cur.statut) ? { rouverte: true } : {}),
     ...(tels.length ? { telephone: telLisible(tels[0]), phones: [...new Map([...tels.map(telLisible), ...connus].map((t) => [memesChiffres(t), t])).values()] } : {}),
     ...(veutUnAppel ? { rappel_demande: { date, moment: 'peu_importe', message: r.extrait.slice(0, 300) }, rappel_le: null } : {}),
   };
@@ -499,7 +522,7 @@ export async function syncInbox({ client = null, clients = null } = {}) {
     await db.updateProspect(r.id, (cur) => ficheApresReponse(cur, r, vus[r.id], nous), r.stop ? 'A demandé à ne plus être contacté' : p.a_repondu ? 'A encore écrit' : 'A répondu');
     await db.log(`Réponse de ${p.nom}${r.stop ? ' (stop)' : ''}${r.de && r.de !== p.email ? ` (depuis ${r.de})` : ''}${r.spam ? ' (trouvée dans les indésirables)' : ''}`);
     await db.activity('standardiste', r.stop ? `${p.nom} demande à ne plus être contacté, c'est noté` : `🔥 ${p.nom} a ${p.a_repondu ? 'encore écrit' : 'répondu'} !`);
-    if (r.stop && ['rdv', 'devis'].includes(p.statut)) await prevenir(`${p.nom} demande à ne plus être contacté`, `Vous aviez ${p.statut === 'rdv' ? 'un rendez-vous' : 'un devis en cours'}. Son message : « ${r.extrait.slice(0, 600)} »\n\nJ'ai arrêté les e-mails et classé la fiche « stop ». Si c'est une erreur, tu peux annuler sur la fiche.`);
+    if (r.stop && ['rdv', 'devis', 'signe'].includes(p.statut)) await prevenir(`${p.nom} demande à ne plus être contacté`, `${{ rdv: 'Vous aviez un rendez-vous', devis: 'Vous aviez un devis en cours', signe: "C'est un client" }[p.statut]}. Son message : « ${r.extrait.slice(0, 600)} »\n\nJ'ai arrêté les e-mails${p.statut === 'signe' ? " : son adresse est dans la liste d'opposition (Réglages). Appelle-le pour savoir ce qu'il veut dire." : " et classé la fiche « stop ». Si c'est une erreur, tu peux annuler sur la fiche."}`);
     if (!r.stop) aTraiter.push(r.id);
   }
   // Messages automatiques (absence, accusé de réception) : lus une fois. Absent : les relances sont reportées.
@@ -620,6 +643,8 @@ async function pauseSiTropDeRetours() {
 export async function finDeSequence(p, s) {
   const full = await db.getProspect(p.id);
   if (!full || full.a_repondu || !['envoye', 'relance'].includes(full.statut)) return;
+  // Relances suspendues le temps que tu dises si c'est le bon site : ta décision d'abord, même si le message a vieilli.
+  if (full.relance_suspendue === 'site' && !doitStopper(full)) return;
   // Site qui n'est sans doute pas le sien : son numéro ne l'est peut-être pas non plus, on n'appelle pas.
   const tel = full.relance_suspendue === 'site' ? null : full.telephone || (full.phones || [])[0];
   const n = 1 + (full.relances || []).length;
@@ -648,7 +673,8 @@ async function sendStep(s, now) {
     try {
       // Relance finalement non envoyée (réponse arrivée entre-temps, relances suspendues) : ce tour ne compte pas.
       if (action.type === 'relance') { if (!(await sendRelance(action.p))) { await db.setState('autopilot', { nextAt: Date.now() }); return; } }
-      else await sendFirst(action.p);
+      // Refus lu au registre à l'instant, ou registre injoignable : rien n'est parti, ce tour ne compte pas non plus.
+      else if ((await sendFirst(action.p))?.registre) { await db.setState('autopilot', { nextAt: Date.now() }); return; }
       await db.setState('autopilot', { lastAction: { date: new Date().toISOString(), type: action.type, nom: action.p.nom }, pannes: 0, refusSuite: 0 });
     } catch (err) {
       await db.log(`${action.p.nom} : ${err.message}`, 'error');
@@ -718,8 +744,10 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
     await bilanSemaine({ now }).catch((err) => db.log(`Bilan de la semaine : ${err.message}`, 'error'));
   }
   // Entretien des fiches une fois par jour ouvré : refus de prospection au registre, contacts retrouvés dans les listes publiques.
-  if (ap.lastEntretien !== local.ymd && local.hour >= 8 && jourOuvre(local.ymd) && (await db.lock('entretien', 300))) {
-    await db.setState('autopilot', { lastEntretien: local.ymd });
+  // Pas arrivé au bout (programme coupé, registre en panne) : deux autres essais dans la journée, à deux heures d'écart.
+  const essaisEntretien = ap.lastEntretien === local.ymd ? ap.entretienEssais || 1 : 0;
+  if (ap.entretienFait !== local.ymd && essaisEntretien < 3 && local.hour >= 8 && jourOuvre(local.ymd) && !(essaisEntretien && (await db.jobsPending('entretien'))) && (await db.lock('entretien', 2 * 3600))) {
+    await db.setState('autopilot', { lastEntretien: local.ymd, entretienEssais: essaisEntretien + 1 });
     await db.addJobs([{ type: 'entretien', payload: {}, priority: 5 }]);
   }
   const sup = await db.getState('supervision');
@@ -780,7 +808,7 @@ export async function needsWorker(now = new Date()) {
     && (!s.joursOuvres || ![0, 6].includes(local.weekday))) return 'chasse du jour';
   // Envoi interrompu (coupure, arrêt du programme) : à vérifier, même autopilote arrêté.
   if (Object.values(st.envois || {}).some((d) => now - new Date(d) > TRACE_MS)) return 'envoi à vérifier';
-  if (imapConfigured() && releveDue(st, now) && (await db.countProspects({ statut: SUIVIS, envoye_apres: ilYa(2 * SUIVI_JOURS, now) }))) return 'relève du courrier';
+  if (imapConfigured() && releveDue(st, now) && ((await db.countProspects({ statut: SUIVIS, envoye_apres: ilYa(2 * SUIVI_JOURS, now) })) || (await db.countProspects({ statut: SUIVIS, ecrit_apres: ilYa(SUIVI_JOURS, now) })))) return 'relève du courrier';
   if (st.running && inWindow(s, now) && Date.now() >= (st.nextAt || 0)) {
     const [jour, capPremiers] = await Promise.all([envoisDuJour(), emailCap(s)]);
     const emailRoom = jour.premiers < capPremiers;

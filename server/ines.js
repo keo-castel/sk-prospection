@@ -11,7 +11,7 @@ import { sendEmail, smtpConfigured, imapConfigured, fromAddress, dejaEcrit, boit
 import { expedier, envoiConfirme, premierARefaire, genreErreurEnvoi, pauserBoite, enPauseBoite } from './envoi.js';
 import { demandeArret, refusNet } from './courrier.js';
 import { prevenir } from './prevenir.js';
-import { localParts, jourFerie, jourOuvre, instant, jourFr, heureFr } from './calendrier.js';
+import { localParts, jourFerie, jourOuvre, apresJoursOuvres, instant, jourFr, heureFr } from './calendrier.js';
 import { validate, signatureAJour } from './pipeline.js';
 import { resigner, controleReponse } from './rules.js';
 import { lienPourEmail } from './apercu.js';
@@ -338,7 +338,7 @@ export async function revoirMessages(limit) {
 // ids : fiches qui viennent d'écrire (relève du courrier), en plus de celles qui attendent.
 export async function traiterReponses({ ids = [], client = null } = {}) {
   const r = await reglages();
-  const enAttente = (await db.listProspects({ statut: ['repondu', 'rdv', 'devis'], light: true, limit: 10000 }))
+  const enAttente = (await db.listProspects({ statut: ['repondu', 'rdv', 'devis', 'signe'], light: true, limit: 10000 }))
     .filter((p) => (p.statut === 'repondu' ? !p.ines_vu : p.ines_vu === false) && p.reponse_extrait).map((p) => p.id);
   let n = 0;
   for (const id of new Set([...ids, ...enAttente])) {
@@ -354,7 +354,7 @@ export async function traiterReponses({ ids = [], client = null } = {}) {
 const OPTIONS_REPONSE = (p) => [
   ...(p.email ? [{ id: 'envoyer', label: 'Envoyer cette réponse', tone: 'primary' }] : []),
   { id: 'rdv', label: 'RDV pris', tone: 'green' },
-  { id: 'refus', label: 'Pas intéressé' },
+  ...(p.statut === 'signe' ? [] : [{ id: 'refus', label: 'Pas intéressé' }]),
   { id: 'moi', label: 'Je m\'en occupe' },
 ];
 
@@ -412,11 +412,14 @@ async function traiterReponse(id, r, client) {
   // Intéressé ou simple question, première réponse, proposition sans risque : elle partira seule après le délai, sauf
   // avis contraire de ta part (ou si tu lui as déjà répondu depuis ta boîte). Objection, demande ambiguë, mots d'arrêt,
   // expéditeur retrouvé par le seul objet : toujours à toi.
-  const auto = r.repondreSansMoi && !s.dryRun && !engagee && !arret && !!p.email && smtpConfigured() && imapConfigured() && p.reponse_par !== 'objet'
+  // Et jamais à un message qui date (relève en panne, première lecture d'un vieux dossier), ni sur une fiche que tu avais
+  // fermée : une réponse trois semaines après, ou à quelqu'un que tu as écarté, c'est à toi de la décider.
+  const recente = instant(apresJoursOuvres(localParts(new Date(p.date_reponse || 0)).ymd, 2), 20) > new Date();
+  const auto = r.repondreSansMoi && recente && !p.rouverte && !s.dryRun && !engagee && !arret && !!p.email && smtpConfigured() && imapConfigured() && p.reponse_par !== 'objet'
     && ['interesse', 'question'].includes(intention) && !!proposition && !problemesReponse(proposition, s, lien).length;
   const autoAt = auto ? prochainDepart(new Date(Date.now() + DELAI_REPONSE_AUTO), s).toISOString() : null;
   const titre = p.statut === 'stop' ? `${p.nom}, que tu avais arrêté, t'a écrit : que fait-on ?`
-    : p.statut === 'rdv' ? `${p.nom} (RDV prévu) t'a écrit` : p.statut === 'devis' ? `${p.nom} (devis en cours) t'a écrit`
+    : p.statut === 'rdv' ? `${p.nom} (RDV prévu) t'a écrit` : p.statut === 'devis' ? `${p.nom} (devis en cours) t'a écrit` : p.statut === 'signe' ? `${p.nom} (client) t'a écrit`
       : p.reponse_illisible ? `${p.nom} a répondu, mais je n'arrive pas à lire son message`
         : arret === 'doute' || intention === 'stop' ? `${p.nom} semble vouloir arrêter : que fait-on ?`
           : tel ? `📞 ${p.nom} attend ton appel au ${p.telephone}`
@@ -799,8 +802,9 @@ async function appliquer(id, { choix, texte, objet, baseUrl, auto }) {
       if (r.test) return { ok: true, resultat: `Mode test : la réponse est arrivée dans ta boîte, ${p.nom} n'a rien reçu` };
       resultat = r.incertain ? `La connexion a coupé pendant l'envoi à ${p.nom} : je vérifie si la réponse est partie avant d'en refaire une` : `Réponse envoyée à ${p.nom}`;
       if (auto && !r.incertain) await notifier(`Inès a répondu à ${p.nom}`, `Sa réponse : « ${(p.reponse_extrait || '').slice(0, 600)} »\n\nCe que je lui ai envoyé :\n\n${corps}\n\nLa suite est pour toi (onglet Inès ou ta boîte).`).catch(() => {});
-    } else if (choix === 'rdv') {
-      await db.updateProspect(p.id, { statut: 'rdv', a_repondu: true }, 'RDV pris');
+    } else if (choix === 'rdv' && p) {
+      // Un client, ou un devis en cours, garde son étape.
+      await db.updateProspect(p.id, (cur) => ({ ...(['devis', 'signe'].includes(cur.statut) ? {} : { statut: 'rdv' }), a_repondu: true, suite_le: now() }), 'RDV pris');
       resultat = `RDV noté avec ${p.nom}`;
     } else if (choix === 'refus' && p) {
       await db.updateProspect(p.id, { statut: 'refuse', a_repondu: true }, 'Pas intéressé (réponse à Inès)');

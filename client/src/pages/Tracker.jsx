@@ -3,6 +3,7 @@ import { api, download, STATUT_LABELS, CANAL_LABELS, fmtDate, fmtTime, annulerSt
 import { StatutPill, ScorePill, Pill, Field, Spinner, copy, Empty, Chargement } from '../ui.jsx';
 import { CompanyCard, AuditCard, ApercuCard, MessageEditor, History } from '../Prospect.jsx';
 import { quand, heure, agenda, champ } from '../rdv.js';
+import { Lieu } from '../Demande.jsx';
 
 const FILTRES = [['chauds', 'Conversations'], ['en_cours', 'Envoyés'], ['relance_due', 'À relancer'], ['approuve', 'Prêts à partir'], ['erreur', 'Erreurs'], ['stop', 'Stop'], ['ecarte', 'Écartés'], ['', 'Tout']];
 const INTENTIONS = { interesse: 'intéressé', question: 'pose une question', objection: 'hésite', pas_interesse: 'pas intéressé', stop: 'ne veut plus être contacté', autre: 'à lire' };
@@ -54,8 +55,38 @@ function Reponse({ p, notify, onChange, onSuite }) {
   );
 }
 
-function Statut({ p, patch, creerDevis, appeler }) {
-  const [rdv, setRdv] = useState(p.rdv_le ? champ(new Date(p.rdv_le)) : '');
+// Date du rendez-vous, posée ou changée ici : la personne est prévenue par écrit si tu le demandes (et si elle avait déjà
+// une confirmation à une autre heure, ce message dit qu'il la remplace).
+function DateRdv({ p, poser }) {
+  const avant = p.rdv_le ? champ(new Date(p.rdv_le)) : '';
+  const [date, setDate] = useState(avant);
+  const [lieu, setLieu] = useState(p.rdv_mode || null);
+  const [email, setEmail] = useState(p.bounce ? '' : p.email || '');
+  const [confirmer, setConfirmer] = useState(!!(p.rdv_confirme || p.rdv_confirmer) || !p.rdv_le);
+  const [busy, setBusy] = useState(false);
+  const change = !!date && (date !== avant || lieu !== (p.rdv_mode || null));
+  const pret = !confirmer || (lieu && adresseValide(email));
+  const noter = async () => {
+    setBusy(true);
+    try { await poser({ rdv_le: new Date(date).toISOString(), rdv_mode: lieu, confirmer, ...(confirmer ? { email: email.trim() } : {}) }); } finally { setBusy(false); }
+  };
+  return (
+    <div className="stack">
+      <Field label="Date du RDV"><input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+      {change && (
+        <>
+          <Lieu valeur={lieu} onChange={setLieu} />
+          <label className="row appel-confirmer"><input type="checkbox" checked={confirmer} onChange={(e) => setConfirmer(e.target.checked)} /> <span>{p.rdv_confirme ? 'Lui écrire le changement' : 'Lui confirmer par e-mail'}</span></label>
+          {confirmer && <input type="email" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck="false" aria-label="Son adresse e-mail pour la confirmation" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Son adresse e-mail" />}
+          <div className="row"><button type="button" className="btn primary" disabled={busy || !pret} onClick={noter}>{busy ? <Spinner /> : null} Noter le RDV</button></div>
+          <span className="small">{!confirmer ? (p.rdv_confirme ? 'Attention : il a déjà reçu une confirmation avec l\'ancienne date. Aucun e-mail ne partira.' : 'Aucun e-mail ne partira.') : !lieu ? 'Choisis où se passe le RDV : c\'est écrit dans la confirmation.' : !adresseValide(email) ? 'Il manque son adresse e-mail, ou décoche la case.' : 'L\'e-mail part dans cinq minutes environ.'}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Statut({ p, patch, poserRdv, creerDevis, appeler }) {
   return (
     <div className="card stack">
       <p className="eyebrow" style={{ margin: 0 }}>Où on en est</p>
@@ -63,14 +94,7 @@ function Statut({ p, patch, creerDevis, appeler }) {
         {['repondu', 'rdv', 'devis', 'signe', 'refuse', 'stop'].map((x) => <button key={x} className={`chip ${p.statut === x ? 'on' : ''}`} aria-pressed={p.statut === x} onClick={() => patch({ statut: x }, `${p.nom} : ${STATUT_LABELS[x]}`)}>{STATUT_LABELS[x]}</button>)}
       </div>
       {p.statut === 'stop' && <p className="small" style={{ margin: 0 }}>Son adresse est dans la liste d'opposition : plus aucun envoi.</p>}
-      {p.statut === 'rdv' && (
-        <Field label="Date du RDV">
-          <div className="row" style={{ flexWrap: 'nowrap' }}>
-            <input type="datetime-local" value={rdv} onChange={(e) => setRdv(e.target.value)} />
-            {rdv && rdv !== (p.rdv_le ? champ(new Date(p.rdv_le)) : '') && <button className="btn primary" onClick={() => patch({ rdv_le: new Date(rdv).toISOString() }, `RDV noté : ${quand(rdv)}`)}>Noter</button>}
-          </div>
-        </Field>
-      )}
+      {['rdv', 'devis', 'signe'].includes(p.statut) && <DateRdv key={`${p.id}-${p.rdv_le}-${p.rdv_mode}`} p={p} poser={poserRdv} />}
       <div className="row">
         {(p.telephone || p.phones?.length > 0) && !['stop', 'refuse', 'ecarte'].includes(p.statut) && <button className="btn" onClick={appeler}>Appeler avec le script</button>}
         {['repondu', 'rdv', 'devis', 'signe'].includes(p.statut) && <button className="btn" onClick={creerDevis}>Créer le client et un devis</button>}
@@ -141,6 +165,16 @@ export default function Tracker({ rules, notify, refresh, go, detail }) {
     }
   };
 
+  const poserRdv = async (corps) => {
+    try {
+      const p = await api.post(`/prospects/${sel.id}/rdv`, corps);
+      maj(p);
+      notify(`RDV noté : ${quand(p.rdv_le)}`);
+      load();
+      refresh();
+    } catch (err) { notify(err.message, true); }
+  };
+
   const remettreEnFile = async () => {
     try {
       maj(await api.post(`/prospects/${sel.id}/remettre-en-file`));
@@ -176,7 +210,7 @@ export default function Tracker({ rules, notify, refresh, go, detail }) {
               <div className="split">
                 <div className="stack">
                   {(sel.reponse_extrait || ['envoye', 'relance', 'repondu', 'rdv', 'devis'].includes(sel.statut)) && <Reponse key={`${sel.id}${sel.question?.id || ''}`} p={sel} notify={notify} onChange={(p) => { maj(p); load(); refresh(); }} onSuite={() => { lire(sel.id); load(); refresh(); }} />}
-                  <Statut key={`statut-${sel.id}`} p={sel} patch={patch} creerDevis={creerDevis} appeler={() => go('calls', sel.id)} />
+                  <Statut key={`statut-${sel.id}`} p={sel} patch={patch} poserRdv={poserRdv} creerDevis={creerDevis} appeler={() => go('calls', sel.id)} />
                   <ApercuCard p={sel} notify={notify} onChange={maj} />
                 </div>
                 <div className="stack">

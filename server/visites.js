@@ -5,7 +5,7 @@ import * as db from './db.js';
 import { gestionSettings } from './gestion.js';
 import { secteurById } from './sectors.js';
 import { BESOINS, telLisible, adresseValide, ECARTS_SANS_CONTACT } from './rules.js';
-import { champsRdv, aDecommander, memoire, restaurer, sansMemoire, etapeAcquise } from './telephone.js';
+import { champsRdv, suiteAnnulation, adresseDonnee, aBouge, verifierOpposition, memoire, restaurer, sansMemoire, etapeAcquise } from './telephone.js';
 import { localParts, apresJoursOuvres, instant, jourFr, heureFr } from './calendrier.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -116,12 +116,13 @@ export async function vue({ depart = '', rayon = 20, now = new Date() } = {}) {
 }
 
 // ---------- Compte rendu ----------
-export async function noter(id, { resultat, notes = '', telephone = '', email = '', rappel_le: rappel = null, rdv_le: rdv = null, rdv_mode: mode = 'sur_place', confirmer = false } = {}, { now = new Date() } = {}) {
+export async function noter(id, { resultat, notes = '', telephone = '', email = '', rappel_le: rappel = null, rdv_le: rdv = null, rdv_mode: mode = 'sur_place', confirmer = false } = {}, { now = new Date(), essai = 0 } = {}) {
   if (!RESULTATS.includes(resultat)) throw fail(400, 'Résultat de visite inconnu');
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
   const v = (p.visites || []).at(-1);
   if (v && v.resultat === resultat && now - new Date(v.date) < 5000) return p; // double clic
+  if (['rdv', 'interesse'].includes(resultat)) await verifierOpposition(p);
   const chiffres = String(telephone || '').replace(/[^\d+]/g, '').replace(/^(?:\+|00)33/, '0');
   if (telephone && !/^0\d{9}$/.test(chiffres)) throw fail(400, "Le numéro n'est pas valable (dix chiffres)");
   const tel = chiffres ? telLisible(chiffres) : null;
@@ -129,7 +130,7 @@ export async function noter(id, { resultat, notes = '', telephone = '', email = 
   if (adresse && !adresseValide(adresse)) throw fail(400, "L'adresse e-mail n'est pas valable");
   const contact = {
     ...(tel ? { telephone: tel, phones: [...new Set([tel, ...(p.phones || [])])] } : {}),
-    ...(adresse && adresse !== p.email ? { email: adresse, email_source: 'visite', emails: [...new Set([adresse, ...(p.emails || [])])], bounce: false, adresse_hors: null } : {}),
+    ...(adresse ? adresseDonnee(p, adresse, 'visite') : {}),
   };
   const visite = { date: now.toISOString(), resultat, notes: String(notes || '').slice(0, 4000) };
   const plusTard = (n) => instant(apresJoursOuvres(localParts(now).ymd, n), 9).toISOString();
@@ -151,7 +152,12 @@ export async function noter(id, { resultat, notes = '', telephone = '', email = 
   else { visite.repasser_le = plusTard(5); action = `personne, à refaire à partir du ${jourFr(visite.repasser_le)}`; }
   // Ce que cette visite change, et rien d'autre : « Annuler » le remet comme avant. Seule la dernière s'annule.
   Object.assign(visite, memoire(p, patch));
-  const apres = await db.updateProspect(p.id, { ...patch, visites: [...(p.visites || []).map(sansMemoire), visite] }, `Visite : ${action}${notes ? ` · ${String(notes).slice(0, 160)}` : ''}`);
+  let bouge = false;
+  const apres = await db.updateProspect(p.id, (cur) => { bouge = aBouge(p, cur); return bouge ? null : { ...patch, visites: [...(p.visites || []).map(sansMemoire), visite] }; }, `Visite : ${action}${notes ? ` · ${String(notes).slice(0, 160)}` : ''}`);
+  if (bouge) {
+    if (essai >= 4) throw fail(409, 'La fiche vient de changer : réessaie');
+    return noter(id, { resultat, notes, telephone, email, rappel_le: rappel, rdv_le: rdv, rdv_mode: mode, confirmer }, { now, essai: essai + 1 });
+  }
   await db.countSend('visite').catch(() => {});
   if (resultat === 'rdv') await db.activity('standardiste', `📅 RDV pris sur place avec ${p.nom} !`);
   return apres;
@@ -160,5 +166,8 @@ export async function annuler(id, { now = new Date() } = {}) {
   const p = await db.getProspect(id);
   const v = (p?.visites || []).at(-1);
   if (!v?.avant || now - new Date(v.date) > 15 * 60_000) throw fail(409, "Il n'y a pas de visite récente à annuler");
-  return db.updateProspect(p.id, (cur) => ({ ...restaurer(cur, v), visites: (cur.visites || []).filter((x) => x.date !== v.date), ...(v.resultat === 'rdv' ? aDecommander(cur) : {}) }), 'Visite annulée (erreur de bouton)');
+  return db.updateProspect(p.id, (cur) => {
+    const remis = restaurer(cur, v);
+    return { ...remis, visites: (cur.visites || []).filter((x) => x.date !== v.date), ...(v.resultat === 'rdv' ? suiteAnnulation(cur, remis, now) : {}) };
+  }, 'Visite annulée (erreur de bouton)');
 }
