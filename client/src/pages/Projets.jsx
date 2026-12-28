@@ -178,7 +178,7 @@ function Projet({ p, v, notify, load }) {
       )}
       {session && <div className="small">Dernière session : {dateFr(session.lance_le)} · <a href={session.url} target="_blank" rel="noreferrer">Regarder Karim travailler ↗</a></div>}
       {p.apercu_url && <div className="small"><a className="btn sm" href={p.apercu_url} target="_blank" rel="noreferrer">Tester le site ↗</a> <span style={{ opacity: 0.7 }}>aperçu Netlify, mis à jour à chaque retouche</span></div>}
-      {p.pr_url && <div className="small">Travail rendu : <a href={p.pr_url} target="_blank" rel="noreferrer">{p.pr_url.replace('https://github.com/', '')} ↗</a>{p.resume ? ` · ${p.resume}` : ''}</div>}
+      {p.pr_url && <div className="small">Travail rendu : <a className="lien-tel" href={p.pr_url} target="_blank" rel="noreferrer">{p.pr_url.replace('https://github.com/', '')} ↗</a>{p.resume ? ` · ${p.resume}` : ''}</div>}
       <div className="row" style={{ flexWrap: 'wrap' }}>
         {p.statut === 'pret' && <button className="btn primary" disabled={busy || !v.config.pret} title={v.config.pret ? '' : "Branche d'abord Karim"} onClick={() => act(() => api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin }), 'Karim est lancé 🚀')}>Lancer Karim</button>}
         {p.statut === 'lance' && <button className="btn sm" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/statut`, { statut: 'a_relire' }), 'Projet à relire')}>Karim a fini : à relire</button>}

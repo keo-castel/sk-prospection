@@ -45,7 +45,7 @@ export default function Home({ status, go, setNbAppels }) {
 
       {!v ? <Chargement erreur={erreur} onRetry={load} quoi="ce qu'il y a à faire" /> : (
         <>
-          {rien && <section className="card faire"><b>Rien ne t'attend.</b><p className="small" style={{ margin: '4px 0 12px' }}>Le QG continue de chercher des entreprises et d'envoyer les messages aux heures de bureau.</p><button className="btn" onClick={() => go('hunt')}>Chercher d'autres entreprises</button></section>}
+          {rien && <section className="card faire"><b>Rien ne t'attend.</b><p className="small" style={{ margin: '4px 0 12px' }}>{ap.running ? "L'autopilote continue d'envoyer les messages prêts aux heures de bureau." : "L'autopilote est arrêté : rien ne part tout seul."}</p><button className="btn" onClick={() => go('hunt')}>Chercher d'autres entreprises</button></section>}
 
           {v.reponses.length > 0 && (
             <Bloc titre={v.nbReponses > 1 ? `${v.nbReponses} réponses attendent` : 'Une réponse attend'} ton="chaud">
@@ -107,7 +107,7 @@ export default function Home({ status, go, setNbAppels }) {
       )}
 
       <h2 className="eyebrow" style={{ margin: '10px 0 0' }}>Où on en est</h2>
-      <div className="grid g4 chiffres">
+      <div className="grid g4">
         <Stat label="Entreprises trouvées" value={st.total} />
         <Stat label="Ont reçu un e-mail" value={st.envoyes} tone="copper" />
         <Stat label="Ont répondu" value={st.repondus} tone="green" />

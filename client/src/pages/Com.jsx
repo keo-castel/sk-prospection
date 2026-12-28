@@ -55,7 +55,7 @@ export default function Com({ notify }) {
         <div style={{ width: 64 }}><Chibi look={zoe.look} /></div>
         <div>
           <h1 className="title">La <em>communication</em></h1>
-          <p className="subtitle" style={{ margin: 0 }}>Zoé écrit tes posts à partir de ce que l'équipe voit vraiment (audits, projets livrés, prix du marché). Une fournée par semaine, ou à la demande.</p>
+          <p className="subtitle" style={{ margin: 0 }}>Zoé écrit tes posts à partir de ce que l'équipe voit vraiment (sites analysés, projets livrés, prix du marché). Une fournée par semaine, ou à la demande.</p>
         </div>
       </div>
       <div className="card stack" style={{ gap: 10 }}>

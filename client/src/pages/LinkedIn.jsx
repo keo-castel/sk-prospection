@@ -50,7 +50,7 @@ export default function LinkedIn({ rules, notify, refresh }) {
         </p>
       </div>
 
-      <div className="notice info">{doneToday} invitation(s) envoyée(s) aujourd'hui · {left > 0 ? `encore ${left} pour l'objectif` : 'objectif atteint, à demain'}.</div>
+      <div className="notice info">{doneToday} invitation{doneToday > 1 ? 's' : ''} envoyée{doneToday > 1 ? 's' : ''} aujourd'hui · {left > 0 ? `encore ${left} pour l'objectif` : 'objectif atteint, à demain'}.</div>
 
       <div className="card">
         <p className="eyebrow">À inviter ({data.aInviter.length})</p>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Chargement } from './ui.jsx';
 import Home from './pages/Home.jsx';
@@ -66,7 +66,10 @@ const vide = (b) => b === null || b === undefined || b === 0 || b === false || b
 
 export default function App({ user, onLogout }) {
   const [{ page: tab, detail }, setRoute] = useState(lireAdresse);
-  const [nbAppels, setNbAppels] = useState(null); // taille réelle de la liste d'appels, dès qu'une page l'a lue
+  // Taille réelle de la liste d'appels, dès qu'une page l'a lue ; au bout d'une demi-heure, on revient au compte du statut.
+  const [nbAppels, setNb] = useState(null);
+  const perime = useRef(null);
+  const setNbAppels = useCallback((n) => { setNb(n); clearTimeout(perime.current); perime.current = setTimeout(() => setNb(null), 1800_000); }, []);
   const [dernieres, setDernieres] = useState(lireDernieres);
   const [status, setStatus] = useState(null);
   const [rules, setRules] = useState(null);
@@ -132,7 +135,7 @@ export default function App({ user, onLogout }) {
   const ap = status?.autopilot;
 
   return (
-    <div className={`shell page-${tab}`}>
+    <div className={`shell${rules ? ` page-${tab}${tab === 'tracker' && detail ? ' avec-fiche' : ''}` : ''}`}>
       <header className="topbar">
         <a className="logo" href="#home" onClick={(e) => { e.preventDefault(); go('home'); }}>
           <img src="/sk-mark.png" alt="SK Automation" />
@@ -178,7 +181,7 @@ export default function App({ user, onLogout }) {
       )}
       {apiError && rules && <div className="notice row between" role="alert" style={{ marginTop: 20 }}><span>{apiError.message}</span><button className="btn sm" onClick={refresh}>Réessayer</button></div>}
       <main className="page">
-        {rules ? <Page {...ctx} /> : <Chargement erreur={apiError} onRetry={() => Promise.all([lireRegles(), refresh()])} quoi="Le QG" />}
+        {rules ? <Page {...ctx} /> : <Chargement erreur={apiError} onRetry={() => Promise.all([lireRegles(), refresh()])} quoi="le QG" />}
       </main>
       <div className="footer-line">
         <span>BTP · Immobilier · PME</span>

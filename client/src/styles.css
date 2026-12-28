@@ -59,6 +59,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .topbar-actions .btn.on { border-color: var(--copper); color: var(--copper-2); }
 @media (max-width: 640px) {
   .shell { padding: 0 18px 48px; }
+  /* Une fiche ouverte prend tout l'écran : « Retour à la liste » ramène les menus. */
+  .avec-fiche .health, .avec-fiche .nav, .avec-fiche .subnav { display: none; }
+  .avec-fiche .topbar { padding-bottom: 0; }
+  .avec-fiche .page { padding-top: 6px; }
   .topbar { flex-wrap: wrap; padding: 18px 0 14px; gap: 10px; }
   .health { order: 3; width: 100%; justify-content: flex-start; }
   /* Toutes les rubriques et toutes les pages visibles d'un coup, sans défilement de côté. */
@@ -87,7 +91,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
 .card + .card { margin-top: 14px; }
 .card.raised { background: var(--raised); }
-.grid > .card + .card { margin-top: 0; }
+.grid > .card + .card, .split > .card + .card { margin-top: 0; }
 .grid { display: grid; gap: 14px; }
 .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -243,7 +247,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 @media (max-width: 640px) {
   /* En haut de l'écran : en bas, il recouvrait les boutons Approuver / Écarter restés sous le pouce. */
   .toast { left: 12px; right: 12px; top: 12px; bottom: auto; transform: none; max-width: none; }
-  .toast:has(.toast-action) { white-space: normal; }
+  .toast:has(.toast-action) { white-space: normal; justify-content: space-between; }
 }
 
 .footer-line { display: flex; justify-content: space-between; border-top: 1px solid var(--line); margin-top: 48px; padding-top: 16px; font-size: 12px; color: var(--faint); }
@@ -414,7 +418,13 @@ button.item { width: 100%; text-align: left; font: inherit; color: inherit; }
 @media (max-width: 640px) {
   .tel-seul { display: block; }
   .recherche { max-width: none; }
-  .lien-tel { padding: 10px 0; }
+  .lien-tel, .signals a { display: inline-block; padding: 13px 0; }
+  .grid.g4:has(> .stat) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat { padding: 14px; min-width: 0; }
+  .stat b { font-size: 24px; overflow-wrap: anywhere; }
+  /* Petits à voir, assez grands à toucher. */
+  button.pill, .logo { position: relative; }
+  button.pill::after, .logo::after { content: ''; position: absolute; inset: -11px -6px; }
 }
 
 /* ---------- Accueil : une ligne par chose à faire ---------- */
@@ -426,7 +436,6 @@ button.item { width: 100%; text-align: left; font: inherit; color: inherit; }
 .faire-ligne:last-child { padding-bottom: 0; }
 .faire-texte { flex: 1 1 170px; min-width: 0; display: flex; flex-direction: column; gap: 3px; line-height: 1.45; overflow-wrap: anywhere; }
 .faire-actions { flex: none; justify-content: flex-end; margin-left: auto; }
-@media (max-width: 640px) { .chiffres { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* ---------- Mode appel : une entreprise à la fois, tout sous le pouce ---------- */
 .split.appel { grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr); }

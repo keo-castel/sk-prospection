@@ -76,6 +76,9 @@ export const STATUT_TONE = {
 export const CANAL_LABELS = { email: 'E-mail', sms: 'SMS', appel: 'Appel' };
 export const TEMP_LABELS = { chaud: 'Chaud', tiede: 'Tiède', froid: 'Froid' };
 
+// Début d'un texte, coupé entre deux mots.
+export const couper = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); if (x.length <= n) return x; const i = x.lastIndexOf(' ', n); return `${x.slice(0, i > 0 ? i : n)}…`; };
+
 export const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }) : '');
 export const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 

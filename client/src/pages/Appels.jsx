@@ -24,7 +24,7 @@ function Brief({ p, notify, load }) {
     <div className="card stack" style={{ gap: 8 }}>
       <div className="row between">
         <div><b>{p.nom}</b>{p.ville ? ` · ${p.ville}` : ''} {p.telephone && <a className="lien-tel" href={telHref(p.telephone)}>{p.telephone}</a>}
-          {p.statut === 'rdv' && p.rdv_le && <div className="small">RDV {quand(p.rdv_le)} · <a href={agenda(p)} target="_blank" rel="noreferrer">Mettre dans l'agenda</a></div>}</div>
+          {p.statut === 'rdv' && p.rdv_le && <div className="small">RDV {quand(p.rdv_le)} · <a className="lien-tel" href={agenda(p)} target="_blank" rel="noreferrer">Mettre dans l'agenda</a></div>}</div>
         <div className="row">
           <Pill tone={p.statut === 'rdv' ? 'copper' : ''}>{p.statut === 'rdv' ? 'Rendez-vous' : p.statut === 'devis' ? 'Devis en cours' : 'A répondu'}</Pill>
           {p.finances && <Pill title="Chiffres lus par Samir">{p.finances.ca != null ? `CA ${euros(p.finances.ca)} (${p.finances.annee})` : 'CA non publié'}</Pill>}
@@ -79,7 +79,7 @@ function Appel({ a, notify, load }) {
       )}
       <div className="row">
         {x && a.client_id && <button className="btn sm" onClick={() => act(() => api.post(`/appels/${a.id}/projet`), (r) => (r.projet ? 'Ajouté au cahier des charges de Karim' : "Pas de projet en cours à compléter (ou déjà ajouté) : il sera repris à la création du projet"))}>Envoyer à Karim</button>}
-        {a.statut !== 'a_analyser' && a.longueur > 0 && <button className="btn sm ghost" onClick={() => act(() => api.post(`/appels/${a.id}/analyser`), 'Mei relit la transcription')}>Relire à nouveau</button>}
+        {a.statut !== 'a_analyser' && a.longueur > 0 && <button className="btn sm ghost" onClick={() => act(() => api.post(`/appels/${a.id}/analyser`), 'Mei relit la transcription')}>Réanalyser</button>}
         <button className="btn sm ghost" onClick={() => confirm('Supprimer cet appel ?') && act(() => api.del(`/appels/${a.id}`), 'Appel supprimé')}>Supprimer</button>
       </div>
     </div>

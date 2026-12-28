@@ -2,7 +2,7 @@
 // le compte rendu en une touche. Pensé d'abord pour le téléphone, celui qui sert à appeler : la barre du bas reste sous
 // le pouce, la fiche suivante arrive tout de suite, et rien ne se perd si le réseau coupe (voir appels-local.js).
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, fmtTime, RESULTAT_LABELS } from '../api.js';
+import { api, fmtTime, couper, RESULTAT_LABELS } from '../api.js';
 import { Empty, ScorePill, Spinner, Chargement, Erreur } from '../ui.jsx';
 import { CompanyCard, AuditCard } from '../Prospect.jsx';
 import { quand, heure, smsHref, telHref, agenda } from '../rdv.js';
@@ -61,6 +61,8 @@ export default function Calls({ rules, notify, go, detail, setNbAppels }) {
       setVue({ ...v, file: v.file.filter((x) => !faites.has(x.id)), plusTard: v.plusTard.filter((x) => !faites.has(x.id)) });
       setErreur(null);
       charge.current = Date.now();
+      // Onglet resté ouvert depuis hier : la séance repart de zéro.
+      setSeance((z) => { const n = lireSeance(); return n.jour === z.jour ? z : n; });
     } catch (e) { setErreur(e); }
   }, []);
   useEffect(() => { purgerBrouillons(); load(); }, [load]);
@@ -88,6 +90,13 @@ export default function Calls({ rules, notify, go, detail, setNbAppels }) {
   const suivanteId = vue ? premiere(vue.file, seance, id) : null;
   const lireFiche = useCallback((x) => charger(x).then((r) => { if (courant.current === x) { setFiche(r); setFicheErreur(null); } }).catch((e) => { if (courant.current === x) setFicheErreur(e); }), [charger]);
   useEffect(() => { if (id) lireFiche(id); }, [id, lireFiche]);
+  // Réseau revenu : le script qui manquait se recharge tout seul.
+  useEffect(() => {
+    if (!ficheErreur || !id) return undefined;
+    const encore = () => lireFiche(id);
+    window.addEventListener('online', encore);
+    return () => window.removeEventListener('online', encore);
+  }, [ficheErreur, id, lireFiche]);
   useEffect(() => { if (suivanteId && fiche?.id === id) charger(suivanteId).catch(() => {}); }, [suivanteId, fiche, id, charger]);
 
   const majBrouillon = (patch) => { setBrouillon((b) => ({ ...b, ...patch })); garderBrouillon(id, patch); };
@@ -205,6 +214,7 @@ export default function Calls({ rules, notify, go, detail, setNbAppels }) {
   const autres = (base?.phones || []).filter((t) => t !== base.telephone && !(base.phones_ko || []).includes(t));
   const appels = (base?.appels || []).slice().reverse();
   const note = appels.find((a) => a.notes);
+  const avant = appels.filter((a) => a !== note);
   const rdvJour = vue.rdv.find((x) => new Date(x.rdv_le).toDateString() === new Date().toDateString() && new Date(x.rdv_le) > new Date());
   const compteurs = <>Aujourd'hui : <b>{c.jour.appels}</b> appel{s(c.jour.appels)}, <b>{c.jour.joints}</b> joint{s(c.jour.joints)}, <b>{c.jour.rdv}</b> RDV</>;
 
@@ -234,28 +244,28 @@ export default function Calls({ rules, notify, go, detail, setNbAppels }) {
           {fini && (!seance.faits.length && !vue.file.length && !vue.plusTard.length && !vue.rdv.length
             ? <Empty>Personne à appeler pour l'instant. Les entreprises sans réponse à nos e-mails, et celles qui demandent un appel, arriveront ici toutes seules.</Empty>
             : <Bilan seance={seance} vue={vue} onReprendre={reprendre} onListe={() => setListe(true)} onAccueil={() => go('home')} />)}
-          {!fini && !base && <div className="card raised"><Chargement erreur={ficheErreur} onRetry={() => lireFiche(id)} quoi="cette fiche" lignes={3} /></div>}
+          {!fini && !base && <Chargement erreur={ficheErreur} onRetry={() => lireFiche(id)} quoi="cette fiche" lignes={3} />}
           {!fini && base && (
             <>
               <div className="card raised appel-carte">
-                <p className="appel-motif">{ligne?.motif || (base.rappel_le ? `Rappel prévu ${quand(base.rappel_le)}` : 'Appel choisi par toi')}</p>
+                <p className="appel-motif">{rdvNote ? `RDV pris ${quand(rdvNote.rdv_le)}` : ligne?.motif || (base.rappel_le ? `Rappel prévu ${quand(base.rappel_le)}` : 'Appel choisi par toi')}</p>
                 <h2 className="h3">{base.nom}</h2>
                 <p className="small" style={{ margin: 0 }}>{[contact(base), base.ville, rules.SECTEURS.find((x) => x.id === base.secteur)?.label].filter(Boolean).join(' · ')}</p>
                 {base.rappel_demande?.message && <div className="notice info">Son message : « {base.rappel_demande.message} »</div>}
-                {base.reponse_extrait && !base.rappel_demande && <div className="notice info">Sa réponse : « {base.reponse_extrait.slice(0, 400)} »</div>}
+                {base.reponse_extrait && !base.rappel_demande && <div className="notice info">Sa réponse : « {couper(base.reponse_extrait, 400)} »</div>}
                 {note && <div className="appel-note"><span className="small">Dernière note, {fmtTime(note.date)} ({RESULTAT_LABELS[note.resultat] || note.resultat})</span>{note.notes}</div>}
                 {base.notes && <div className="appel-note"><span className="small">Note de la fiche</span>{base.notes}</div>}
                 {base.site_douteux && <div className="notice">Le site trouvé n'est peut-être pas le leur : n'en parle pas avant d'avoir vérifié avec eux.</div>}
-                {appels.length > 0 && (
+                {avant.length > 0 && (
                   <details className="technique">
-                    <summary>{appels.length > 1 ? `Les ${appels.length} appels d'avant` : "L'appel d'avant"}</summary>
-                    {appels.slice(0, 6).map((a) => <p key={a.date} className="small" style={{ margin: '6px 0 0' }}>{fmtTime(a.date)} : {RESULTAT_LABELS[a.resultat] || a.resultat}{a.notes ? `. ${a.notes}` : ''}</p>)}
+                    <summary>{note ? 'Les autres appels' : avant.length > 1 ? `Les ${avant.length} appels d'avant` : "L'appel d'avant"}</summary>
+                    {avant.slice(0, 6).map((a) => <p key={a.date} className="small" style={{ margin: '6px 0 0' }}>{fmtTime(a.date)} : {RESULTAT_LABELS[a.resultat] || a.resultat}{a.notes ? `. ${a.notes}` : ''}</p>)}
                   </details>
                 )}
                 {autres.length > 0 && <p className="small" style={{ margin: 0 }}>Autre numéro : {autres.map((t) => <a key={t} className="lien-tel" href={telHref(t)} onClick={() => majBrouillon({ appele: true })}>{t}</a>)}</p>}
               </div>
 
-              {!p ? <div className="card"><Chargement erreur={ficheErreur} onRetry={() => lireFiche(id)} quoi="le script" lignes={3} /></div> : (
+              {!p ? <Chargement erreur={ficheErreur} onRetry={() => lireFiche(id)} quoi="le script" lignes={3} /> : (
                 <>
                   <Script key={id} texte={p.script} notify={notify} />
                   <div className="card">
@@ -300,7 +310,7 @@ export default function Calls({ rules, notify, go, detail, setNbAppels }) {
             <details open={!vue.file.length || undefined}>
               <summary className="appel-titre">Rappels prévus plus tard ({vue.plusTard.length})</summary>
               <div className="list" style={{ marginTop: 10 }}>
-                {vue.plusTard.map((x) => <button type="button" key={x.id} className={`item ${x.id === id ? 'on' : ''}`} onClick={() => ouvrir(x.id)}><span className="name">{x.nom}</span><span className="small">{quand(x.rappel_le)}{(x.appels || []).at(-1)?.notes ? ` · ${x.appels.at(-1).notes.slice(0, 80)}` : ''}</span></button>)}
+                {vue.plusTard.map((x) => <button type="button" key={x.id} className={`item ${x.id === id ? 'on' : ''}`} onClick={() => ouvrir(x.id)}><span className="name">{x.nom}</span><span className="small">{quand(x.rappel_le)}{(x.appels || []).at(-1)?.notes ? ` · ${couper(x.appels.at(-1).notes, 80)}` : ''}</span></button>)}
               </div>
             </details>
           )}

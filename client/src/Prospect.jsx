@@ -1,4 +1,4 @@
-// Fiche entreprise complète : identité, audit du site, besoins, coordonnées, message et validateur.
+// Fiche entreprise complète : identité, examen du site, besoins, coordonnées, aperçu privé, message et contrôle.
 import React, { useEffect, useRef, useState } from 'react';
 import { api, CANAL_LABELS, fmtDate, fmtTime, annulerStatut, adresseValide, lireAction } from './api.js';
 import { telHref, smsHref, quand, agenda } from './rdv.js';
@@ -50,7 +50,7 @@ export function CompanyCard({ p, rules, notify, onChange }) {
       </div>
       {p.site_douteux && (
         <div className="notice" style={{ marginTop: 10 }}>
-          Ce site n'est sans doute pas celui de cette entreprise : l'adresse, l'audit et le script d'appel viennent peut-être d'une autre société.
+          Ce site n'est sans doute pas celui de cette entreprise : l'adresse, l'examen du site et le script d'appel viennent peut-être d'une autre société.
           {p.relance_suspendue ? ' Les relances sont suspendues en attendant ta réponse.' : ''}{' '}
           <a href={googleUrl(`${p.nom} ${p.ville || ''}`)} target="_blank" rel="noreferrer">Vérifie sur Google</a>, puis confirme, corrige le site ou écarte la fiche (« Mauvais site associé »).
           {onChange && (

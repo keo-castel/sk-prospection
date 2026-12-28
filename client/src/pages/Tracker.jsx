@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, download, STATUT_LABELS, CANAL_LABELS, fmtDate, fmtTime, annulerStatut, adresseValide } from '../api.js';
+import { api, download, STATUT_LABELS, CANAL_LABELS, fmtDate, fmtTime, annulerStatut, adresseValide, couper } from '../api.js';
 import { StatutPill, ScorePill, Pill, Field, Spinner, copy, Empty, Chargement } from '../ui.jsx';
 import { CompanyCard, AuditCard, ApercuCard, MessageEditor, History } from '../Prospect.jsx';
 import { quand, heure, agenda, champ } from '../rdv.js';
@@ -54,7 +54,7 @@ function Reponse({ p, notify, onChange, onSuite }) {
   );
 }
 
-function Statut({ p, patch, creerDevis }) {
+function Statut({ p, patch, creerDevis, appeler }) {
   const [rdv, setRdv] = useState(p.rdv_le ? champ(new Date(p.rdv_le)) : '');
   return (
     <div className="card stack">
@@ -71,7 +71,10 @@ function Statut({ p, patch, creerDevis }) {
           </div>
         </Field>
       )}
-      {['repondu', 'rdv', 'devis', 'signe'].includes(p.statut) && <div className="row"><button className="btn" onClick={creerDevis}>Créer le client et un devis</button></div>}
+      <div className="row">
+        {(p.telephone || p.phones?.length > 0) && !['stop', 'refuse', 'ecarte'].includes(p.statut) && <button className="btn" onClick={appeler}>Appeler avec le script</button>}
+        {['repondu', 'rdv', 'devis', 'signe'].includes(p.statut) && <button className="btn" onClick={creerDevis}>Créer le client et un devis</button>}
+      </div>
       <Field label="Notes"><textarea rows={3} defaultValue={p.notes || ''} onBlur={(e) => e.target.value !== (p.notes || '') && patch({ notes: e.target.value }, 'Notes enregistrées')} /></Field>
     </div>
   );
@@ -173,7 +176,7 @@ export default function Tracker({ rules, notify, refresh, go, detail }) {
               <div className="split">
                 <div className="stack">
                   {(sel.reponse_extrait || ['envoye', 'relance', 'repondu', 'rdv', 'devis'].includes(sel.statut)) && <Reponse key={`${sel.id}${sel.question?.id || ''}`} p={sel} notify={notify} onChange={(p) => { maj(p); load(); refresh(); }} onSuite={() => { lire(sel.id); load(); refresh(); }} />}
-                  <Statut key={`statut-${sel.id}`} p={sel} patch={patch} creerDevis={creerDevis} />
+                  <Statut key={`statut-${sel.id}`} p={sel} patch={patch} creerDevis={creerDevis} appeler={() => go('calls', sel.id)} />
                   <ApercuCard p={sel} notify={notify} onChange={maj} />
                 </div>
                 <div className="stack">
@@ -234,8 +237,8 @@ export default function Tracker({ rules, notify, refresh, go, detail }) {
             <tbody>
               {list.map((p) => (
                 <tr key={p.id} className="click" onClick={() => ouvrir(p.id)}>
-                  <td><button type="button" className="lien-ligne" onClick={(e) => { e.stopPropagation(); ouvrir(p.id); }}>{p.nom}</button><div className="small">{p.ville}</div>{conv && p.reponse_extrait && <div className="small tel-seul extrait">« {p.reponse_extrait.slice(0, 90)} »</div>}</td>
-                  {conv ? <td className="small tel-cache extrait">{p.reponse_extrait ? `« ${p.reponse_extrait.slice(0, 120)} »` : ''}</td> : <td className="small tel-cache">{rules.SECTEURS.find((x) => x.id === p.secteur)?.label || 'inconnu'}</td>}
+                  <td><button type="button" className="lien-ligne" onClick={(e) => { e.stopPropagation(); ouvrir(p.id); }}>{p.nom}</button><div className="small">{p.ville}</div>{conv && p.reponse_extrait && <div className="small tel-seul extrait">« {couper(p.reponse_extrait, 90)} »</div>}</td>
+                  {conv ? <td className="small tel-cache extrait">{p.reponse_extrait ? `« ${couper(p.reponse_extrait, 120)} »` : ''}</td> : <td className="small tel-cache">{rules.SECTEURS.find((x) => x.id === p.secteur)?.label || 'inconnu'}</td>}
                   <td className="small tel-cache"><span className="mot-long">{p.email || p.telephone || 'aucun'}</span><div className="faint">{CANAL_LABELS[p.canal]}</div></td>
                   <td className="tel-cache"><ScorePill score={p.score} temperature={p.temperature} /></td>
                   <td>{p.a_traiter ? <Pill tone="red">À traiter</Pill> : <StatutPill statut={p.statut} />}

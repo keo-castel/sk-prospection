@@ -103,7 +103,7 @@ export default function Settings({ status, notify, refresh }) {
           </div>
           <div className="card stack">
             <p className="eyebrow" style={{ margin: 0 }}>SMS et LinkedIn</p>
-            {check('sms', 'SMS pour les entreprises sans e-mail (portables uniquement)', !status?.sms.configured ? <span className="small"> · service d'envoi pas encore branché</span> : null)}
+            {check('sms', `SMS pour les entreprises sans e-mail (portables uniquement)${status && !status.sms.configured ? ' : service d\'envoi pas encore branché' : ''}`)}
             <div className="grid g2">
               <Field label="SMS par jour"><input {...num('smsDailyCap')} /></Field>
               <Field label="Invitations LinkedIn / jour"><input {...num('linkedinDaily')} /></Field>

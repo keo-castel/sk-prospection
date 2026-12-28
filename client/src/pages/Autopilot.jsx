@@ -78,7 +78,7 @@ export default function Autopilot({ notify, refresh, go }) {
       <div className="grid g4">
         <Stat label={`Nouveaux e-mails aujourd'hui (${st.emailCap} au plus)`} value={st.premiersToday ?? st.sentToday} tone="copper" />
         <Stat label={`Relances aujourd'hui (${st.relanceCap ?? '?'} au plus)`} value={st.relancesToday ?? 0} />
-        <Stat label={`SMS aujourd'hui (${st.smsCap} au plus)`} value={st.sms ? st.smsToday : 'non'} />
+        <Stat label={`SMS aujourd'hui (${st.smsCap} au plus)`} value={st.sms ? st.smsToday : 'pas branché'} />
         <Stat label="Dernière lecture des réponses" value={st.imap ? (st.lastInbox ? fmtTime(st.lastInbox) : 'bientôt') : 'pas branché'} />
         <Stat label="Dernier envoi" value={st.lastAction ? st.lastAction.nom : 'aucun'} />
       </div>
