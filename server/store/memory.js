@@ -5,7 +5,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { relanceDue } from '../rules.js';
 
-export function createMemoryStore(dataDir) {
+// latence (tests) : durée d'attente en millisecondes, tirée à chaque accès. Les lectures et les écritures ne sont alors
+// plus instantanées, comme avec la base en ligne : deux fonctions qui modifient la même fiche se croisent vraiment.
+export function createMemoryStore(dataDir, { latence = null } = {}) {
   const file = dataDir ? path.join(dataDir, 'db.json') : null;
   let s = null;
   const load = () => {
@@ -28,6 +30,19 @@ export function createMemoryStore(dataDir) {
   const save = () => { clearTimeout(timer); timer = setTimeout(flush, 50); };
   if (file) process.on('exit', flush);
   const clone = (x) => (x == null ? x : structuredClone(x));
+  const attendre = () => (latence ? new Promise((r) => { setTimeout(r, latence()); }) : null);
+  // Lit, laisse passer les autres, puis n'écrit que si rien n'a bougé entre-temps (comme store/supabase.js).
+  async function lireEtEcrire(lire, version, changer) {
+    for (;;) {
+      const vu = version(); const cur = lire();
+      if (latence) await attendre();
+      const suite = changer(cur);
+      if (latence) await attendre();
+      if (version() === vu) return suite();
+    }
+  }
+  const versions = new Map();
+  const bouge = (cle) => versions.set(cle, (versions.get(cle) || 0) + 1);
   const lc = (x) => (x || '').toLowerCase();
   const asArr = (x) => (Array.isArray(x) ? x : [x]);
 
@@ -64,6 +79,7 @@ export function createMemoryStore(dataDir) {
     kind: 'local',
     flush,
     async pList(f = {}) {
+      if (latence) await attendre();
       let list = load().prospects.filter((p) => match(p, f));
       list = list.sort(ORDERS[f.order || 'recent']);
       if (f.asc) {
@@ -85,19 +101,31 @@ export function createMemoryStore(dataDir) {
       });
     },
     async pCount(f = {}) { return load().prospects.filter((p) => match(p, f)).length; },
-    async pGet(id) { return clone(load().prospects.find((p) => p.id === id) || null); },
+    async pGet(id) {
+      const p = clone(load().prospects.find((x) => x.id === id) || null);
+      if (latence) await attendre();
+      return p;
+    },
     async pInsert(p) {
       const row = { id: crypto.randomUUID(), ...p };
       load().prospects.unshift(row);
       save();
       return clone(row);
     },
-    async pUpdate(id, patch) {
-      const p = load().prospects.find((x) => x.id === id);
-      if (!p) return null;
-      Object.assign(p, clone(patch));
-      save();
-      return clone(p);
+    async pUpdate(id, patch, { action = null } = {}) {
+      const trouver = () => load().prospects.find((x) => x.id === id) || null;
+      return lireEtEcrire(() => clone(trouver()), () => versions.get(id), (cur) => {
+        const voulu = cur && (typeof patch === 'function' ? patch(cur) : patch);
+        return () => {
+          const p = trouver();
+          if (!p || !voulu) return clone(p);
+          Object.assign(p, clone(voulu));
+          if (action) p.historique = [...(p.historique || []), { date: new Date().toISOString(), action }].slice(-50);
+          bouge(id);
+          save();
+          return clone(p);
+        };
+      });
     },
     async pDelete(id) { const st = load(); st.prospects = st.prospects.filter((p) => p.id !== id); save(); },
     async stats(now = new Date()) {
@@ -121,8 +149,29 @@ export function createMemoryStore(dataDir) {
       };
     },
 
-    async kvGet(key) { return clone(load().kv[key] ?? null); },
-    async kvSet(key, value) { load().kv[key] = clone(value); save(); },
+    async kvGet(key) {
+      const v = clone(load().kv[key] ?? null);
+      if (latence) await attendre();
+      return v;
+    },
+    async kvSet(key, value) {
+      if (latence) await attendre();
+      load().kv[key] = clone(value);
+      bouge(`kv:${key}`);
+      save();
+    },
+    async kvPatch(key, fn) {
+      return lireEtEcrire(() => clone(load().kv[key] ?? null), () => versions.get(`kv:${key}`), (cur) => {
+        const value = fn(cur);
+        return () => {
+          if (value == null) return clone(load().kv[key] ?? null);
+          load().kv[key] = clone(value);
+          bouge(`kv:${key}`);
+          save();
+          return clone(value);
+        };
+      });
+    },
 
     async oppList() { return [...load().opposition]; },
     async oppAdd(v) { const st = load(); if (!st.opposition.includes(v)) st.opposition.push(v); save(); },

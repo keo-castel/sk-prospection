@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_SENDER } from './rules.js';
 import { TRANCHES_DEFAUT, SECTEURS } from './sectors.js';
+import { FREE_MAIL } from './adresses.js';
 import { createMemoryStore } from './store/memory.js';
 import { createSupabaseStore } from './store/supabase.js';
 
@@ -76,7 +77,6 @@ const domainOfUrl = (u) => {
   try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return null; }
 };
 const domainOfEmail = (e) => (e || '').split('@')[1]?.toLowerCase() || null;
-const FREE_MAIL = /^(gmail|hotmail|outlook|live|yahoo|orange|wanadoo|free|sfr|laposte|icloud|neuf|bbox)\./;
 
 // ---------- Réglages ----------
 let settingsCache = null;
@@ -112,11 +112,12 @@ export async function updateSettings(patch) {
 
 // ---------- État (autopilote, chasse) ----------
 export const getState = async (key) => (await store().kvGet(key)) || {};
-export async function setState(key, patch) {
-  const next = { ...(await getState(key)), ...patch };
-  await store().kvSet(key, next);
-  return next;
-}
+// patch : objet, ou fonction qui reçoit l'état frais (null : rien à changer). Une autre fonction peut écrire au même
+// moment (tâche planifiée, worker, écran) : chacune garde ses changements.
+export const setState = (key, patch) => store().kvPatch(key, (cur) => {
+  const p = typeof patch === 'function' ? patch(cur || {}) : patch;
+  return p ? { ...cur, ...p } : null;
+}).then((v) => v || {});
 
 // ---------- Prospects ----------
 export const listProspects = (f) => store().pList(f);
@@ -137,15 +138,10 @@ export async function addProspect(data) {
   return store().pInsert(p);
 }
 
+// patch : objet, ou fonction qui reçoit la fiche fraîche et renvoie ce qui change (null : rien, la fiche revient telle quelle).
 export async function updateProspect(id, patch, action = null) {
-  const next = { ...patch };
-  if ('site' in next) next.site_domain = next.site ? domainOfUrl(next.site) : null;
-  if (action) {
-    const cur = await store().pGet(id);
-    if (!cur) throw Object.assign(new Error('Fiche introuvable'), { status: 404 });
-    next.historique = [...(cur.historique || []), { date: now(), action }].slice(-50);
-  }
-  const p = await store().pUpdate(id, next);
+  const complet = (x) => (x && 'site' in x ? { ...x, site_domain: x.site ? domainOfUrl(x.site) : null } : x);
+  const p = await store().pUpdate(id, typeof patch === 'function' ? (cur) => complet(patch(cur)) : complet(patch), { action });
   if (!p) throw Object.assign(new Error('Fiche introuvable'), { status: 404 });
   return p;
 }
@@ -170,11 +166,13 @@ export async function knownSirens(sirens) {
   return out;
 }
 
-// Un seul message par domaine : on n'écrit pas à deux personnes de la même entreprise.
+// Un seul message par domaine : on n'écrit pas à deux personnes de la même entreprise. Adresse d'une messagerie grand
+// public (Gmail, Orange, AOL…) : c'est l'adresse exacte qui compte (deux sociétés du même artisan, par exemple).
 export async function domainAlreadyContacted(email, exceptId) {
   const d = domainOfEmail(email);
-  if (!d || FREE_MAIL.test(d)) return false;
-  return (await store().pCount({ email_domain: d, envoye: true, not_id: exceptId })) > 0;
+  if (!d) return false;
+  const meme = FREE_MAIL.test(`@${d}`) ? { email } : { email_domain: d };
+  return (await store().pCount({ ...meme, envoye: true, not_id: exceptId })) > 0;
 }
 
 // ---------- Liste d'opposition (RGPD) ----------
@@ -241,5 +239,17 @@ export const claimJob = () => store().jobClaim();
 export const jobDone = (id, error) => store().jobDone(id, error);
 export const jobsPending = (type) => store().jobsPending(type);
 export const cancelJobs = (type) => store().jobsCancel(type);
-export const lock = (name, ttlSec) => store().lock(name, ttlSec);
-export const unlock = (name) => store().unlock(name);
+// Un verrou n'a pas de propriétaire en base : passé sa durée, une autre fonction a pu le reprendre. On ne libère donc
+// que ceux pris ici et encore valables.
+const pris = new Map();
+export async function lock(name, ttlSec) {
+  const ok = await store().lock(name, ttlSec);
+  if (ok) pris.set(name, Date.now() + ttlSec * 1000);
+  return ok;
+}
+export async function unlock(name) {
+  const fin = pris.get(name);
+  pris.delete(name);
+  if (fin && Date.now() >= fin) return;
+  await store().unlock(name);
+}

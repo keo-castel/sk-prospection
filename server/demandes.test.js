@@ -12,7 +12,7 @@ for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_K
 Object.assign(process.env, { SK_SMTP_HOST: 'smtp.exemple', SK_SMTP_USER: 'contact@sk-exemple.fr', SK_SMTP_PASS: 'x', SK_FROM_EMAIL: 'contact@sk-exemple.fr' });
 const nodemailer = (await import('nodemailer')).default;
 let partis = [];
-nodemailer.createTransport = () => ({ sendMail: async (m) => { partis.push(m); return { messageId: `<${partis.length}@exemple>`, accepted: [m.to], rejected: [] }; } });
+nodemailer.createTransport = () => ({ use: () => {}, sendMail: async (m) => { partis.push(m); return { messageId: `<${partis.length}@exemple>`, accepted: [m.to], rejected: [] }; } });
 const dns = (await import('node:dns')).promises;
 dns.resolveMx = async () => [{ exchange: 'mx.exemple', priority: 10 }];
 const db = await import('./db.js');

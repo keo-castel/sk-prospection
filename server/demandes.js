@@ -114,7 +114,7 @@ export async function accuserReception(p, d) {
   ].join('\n\n');
   const r = await sendEmail({ to: d.email, subject: 'Votre demande est bien arrivée', text: corps, senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), interne: true });
   await db.countSend('accuse');
-  await db.updateProspect(p.id, { demande_site: { ...d, accuse: new Date().toISOString() }, message_id: p.message_id || r.messageId, boite: p.boite || r.boite }, 'Accusé de réception envoyé');
+  await db.updateProspect(p.id, { demande_site: { ...d, accuse: new Date().toISOString() }, message_id: p.message_id || r.messageId, boite: p.boite || r.boite, ecrit_le: new Date().toISOString() }, 'Accusé de réception envoyé');
   return true;
 }
 

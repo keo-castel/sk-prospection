@@ -47,6 +47,8 @@ async function ecrire(p, s, { sujet, paragraphes, agenda }) {
     senderName: [s.sender.nom, s.sender.societe].filter(Boolean).join(' · '), boite: boiteDe(p), inReplyTo: p.message_id || null, interne: true, agenda,
   });
   await db.countSend('email').catch(() => {});
+  // Sa réponse (« je ne peux plus jeudi ») doit être lue, même s'il n'a jamais reçu d'e-mail de prospection.
+  await db.updateProspect(p.id, (cur) => ({ ecrit_le: new Date().toISOString(), boite: cur.boite || r.boite, message_ids: [...(cur.message_ids || []), r.messageId].filter(Boolean).slice(-30) }));
   return r;
 }
 

@@ -3,24 +3,26 @@
 // Garde-fous : plafond quotidien avec montée en charge, heures de bureau (heure de Paris), délai aléatoire entre deux envois,
 // liste d'opposition, un seul contact par entreprise, pause automatique si trop d'e-mails reviennent en erreur.
 import * as db from './db.js';
-import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress, boiteDe, boiteSk, boitesEnvoi } from './mailer.js';
+import { sendEmail, smtpConfigured, imapConfigured, checkInbox, fromAddress, boiteDe, boiteSk, boitesEnvoi, boitesLecture, nosIdentifiants } from './mailer.js';
+import { expedier, reprendreEnvois, genreErreurEnvoi, adresseRefusee, pauserBoite, enPauseBoite, TRACE_MS } from './envoi.js';
 import { sendSms, smsConfigured } from './sms.js';
-import { relanceDue, relanceText, doitStopper, mobileOf, resigner, callScript, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
+import { relanceDue, relancePerimee, relanceText, doitStopper, telLisible, mobileOf, resigner, callScript, RELANCE_JOURS, STOP_APRES_JOURS } from './rules.js';
 import { validate, signatureAJour, startHunt, processJobs } from './pipeline.js';
 import { verificationActive, verifierEmail, adresseSure } from './verif-email.js';
 import { facturationMensuelle } from './gestion.js';
 import { ronde } from './supervision.js';
-import { traiterReponses } from './ines.js';
+import { traiterReponses, fermerReponse } from './ines.js';
+import { prevenir } from './prevenir.js';
 import { demanderEtude } from './marche.js';
 import { aiInfo } from './ai/providers.js';
 import { resumeCouts } from './ai/couts.js';
 import { domaineRecoitMails, domaineEmail, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { siteDouteux } from './correspondance.js';
 import { lienPourEmail } from './apercu.js';
-import { localParts, jourFerie, jourOuvre, lundiDe } from './calendrier.js';
+import { localParts, jourFerie, jourOuvre, lundiDe, apresJoursOuvres, instant, jourFr } from './calendrier.js';
 import { listeDuMatin } from './telephone.js';
 import { suivreRdv } from './rdv.js';
-export { localParts, jourFerie };
+export { localParts, jourFerie, genreErreurEnvoi };
 
 const INBOX_EVERY_MS = 15 * 60_000;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -134,6 +136,9 @@ export async function autopilotState() {
     boites: boitesEnvoi().map((b) => ({ boite: b, adresse: fromAddress(b), nouvelles: b === (boiteSk() ? 'sk' : 'origine') })),
     rampeSk: rampe.active ? { plafond: rampe.plafond, envoyes: rampe.envoyes } : null,
     lectureKo: st.lectureKo || [],
+    lectures: st.lectures || {},
+    // Boîtes que leur hébergeur empêche d'envoyer pour l'instant (quota du jour, refus) : elles reprennent seules.
+    boitesPause: boitesEnvoi().filter((b) => enPauseBoite(st, b)).map((b) => ({ boite: b, adresse: fromAddress(b), jusqua: st.boitesPause[b].jusqua, motif: st.boitesPause[b].motif })),
     smsToday,
     smsCap: s.smsDailyCap,
     inWindow: inWindow(s),
@@ -165,7 +170,7 @@ const senderName = (s) => [s.sender.nom, s.sender.societe].filter(Boolean).join(
 export async function sendFirst(p, opts = {}) {
   // Un seul envoi à la fois par fiche : « Envoyer maintenant » et un tour d'autopilote au même instant
   // (ou deux appuis rapprochés) ne peuvent pas faire partir deux fois le même message.
-  if (!(await db.lock(`envoi:${p.id}`, 120))) throw new Error("Déjà envoyé ou en cours d'envoi : rien ne part");
+  if (!(await db.lock(`envoi:${p.id}`, 600))) throw new Error("Déjà envoyé ou en cours d'envoi : rien ne part");
   try { return await premierEnvoi(p, opts); } finally { await db.unlock(`envoi:${p.id}`); }
 }
 
@@ -211,6 +216,7 @@ async function premierEnvoi(p, { force = false } = {}) {
     await db.updateProspect(p.id, { statut: (p.relances || []).length ? 'relance' : 'envoye' }, 'Déjà envoyé : sorti de la file');
   }
   if (p.date_envoi || !['approuve', 'a_valider'].includes(p.statut)) throw new Error('Déjà envoyé ou plus en attente : rien ne part');
+  if (p.envoi_en_cours) throw new Error("Déjà envoyé, peut-être : le dernier envoi a été interrompu, je vérifie avant d'en refaire un");
   p = await signatureAJour(p);
   const validation = await validate(p);
   if (!validation.ok) {
@@ -226,8 +232,8 @@ async function premierEnvoi(p, { force = false } = {}) {
       return { test: true };
     }
     const r = await sendSms({ to, content: p.sms });
-    await db.countSend('sms');
     await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId }, `SMS envoyé à ${to}`);
+    await db.countSend('sms').catch(() => {});
     await db.log(`SMS envoyé à ${p.nom} (${to})`);
     await db.activity('facteur', `SMS envoyé à ${p.nom} 📱`);
     return r;
@@ -258,12 +264,18 @@ async function premierEnvoi(p, { force = false } = {}) {
   const verif = await adresseVerifiee(p);
   if (verif === 'abandon') return { verifie: 'invalide' };
   if (verif) p = verif;
-  const r = await sendEmail({ to: p.email, subject: p.objet, text: p.message, senderName: senderName(s), boite: boiteDe(p) });
-  await db.countSend('email');
-  await db.countSend('premier');
-  if (r.boite === 'sk') await db.countSend('boite_sk');
-  // La boîte du premier e-mail est retenue : relances et réponses partiront d'elle, dans le même fil.
-  await db.updateProspect(p.id, { statut: 'envoye', date_envoi: new Date().toISOString(), message_id: r.messageId, boite: r.boite }, `E-mail envoyé à ${p.email}`);
+  // La vérification a pu prendre une demi-minute : la fiche est relue juste avant l'envoi (stop, réponse, texte
+  // corrigé…). La boîte du premier e-mail est retenue : relances et réponses partiront d'elle, dans le même fil.
+  const r = await expedier(p, 'premier', {
+    to: p.email, subject: p.objet, text: p.message, senderName: senderName(s), boite: boiteDe(p),
+    encore: (cur) => ['approuve', 'a_valider'].includes(cur.statut) && !cur.date_envoi && !cur.a_repondu && cur.email === p.email && cur.objet === p.objet && cur.message === p.message,
+  });
+  if (!r) throw new Error('Cette fiche vient de changer : rien ne part, elle sera reprise au prochain tour');
+  if (r.oppose) {
+    await db.updateProspect(p.id, { statut: 'stop' }, "Adresse dans la liste d'opposition");
+    throw new Error("Adresse dans la liste d'opposition");
+  }
+  if (r.incertain) return r;
   await db.log(`E-mail envoyé à ${p.nom} (${p.email})`);
   await db.activity('facteur', `E-mail envoyé à ${p.nom} ✉️`);
   return r;
@@ -287,7 +299,7 @@ export async function envoyerExemple(to) {
 }
 
 export async function sendRelance(p) {
-  if (!(await db.lock(`envoi:${p.id}`, 120))) return null;
+  if (!(await db.lock(`envoi:${p.id}`, 600))) return null;
   try { return await relancer(p); } finally { await db.unlock(`envoi:${p.id}`); }
 }
 
@@ -302,7 +314,8 @@ async function relancer(p) {
   // mais on ne tranche pas non plus à ta place. La conversation reste ouverte (une réponse sera lue) et la fiche
   // te demande de confirmer le site ou de l'écarter. Adresse saisie à la main ou notée à l'appel : le destinataire
   // est le bon quel que soit le site, la relance part.
-  if (p.relance_suspendue) return null;
+  if (p.relance_suspendue || p.envoi_en_cours) return null;
+  if (relancePerimee(p)) { await finDeSequence(p, s); return null; }
   // Premier message parti à une adresse qui n'est pas celle de l'entreprise (médiateur, exemple, faute de frappe) :
   // l'entreprise ne l'a jamais reçu. On arrête les relances et on bascule sur le téléphone.
   const hors = p.email_source === 'site' && adresseHorsEntreprise(p.email);
@@ -328,26 +341,17 @@ async function relancer(p) {
     await db.updateProspect(p.id, { test_at: new Date().toISOString() }, `Relance ${n} de test`);
     return { test: true };
   }
-  const r = await sendEmail({ to: p.email, subject: `Re: ${p.objet}`, text, inReplyTo: p.message_id, senderName: senderName(s), boite: boiteDe(p) });
-  await db.countSend('email');
-  if (r.boite === 'sk') await db.countSend('boite_sk');
-  await db.updateProspect(p.id, { statut: 'relance', relances: [...(p.relances || []), { date: new Date().toISOString(), message_id: r.messageId, texte: text }] }, `Relance ${n} envoyée`);
+  const r = await expedier(p, 'relance', {
+    to: p.email, subject: `Re: ${p.objet}`, text, inReplyTo: p.message_id, senderName: senderName(s), boite: boiteDe(p), n,
+    encore: (cur) => ['envoye', 'relance'].includes(cur.statut) && !cur.a_repondu && !cur.relance_suspendue && cur.email === p.email
+      && (cur.relances || []).length === (p.relances || []).length && (cur.pas_avant || null) === (p.pas_avant || null),
+  });
+  if (!r) return null;
+  if (r.oppose) { await db.updateProspect(p.id, { statut: 'stop' }, "Relance annulée : liste d'opposition"); return null; }
+  if (r.incertain) return r;
   await db.log(`Relance ${n} envoyée à ${p.nom}`);
   await db.activity('facteur', `Relance ${n} envoyée à ${p.nom}`);
   return r;
-}
-
-// Erreur d'envoi : 'regle' (déjà traitée par sendFirst), 'connexion' (identifiants refusés), 'panne' (la boîte d'envoi
-// ne répond pas : toutes les fiches sont concernées), 'passagere' (refus temporaire pour ce destinataire : on
-// réessaiera cette fiche), 'refus' (le destinataire est refusé : la fiche passe en erreur).
-// On se fie aux codes de la bibliothèque d'envoi, pas au texte (une adresse contenant « auth » ne met plus en pause).
-export function genreErreurEnvoi(err) {
-  if (/non conforme|opposition|déjà été contactée|Adresse invalide|Déjà envoyé/.test(err.message || '')) return 'regle';
-  const rc = +err.responseCode || 0;
-  if (err.code === 'EAUTH' || rc === 534 || rc === 535) return 'connexion';
-  if (rc >= 400 && rc < 500) return 'passagere';
-  if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'EDNS', 'ECONNRESET', 'ECONNREFUSED', 'ETLS'].includes(err.code)) return 'panne';
-  return 'refus';
 }
 
 const recentlyTested = (p) => p.test_at && Date.now() - new Date(p.test_at) < 20 * 3600_000;
@@ -357,21 +361,40 @@ const recentlyTested = (p) => p.test_at && Date.now() - new Date(p.test_at) < 20
 // l'adresse (sur la fiche ou à l'appel) permettra de renvoyer le premier message depuis le début.
 export async function versLeTelephone(p, motif, extra = {}) {
   const tel = p.telephone || (p.phones || [])[0];
-  if (tel) {
-    const s = await db.settings();
-    await db.updateProspect(p.id, { ...extra, statut: 'a_appeler', canal: 'appel', telephone: tel, script_appel: callScript({ ...p, ...extra }, s.sender) }, `${motif} : passe dans « À appeler »`);
-    await db.activity('standardiste', `${p.nom} : ${motif.charAt(0).toLowerCase() + motif.slice(1)}. Je la mets dans la liste d'appels (${tel})`);
-  } else {
-    await db.updateProspect(p.id, { erreur: motif, ...extra, statut: 'erreur' }, motif);
-    await db.activity('standardiste', `${p.nom} : ${motif.charAt(0).toLowerCase() + motif.slice(1)}, et pas de téléphone. Corrige l'adresse sur la fiche`, 'error');
-  }
+  const script = tel && callScript({ ...p, ...extra }, (await db.settings()).sender);
+  // La fiche a bougé entre-temps (réponse, stop, RDV) : on n'y touche pas.
+  let bouge = false;
+  await db.updateProspect(p.id, (cur) => {
+    bouge = cur.statut !== p.statut || (cur.a_repondu && !p.a_repondu);
+    if (bouge) return null;
+    return tel ? { ...extra, statut: 'a_appeler', canal: 'appel', telephone: tel, script_appel: script } : { erreur: motif, erreur_le: new Date().toISOString(), ...extra, statut: 'erreur' };
+  }, tel ? `${motif} : passe dans « À appeler »` : motif);
+  if (bouge) return;
+  const phrase = `${p.nom} : ${motif.charAt(0).toLowerCase() + motif.slice(1)}`;
+  if (tel) await db.activity('standardiste', `${phrase}. Je la mets dans la liste d'appels (${tel})`);
+  else await db.activity('standardiste', `${phrase}, et pas de téléphone. Corrige l'adresse sur la fiche`, 'error');
 }
 
 // Date d'il y a n jours (ISO), pour ne lire en base que les conversations concernées.
 const ilYa = (jours, now = new Date()) => new Date(now - jours * 86400_000).toISOString();
-// Conversations relues (réponses, fin de séquence) pendant 60 jours après le premier e-mail : au-delà, la relève
-// et les tours ne les lisent plus, pour ne pas grossir sans fin (relances coupées dans les réglages, SMS).
+// Conversations relues jusqu'à 60 jours après le dernier message échangé (le nôtre ou le sien), quel que soit leur
+// statut : un prospect qui a dit non, qu'on appelle ou dont la séquence est finie peut encore écrire.
 export const SUIVI_JOURS = 60;
+const SUIVIS = ['envoye', 'relance', 'repondu', 'rdv', 'devis', 'a_appeler', 'refuse', 'stop', 'erreur', 'ecarte'];
+const dernierEchange = (p) => Math.max(0, ...[p.date_envoi, p.ecrit_le, p.date_reponse, p.suite_le, p.derniere_reponse?.date, ...(p.relances || []).map((r) => r.date)].filter(Boolean).map((d) => new Date(d).getTime()));
+export async function conversationsSuivies(now = new Date()) {
+  const base = { light: true, order: 'date_envoi', limit: 10000 };
+  const [parties, vivantes, autres] = await Promise.all([
+    db.listProspects({ ...base, envoye: true, statut: ['envoye', 'relance'] }),
+    // Confirmation de RDV ou accusé de réception (ecrit_le) : parfois le seul e-mail reçu, la réponse est lue aussi.
+    db.listProspects({ ...base, statut: ['repondu', 'rdv', 'devis'] }),
+    db.listProspects({ ...base, statut: ['a_appeler', 'refuse', 'stop', 'erreur', 'ecarte'], envoye_apres: ilYa(2 * SUIVI_JOURS, now) }),
+  ]);
+  return [...parties, ...vivantes, ...autres].filter((p) => p.email && (p.date_envoi || p.ecrit_le) && p.canal !== 'sms' && (['envoye', 'relance'].includes(p.statut) || dernierEchange(p) > now - SUIVI_JOURS * 86400_000));
+}
+// Boîte lue il y a peu ? Sans lecture récente, le prospect a peut-être déjà répondu : pas de relance.
+const LECTURE_VALABLE_MS = 45 * 60_000;
+const lueRecemment = (st, boite) => !boitesLecture().includes(boite) || Date.now() - new Date(st.lectures?.[boite] || 0) < LECTURE_VALABLE_MS;
 const enPause = (p) => p.pas_avant && new Date(p.pas_avant) > Date.now();
 
 // Part du plafond quotidien réservée aux premiers e-mails : un envoi sur trois (chaque conversation appelle ensuite
@@ -385,17 +408,18 @@ export async function nextAction() {
   const [jour, capPremiers, rampe, st] = await Promise.all([envoisDuJour(), emailCap(s), rampeSk(), db.getState('autopilot')]);
   const capRelances = relanceCap(s);
   // La boîte de SK pleine pour aujourd'hui (montée en charge) : ses conversations attendent demain.
-  const boiteLibre = (p) => boiteDe(p) !== 'sk' || rampe.place > 0;
+  // Une boîte en pause (son hébergeur refuse d'envoyer) garde ses messages pour plus tard.
+  const boiteLibre = (p) => (boiteDe(p) !== 'sk' || rampe.place > 0) && !enPauseBoite(st, boiteDe(p));
   // Les meilleurs scores partent en premier.
-  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p) && !p.date_envoi);
+  const approved = (await db.listProspects({ statut: 'approuve', light: true, order: 'score', limit: 200 })).filter((p) => !recentlyTested(p) && !p.date_envoi && !p.envoi_en_cours);
   const premier = jour.premiers < capPremiers ? approved.find((p) => p.canal === 'email' && boiteLibre(p)) : null;
   let relance = null;
   if (jour.relances < capRelances) {
-    // Une boîte dont le courrier n'a pas pu être lu à la dernière relève : pas de relance depuis elle (le prospect
-    // a peut-être répondu), jusqu'à la prochaine lecture réussie.
+    // Une boîte dont le courrier n'a pas pu être lu à la dernière relève, ou pas depuis trois quarts d'heure : pas de
+    // relance depuis elle (le prospect a peut-être répondu), jusqu'à la prochaine lecture réussie.
     const illisibles = new Set(st.lectureKo || []);
     const sent = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(RELANCE_JOURS[0]), light: true, order: 'date_envoi', asc: true, limit: 10000 });
-    relance = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p) && !enPause(p) && boiteLibre(p) && !illisibles.has(boiteDe(p))) || null;
+    relance = sent.find((p) => relanceDue(p) && p.email && p.canal !== 'sms' && !recentlyTested(p) && !enPause(p) && !p.envoi_en_cours && boiteLibre(p) && !illisibles.has(boiteDe(p)) && lueRecemment(st, boiteDe(p))) || null;
   }
   // Les deux files avancent au même rythme dans la journée : celle qui a le moins entamé son plafond passe d'abord.
   if (premier && relance) return jour.premiers / capPremiers <= jour.relances / capRelances ? { type: 'email', p: premier } : { type: 'relance', p: relance };
@@ -409,75 +433,185 @@ export async function nextAction() {
 }
 
 // ---------- Boîte de réception ----------
+const memesChiffres = (t) => String(t || '').replace(/\D/g, '').replace(/^(?:00)?33(?=\d{9}$)/, '0');
+const dernieres = (liste, n) => [...new Set(liste)].slice(-n);
+
+// Ce qu'une réponse change sur la fiche fraîche. nous : nos propres numéros (jamais repris comme ceux du prospect).
+function ficheApresReponse(cur, r, vus, nous) {
+  const date = r.date;
+  const suite = {
+    messages_vus: dernieres([...(cur.messages_vus || []), ...vus], 60), date_reponse: date, reponse_extrait: r.extrait, reponse_de: r.de || cur.email,
+    reponses: [...(cur.reponses || []), { date, de: r.de || cur.email, sujet: (r.sujet || '').slice(0, 150), extrait: r.extrait.slice(0, 800), ...(r.stop ? { stop: true } : {}) }].slice(-12),
+    reponse_par: r.par || null, reponse_illisible: !!r.illisible, reponse_doute: !!r.doute, envoi_incertain: null, ...(cur.relance_suspendue === 'envoi' ? { relance_suspendue: null } : {}),
+  };
+  if (r.stop) return { ...suite, statut: 'stop', a_repondu: true, fin_sequence: false, ines_vu: true, rappel_demande: null, rappel_le: null };
+  // Arrêté par toi, ou il avait demandé l'arrêt : la fiche ne rouvre pas seule, Inès te montre son message.
+  if (cur.statut === 'stop' && !cur.fin_sequence) return { ...suite, ines_vu: false };
+  // Message précédent resté sans suite : Inès le garde en tête (« oui, volontiers », puis « plutôt jeudi »).
+  const enAttente = ['repondu', 'rdv', 'devis'].includes(cur.statut) && cur.reponse_extrait && !(cur.suite_le && new Date(cur.suite_le) >= new Date(cur.date_reponse || 0));
+  const ko = new Set([...nous, ...(cur.phones_ko || []).map(memesChiffres)]);
+  const tels = (r.telephones || []).filter((t) => !ko.has(memesChiffres(t)));
+  const connus = [cur.telephone, ...(cur.phones || [])].filter(Boolean);
+  const dejaAppele = !!(cur.appels || []).length;
+  const veutUnAppel = (r.veut_appel || (tels.length && dejaAppele)) && (tels.length || connus.length);
+  return {
+    ...suite, a_repondu: true, ines_vu: false, fin_sequence: false, erreur: null, bounce: false, reponse_precedente: enAttente ? String(cur.reponse_extrait).slice(0, 800) : null,
+    ...(['rdv', 'devis', 'signe'].includes(cur.statut) ? {} : { statut: 'repondu' }),
+    ...(tels.length ? { telephone: telLisible(tels[0]), phones: [...new Map([...tels.map(telLisible), ...connus].map((t) => [memesChiffres(t), t])).values()] } : {}),
+    ...(veutUnAppel ? { rappel_demande: { date, moment: 'peu_importe', message: r.extrait.slice(0, 300) }, rappel_le: null } : {}),
+  };
+}
+
+// Pas là : les relances attendent son retour (9 h ce jour-là), ou 7 jours ouvrés si la date n'est pas lisible.
+export function repriseApresAbsence({ retour, date }) {
+  return instant(retour || apresJoursOuvres(localParts(new Date(date)).ymd, 7), 9);
+}
+
 export async function syncInbox({ client = null, clients = null } = {}) {
   if (!client && !clients && !imapConfigured()) return { replies: 0, bounces: 0 };
-  // Suivies : les conversations en cours, et aussi celles arrêtées en route sans réponse, pour ne pas manquer une réponse
-  // tardive : fin de séquence (17 jours sans réponse) ou erreur d'envoi d'une relance.
-  const suivi = { envoye_apres: ilYa(SUIVI_JOURS), light: true, order: 'date_envoi', limit: 10000 };
-  const [enCours, arretees] = await Promise.all([
-    db.listProspects({ ...suivi, statut: ['envoye', 'relance'] }),
-    db.listProspects({ ...suivi, statut: ['stop', 'erreur', 'a_appeler'], a_repondu: false }),
-  ]);
-  const watched = [...enCours, ...arretees.filter((p) => (p.statut === 'erreur' ? !p.bounce : p.fin_sequence))]
-    .filter((p) => p.email && p.canal !== 'sms');
+  const watched = await conversationsSuivies();
   if (watched.length) await db.activity('standardiste', `Je relève le courrier (${watched.length} conversations en cours)…`);
+  const s = await db.settings();
+  const equipe = [s.sender.email, s.alertes?.email, s.alertes?.appelant, process.env.ALLOWED_EMAILS].join(' ').split(/[\s,;]+/).filter((e) => e.includes('@'));
+  const avant = await db.getState('autopilot');
   let lecture;
   try {
-    lecture = await checkInbox(watched, { client, clients });
+    lecture = await checkInbox(watched, { client, clients, dejaVus: avant.avisVus || [], nous: equipe });
   } catch (err) {
     // Aucune boîte lisible : pas de relance tant que le courrier n'a pas été relu.
-    await db.setState('autopilot', { lectureKo: boitesEnvoi() });
+    const toutes = boitesLecture().length ? boitesLecture() : boitesEnvoi();
+    await db.setState('autopilot', (st) => ({ lectureKo: toutes, essaiLecture: new Date().toISOString(), lectureKoDepuis: Object.fromEntries(toutes.map((b) => [b, st.lectureKoDepuis?.[b] || new Date().toISOString()])) }));
     throw err;
   }
-  const { replies, bounces, erreurs = [] } = lecture;
+  const { replies, erreurs, vus, absences, arrets, ambigus, avisVus, lues } = lecture;
   for (const e of erreurs) await db.log(`Lecture des réponses impossible (boîte ${e.boite === 'sk' ? 'de SK' : "d'origine"}) : ${e.message}`, 'error');
-  if (watched.length && !replies.length && !bounces.length) await db.activity('standardiste', 'Rien de nouveau dans la boîte');
+  if (watched.length && !replies.length && !lecture.bounces.length) await db.activity('standardiste', 'Rien de nouveau dans la boîte');
+  const fiche = (id) => watched.find((x) => x.id === id);
+  const nous = [s.sender.telephone, ...(s.alertes?.telephones || [])].map(memesChiffres).filter(Boolean);
+  const aTraiter = [];
   for (const r of replies) {
-    const p = watched.find((x) => x.id === r.id);
+    const p = fiche(r.id);
     if (r.stop) {
-      await db.addOpposition(p.email);
-      await db.updateProspect(r.id, { statut: 'stop', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait }, 'A demandé à ne plus être contacté');
-    } else {
-      await db.updateProspect(r.id, { statut: 'repondu', a_repondu: true, date_reponse: new Date().toISOString(), reponse_extrait: r.extrait, ...(p.statut === 'erreur' ? { erreur: null } : {}) }, 'A répondu');
+      for (const e of new Set([p.email, r.de].filter(Boolean))) await db.addOpposition(e);
+      // Une réponse qu'Inès allait envoyer seule est annulée.
+      await fermerReponse(p.id, 'Il demande à ne plus être contacté : rien ne part');
     }
-    await db.log(`Réponse de ${p.nom}${r.stop ? ' (stop)' : ''}`);
-    await db.activity('standardiste', r.stop ? `${p.nom} demande à ne plus être contacté, c'est noté` : `🔥 ${p.nom} a répondu !`);
+    await db.updateProspect(r.id, (cur) => ficheApresReponse(cur, r, vus[r.id], nous), r.stop ? 'A demandé à ne plus être contacté' : p.a_repondu ? 'A encore écrit' : 'A répondu');
+    await db.log(`Réponse de ${p.nom}${r.stop ? ' (stop)' : ''}${r.de && r.de !== p.email ? ` (depuis ${r.de})` : ''}${r.spam ? ' (trouvée dans les indésirables)' : ''}`);
+    await db.activity('standardiste', r.stop ? `${p.nom} demande à ne plus être contacté, c'est noté` : `🔥 ${p.nom} a ${p.a_repondu ? 'encore écrit' : 'répondu'} !`);
+    if (r.stop && ['rdv', 'devis'].includes(p.statut)) await prevenir(`${p.nom} demande à ne plus être contacté`, `Vous aviez ${p.statut === 'rdv' ? 'un rendez-vous' : 'un devis en cours'}. Son message : « ${r.extrait.slice(0, 600)} »\n\nJ'ai arrêté les e-mails et classé la fiche « stop ». Si c'est une erreur, tu peux annuler sur la fiche.`);
+    if (!r.stop) aTraiter.push(r.id);
   }
-  for (const id of bounces) {
-    // Une conversation déjà terminée (fin de séquence) n'a plus rien à envoyer : l'erreur n'y change rien.
-    if (watched.find((x) => x.id === id)?.fin_sequence) continue;
-    const p = await db.getProspect(id);
+  // Messages automatiques (absence, accusé de réception) : lus une fois. Absent : les relances sont reportées.
+  for (const [id, lus] of Object.entries(vus).filter(([x]) => !replies.some((r) => r.id === x))) {
+    const a = absences.find((x) => x.id === id);
+    const reprise = a && repriseApresAbsence(a);
+    await db.updateProspect(id, (cur) => ({
+      messages_vus: dernieres([...(cur.messages_vus || []), ...lus], 60),
+      ...(reprise && ['envoye', 'relance'].includes(cur.statut) && reprise > new Date(cur.pas_avant || 0) ? { pas_avant: reprise.toISOString(), absence: { date: a.date, retour: a.retour } } : {}),
+    }), reprise && ['envoye', 'relance'].includes(fiche(id).statut) ? `Absent${a.retour ? '' : ' (date de retour inconnue)'} : relances reportées au ${jourFr(reprise)}` : null);
+    if (reprise && ['envoye', 'relance'].includes(fiche(id).statut)) await db.activity('standardiste', `${fiche(id).nom} est absent : je reporte les relances au ${jourFr(reprise)}`);
+  }
+  const rebonds = await traiterRebonds(lecture.echecs);
+  await signalerOrphelins(arrets, ambigus, fiche);
+  await db.setState('autopilot', (st) => ({
+    lastInbox: new Date().toISOString(), essaiLecture: new Date().toISOString(), lectureKo: erreurs.map((e) => e.boite),
+    lectures: { ...st.lectures, ...Object.fromEntries(lues.map((b) => [b, new Date().toISOString()])) },
+    lectureKoDepuis: Object.fromEntries(erreurs.map((e) => [e.boite, st.lectureKoDepuis?.[e.boite] || new Date().toISOString()])),
+    avisVus: dernieres([...(st.avisVus || []), ...avisVus, ...arrets.map((m) => m.messageId), ...ambigus.map((m) => m.messageId)], 400),
+    rebonds: [...(st.rebonds || []), ...rebonds].slice(-60),
+  }));
+  // Inès traite tout de suite les réponses (classe les refus, vous demande pour les intéressés).
+  if (replies.length) await traiterReponses({ ids: aTraiter }).catch((err) => db.log(`Inès : ${err.message}`, 'error'));
+  if (rebonds.length) await pauseSiTropDeRetours();
+  return { replies: replies.length, bounces: lecture.bounces.length };
+}
+
+// E-mails revenus. Une fiche qui a répondu n'est jamais écrasée : son adresse marche ; si c'est la réponse d'Inès qui
+// est revenue, on te le dit. Renvoie les retours à compter pour la sécurité de la boîte : [{ id, envoi, date }].
+async function traiterRebonds(echecs) {
+  const comptes = [];
+  for (const e of new Map(echecs.map((x) => [x.id, x])).values()) {
+    const p = await db.getProspect(e.id);
     if (!p) continue;
+    if (p.a_repondu) {
+      if (e.cite ? (p.message_ids || []).includes(e.cite) : p.derniere_reponse && new Date(e.date) > new Date(p.derniere_reponse.date)) {
+        await db.updateProspect(p.id, { suite_le: null }, `Notre réponse n'est pas arrivée (${e.adresse} : ${e.code || 'refusée'})`);
+        await db.log(`${p.nom} : notre réponse est revenue en erreur (${e.adresse})`, 'error');
+        await prevenir(`Notre réponse à ${p.nom} n'est pas arrivée`, `Son serveur a refusé l'e-mail envoyé à ${e.adresse}${e.code ? ` (code ${e.code})` : ''}.\n\nSon message était : « ${(p.reponse_extrait || '').slice(0, 400)} »${p.telephone ? `\n\nLe plus simple est de l'appeler : ${p.telephone}` : ''}`);
+      }
+      continue;
+    }
+    // Une conversation déjà terminée (fin de séquence) n'a plus rien à envoyer : l'erreur n'y change rien. Pareil si
+    // l'adresse a changé depuis, si la fiche a quitté la file, ou si l'avis date d'avant notre dernier e-mail.
+    const envoi = (p.relances || []).at(-1)?.date || p.date_envoi;
+    if (p.fin_sequence || p.bounce || !p.date_envoi || String(p.email).toLowerCase() !== e.adresse || !['envoye', 'relance', 'erreur'].includes(p.statut)) continue;
+    if (!e.cite && new Date(e.date) < new Date(envoi) - 3600_000) continue;
+    comptes.push({ id: p.id, envoi: p.date_envoi, date: e.date });
     // Le site affichait une autre adresse : on la tente avant de passer au téléphone (premier e-mail seulement,
-    // l'e-mail approuvé repart tel quel). Les adresses revenues sont gardées pour ne jamais les retenter.
-    const ko = [...new Set([...(p.emails_ko || []), String(p.email || '').toLowerCase()].filter(Boolean))];
-    const suivante = (p.emails || []).find((e) => !ko.includes(String(e).toLowerCase()) && !adresseHorsEntreprise(e));
+    // l'e-mail approuvé repart tel quel). Les adresses revenues sont gardées pour ne jamais les retenter. Message
+    // refusé par un filtre anti-spam : l'adresse existe, en essayer une autre n'arrangerait rien.
+    const ko = [...new Set([...(p.emails_ko || []), ...(e.filtre ? [] : [String(p.email).toLowerCase()])].filter(Boolean))];
+    const suivante = !e.filtre && (p.emails || []).find((x) => !ko.includes(String(x).toLowerCase()) && !adresseHorsEntreprise(x));
     if (suivante && !(p.relances || []).length) {
-      await db.updateProspect(p.id, { email: suivante, emails_ko: ko, statut: 'approuve', date_envoi: null, message_id: null, bounce: false, rebonds: (p.rebonds || 0) + 1, erreur: null },
+      await db.updateProspect(p.id, (cur) => (cur.a_repondu || cur.statut !== p.statut ? null : { email: suivante, emails_ko: ko, statut: 'approuve', date_envoi: null, message_id: null, message_ids: dernieres([...(cur.message_ids || []), ...nosIdentifiants(cur)], 30), envoi_incertain: null, relance_suspendue: cur.relance_suspendue === 'envoi' ? null : cur.relance_suspendue ?? null, bounce: false, rebonds: (cur.rebonds || 0) + 1, erreur: null }),
         `E-mail revenu (${p.email}) : nouvel essai avec ${suivante}`);
       await db.activity('standardiste', `${p.nom} : ${p.email} n'existe pas, je réessaie avec ${suivante}, l'autre adresse de son site`);
       continue;
     }
-    await versLeTelephone(p, 'E-mail revenu en erreur (adresse invalide)', { erreur: 'E-mail non distribué (adresse invalide)', bounce: true, emails_ko: ko });
+    if (e.filtre) await versLeTelephone(p, "E-mail refusé par le filtre anti-spam de l'entreprise", { erreur: 'E-mail refusé par le filtre anti-spam', bounce: true });
+    else await versLeTelephone(p, 'E-mail revenu en erreur (adresse invalide)', { erreur: 'E-mail non distribué (adresse invalide)', bounce: true, emails_ko: ko });
   }
-  await db.setState('autopilot', { lastInbox: new Date().toISOString(), lectureKo: erreurs.map((e) => e.boite) });
-  // Inès traite tout de suite les réponses (classe les refus, vous demande pour les intéressés).
-  if (replies.length) await traiterReponses().catch((err) => db.log(`Inès : ${err.message}`, 'error'));
-  // Trop d'adresses invalides abîme la réputation de la boîte : pause.
-  // Seuls les e-mails partis depuis la dernière reprise comptent : sans ça, après une pause, aucun nouvel envoi ne
-  // pouvait faire baisser le taux, et chaque ancien retour tardif remettait l'autopilote en pause (blocage complet).
+  return comptes;
+}
+
+// « STOP » qu'aucune fiche suivie n'explique (envoyé depuis une adresse personnelle, conversation ancienne) : l'adresse
+// n'est plus jamais contactée, et on te le dit pour que tu retrouves l'entreprise. Réponse qui peut concerner plusieurs
+// fiches : on ne devine pas, on te la signale. Une seule fois chacun.
+async function signalerOrphelins(arrets, ambigus, fiche) {
+  for (const m of arrets) {
+    await db.addOpposition(m.de);
+    const p = (await db.listProspects({ email: m.de, limit: 5 }))[0]
+      || (m.ref && (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 10000 })).find((x) => x.id.startsWith(m.ref)));
+    if (p) {
+      if (p.email) await db.addOpposition(p.email);
+      await fermerReponse(p.id, 'Il demande à ne plus être contacté : rien ne part');
+      await db.updateProspect(p.id, { statut: 'stop', a_repondu: !!p.date_envoi, date_reponse: m.date }, `A demandé à ne plus être contacté (depuis ${m.de})`);
+      await db.activity('standardiste', `${p.nom} demande à ne plus être contacté, c'est noté`);
+      continue;
+    }
+    await db.log(`« STOP » reçu de ${m.de}, sans fiche correspondante : l'adresse est dans la liste d'opposition`, 'warn');
+    await db.activity('standardiste', `Un « STOP » de ${m.de} que je ne sais pas rattacher : à regarder`, 'error');
+    await prevenir('Un « STOP » que je ne sais pas rattacher', `${m.de} demande à ne plus être contacté, mais aucune fiche ne porte cette adresse. Elle est dans la liste d'opposition.\n\nSi tu reconnais l'entreprise, ouvre sa fiche et passe-la en « Stop », sinon elle pourrait encore recevoir une relance.`);
+  }
+  for (const m of ambigus) {
+    const noms = m.ids.map((id) => fiche(id)?.nom).filter(Boolean).slice(0, 6).join(', ');
+    await db.log(`Message de ${m.de} (« ${m.sujet} ») : peut concerner ${noms}. À lire dans ta boîte`, 'warn');
+    await prevenir(`Une réponse à rattacher : ${m.de}`, `Ce message peut concerner plusieurs fiches (${noms}), je n'ai donc rien changé.\n\nObjet : ${m.sujet}\n\nLis-le dans ta boîte, puis note la réponse sur la bonne fiche.`);
+  }
+}
+
+// Trop d'adresses invalides abîme la réputation de la boîte : pause. Sur les 20 derniers premiers e-mails, retours
+// compris même si la fiche est déjà repartie vers une autre adresse. Il en faut au moins deux : un seul retour sur dix
+// envois ne dit rien.
+// Seuls les e-mails partis depuis la dernière reprise comptent : sans ça, après une pause, aucun nouvel envoi ne
+// pouvait faire baisser le taux, et chaque ancien retour tardif remettait l'autopilote en pause (blocage complet).
+// Et seulement quand une relève a trouvé de nouveaux retours : sinon, après correction des adresses et reprise,
+// les mêmes anciens retours remettaient l'autopilote en pause un quart d'heure plus tard.
+async function pauseSiTropDeRetours() {
   const st = await db.getState('autopilot');
+  if (!st.running) return;
   const depuis = st.repriseAt ? new Date(st.repriseAt).getTime() : 0;
-  const lastSent = (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 20 }))
-    .filter((p) => p.canal !== 'sms' && new Date(p.date_envoi).getTime() >= depuis);
-  // Une fiche renvoyée à une autre adresse compte toujours : son premier e-mail est bien revenu.
-  const rate = lastSent.length ? lastSent.filter((p) => p.bounce || p.rebonds).length / lastSent.length : 0;
-  // Seulement quand cette relève a trouvé de nouveaux retours : sinon, après correction des adresses et reprise,
-  // les mêmes anciens retours remettaient l'autopilote en pause un quart d'heure plus tard.
-  if (bounces.length && st.running && lastSent.length >= 10 && rate > (await db.settings()).maxBounceRate) {
-    await stop(`${Math.round(rate * 100)} % des derniers e-mails sont revenus en erreur : vérifie la qualité des adresses avant de reprendre`);
+  const cle = (id, envoi) => `${id}|${new Date(envoi).getTime()}`;
+  const revenus = new Map((st.rebonds || []).map((r) => [cle(r.id, r.envoi), r.envoi]));
+  const envois = new Map((await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 30 }))
+    .filter((p) => p.canal !== 'sms').map((p) => [cle(p.id, p.date_envoi), { date: p.date_envoi, ko: !!p.bounce }]));
+  for (const [k, date] of revenus) envois.set(k, { date, ko: true });
+  const derniers = [...envois.values()].filter((e) => new Date(e.date).getTime() >= depuis).sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 20);
+  const ko = derniers.filter((e) => e.ko).length;
+  if (derniers.length >= 10 && ko >= 2 && ko / derniers.length > (await db.settings()).maxBounceRate) {
+    await stop(`${Math.round((ko / derniers.length) * 100)} % des derniers e-mails sont revenus en erreur : vérifie la qualité des adresses avant de reprendre`);
   }
-  return { replies: replies.length, bounces: bounces.length };
 }
 
 // Trois e-mails sans réponse : si l'on a un téléphone (et que le réglage le permet), la fiche passe dans « À appeler »
@@ -485,13 +619,17 @@ export async function syncInbox({ client = null, clients = null } = {}) {
 // Dans les deux cas, une réponse tardive à l'e-mail reste lue.
 export async function finDeSequence(p, s) {
   const full = await db.getProspect(p.id);
-  if (!full) return;
-  const tel = full.telephone || (full.phones || [])[0];
+  if (!full || full.a_repondu || !['envoye', 'relance'].includes(full.statut)) return;
+  // Site qui n'est sans doute pas le sien : son numéro ne l'est peut-être pas non plus, on n'appelle pas.
+  const tel = full.relance_suspendue === 'site' ? null : full.telephone || (full.phones || [])[0];
+  const n = 1 + (full.relances || []).length;
+  const motif = relancePerimee(full) ? 'Dernier message trop ancien pour être relancé' : 'Sans réponse après 2 relances';
+  const encore = (patch) => (cur) => (cur.a_repondu || cur.statut !== full.statut ? null : patch);
   if (s.appelApresSequence !== false && tel) {
-    await db.updateProspect(full.id, { statut: 'a_appeler', fin_sequence: true, telephone: tel, script_appel: callScript({ ...full, fin_sequence: true }, s.sender) }, 'Sans réponse après 2 relances : passe dans « À appeler »');
-    await db.activity('standardiste', `${full.nom} n'a pas répondu à nos 3 e-mails : je l'ajoute aux appels (${tel})`);
+    await db.updateProspect(full.id, encore({ statut: 'a_appeler', fin_sequence: true, telephone: tel, script_appel: callScript({ ...full, fin_sequence: true }, s.sender) }), `${motif} : passe dans « À appeler »`);
+    await db.activity('standardiste', `${full.nom} n'a pas répondu à ${n > 1 ? `nos ${n} e-mails` : 'notre e-mail'} : je l'ajoute aux appels (${tel})`);
   } else {
-    await db.updateProspect(full.id, { statut: 'stop', fin_sequence: true }, 'Sans réponse après 2 relances');
+    await db.updateProspect(full.id, encore({ statut: 'stop', fin_sequence: true }), motif);
   }
 }
 
@@ -499,7 +637,7 @@ export async function finDeSequence(p, s) {
 async function sendStep(s, now) {
   const st = await db.getState('autopilot');
   if (!st.running || !inWindow(s, now) || Date.now() < (st.nextAt || 0)) return;
-  if (!(await db.lock('send', 120))) return;
+  if (!(await db.lock('send', 600))) return;
   try {
     const action = await nextAction();
     if (!action) {
@@ -511,11 +649,12 @@ async function sendStep(s, now) {
       // Relance finalement non envoyée (réponse arrivée entre-temps, relances suspendues) : ce tour ne compte pas.
       if (action.type === 'relance') { if (!(await sendRelance(action.p))) { await db.setState('autopilot', { nextAt: Date.now() }); return; } }
       else await sendFirst(action.p);
-      await db.setState('autopilot', { lastAction: { date: new Date().toISOString(), type: action.type, nom: action.p.nom }, pannes: 0 });
+      await db.setState('autopilot', { lastAction: { date: new Date().toISOString(), type: action.type, nom: action.p.nom }, pannes: 0, refusSuite: 0 });
     } catch (err) {
       await db.log(`${action.p.nom} : ${err.message}`, 'error');
       const genre = genreErreurEnvoi(err);
-      if (genre === 'connexion') await stop(`la boîte d'envoi refuse la connexion (${err.message})`);
+      if (genre === 'boite') await pauserBoite(boiteDe(action.p), err.message);
+      else if (genre === 'connexion') await stop(`la boîte d'envoi refuse la connexion (${err.message})`);
       else if (genre === 'panne') {
         // La boîte d'envoi ne répond pas : la fiche reste en file et repartira ; trois pannes de suite, on s'arrête.
         const pannes = (st.pannes || 0) + 1;
@@ -525,13 +664,15 @@ async function sendStep(s, now) {
         // Refus temporaire propre à ce destinataire (boîte pleine, domaine en panne) : trois essais, puis la fiche
         // passe en erreur pour ne pas bloquer les suivantes. L'autopilote, lui, continue.
         const essais = (action.p.essais_envoi || 0) + 1;
-        if (essais >= 3) await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message, essais_envoi: essais }, `Erreur d'envoi après ${essais} essais : ${err.message}`);
+        if (essais >= 3) await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message, erreur_le: new Date().toISOString(), essais_envoi: essais }, `Erreur d'envoi après ${essais} essais : ${err.message}`);
         else await db.updateProspect(action.p.id, { essais_envoi: essais });
       } else if (genre === 'refus') {
         // Destinataire refusé par le serveur (adresse inconnue) : comme un e-mail revenu, il faudra corriger l'adresse
-        // avant de pouvoir remettre la fiche en file.
-        const adresseRefusee = err.code === 'EENVELOPE' || /RCPT/i.test(err.command || '');
-        await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message, ...(adresseRefusee ? { bounce: true } : {}) }, `Erreur d'envoi : ${err.message}`);
+        // avant de pouvoir remettre la fiche en file. Trois messages différents refusés de suite : c'est plutôt notre
+        // boîte, elle se repose avant d'abîmer d'autres fiches.
+        await db.updateProspect(action.p.id, { statut: 'erreur', erreur: err.message, erreur_le: new Date().toISOString(), ...(adresseRefusee(err) ? { bounce: true } : {}) }, `Erreur d'envoi : ${err.message}`);
+        const { refusSuite } = await db.setState('autopilot', (x) => ({ refusSuite: (x.refusSuite || 0) + 1 }));
+        if (refusSuite >= 3) { await db.setState('autopilot', { refusSuite: 0 }); await pauserBoite(boiteDe(action.p), err.message); }
       }
     }
     await db.setState('autopilot', { nextAt: Date.now() + rand(s.minDelayMin, s.maxDelayMin) * 60_000 });
@@ -582,7 +723,7 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
     await db.addJobs([{ type: 'entretien', payload: {}, priority: 5 }]);
   }
   const sup = await db.getState('supervision');
-  const ouvert = (!s.joursOuvres || ![0, 6].includes(local.weekday)) && local.hour >= s.activeFrom - 1 && local.hour < s.activeTo + 1;
+  const ouvert = (!s.joursOuvres || jourOuvre(local.ymd)) && local.hour >= s.activeFrom - 1 && local.hour < s.activeTo + 1;
   if (ouvert && (!sup.derniereRonde || Date.now() - sup.derniereRonde > 55 * 60_000) && (await db.lock('ronde', 120))) {
     await ronde({ local, settings: s, baseUrl }).catch((err) => console.error('ronde :', err.message));
   }
@@ -592,13 +733,24 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
 // toutes les 5 minutes, les jours ouvrés de 6 h à 19 h 59 UTC. Plus de 30 minutes sans passage dans ces heures :
 // « ok: false », et GitHub envoie un e-mail. Aucune donnée de prospection dans la réponse.
 export async function sante(now = new Date()) {
-  const { tick } = await db.getState('veille');
+  const { tick, reveil } = await db.getState('veille');
   const minutes = tick ? Math.round((now - new Date(tick)) / 60_000) : null;
   const jour = now.getUTCDay();
   const heure = now.getUTCHours() + now.getUTCMinutes() / 60;
   const attendu = jour >= 1 && jour <= 5 && heure >= 6.5 && heure < 20;
-  return { ok: !attendu || (minutes != null && minutes <= 30), minutes, attendu };
+  return { ok: !attendu || (minutes != null && minutes <= 30 && !workerMuet(reveil, now)), minutes, attendu };
 }
+// Le worker (envois, courrier, chasse) est réveillé par la tâche planifiée et dit quand il a fini. Réveillé depuis plus
+// de 30 minutes sans avoir jamais fini : il ne tourne plus, même si la tâche planifiée, elle, passe toujours.
+export const workerMuet = (reveil, now = new Date()) => !!reveil && now - new Date(reveil) > 30 * 60_000;
+// Passage de la tâche planifiée. Après un silence (nuit, week-end), un vieux réveil resté sans réponse ne compte plus.
+export const noterPassage = (now = new Date()) => db.setState('veille', (st) => ({ tick: now.toISOString(), ...(now - new Date(st.tick || 0) > 30 * 60_000 ? { reveil: null } : {}) }));
+export const noterReveil = (now = new Date()) => db.setState('veille', (st) => (st.reveil ? null : { reveil: now.toISOString() }));
+// Le worker a fini son tour, ou il s'est arrêté sur une erreur (le réveil reste alors sans réponse).
+export const noterWorker = (erreur = null) => db.setState('veille', erreur ? { workerErreur: { date: new Date().toISOString(), message: String(erreur).slice(0, 200) } } : { reveil: null, worker: new Date().toISOString(), workerErreur: null });
+
+// Relève du courrier tous les quarts d'heure ; après une panne de lecture aussi (pas à chaque tour).
+const releveDue = (st, now = new Date()) => now - Math.max(new Date(st.lastInbox || 0), new Date(st.essaiLecture || 0)) > INBOX_EVERY_MS;
 
 // Y a-t-il du travail ? Vérification légère faite par la tâche planifiée avant de lancer le worker
 // (le worker en arrière-plan consomme du temps de calcul Netlify, même pour ne rien faire).
@@ -619,8 +771,9 @@ export async function needsWorker(now = new Date()) {
   if (await db.jobsPending('entretien')) return 'entretien des fiches';
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday))) return 'chasse du jour';
-  const enCours = await db.countProspects({ statut: ['envoye', 'relance'], a_repondu: false });
-  if (imapConfigured() && enCours && (!st.lastInbox || now - new Date(st.lastInbox) > INBOX_EVERY_MS)) return 'relève du courrier';
+  // Envoi interrompu (coupure, arrêt du programme) : à vérifier, même autopilote arrêté.
+  if (Object.values(st.envois || {}).some((d) => now - new Date(d) > TRACE_MS)) return 'envoi à vérifier';
+  if (imapConfigured() && releveDue(st, now) && (await db.countProspects({ statut: SUIVIS, envoye_apres: ilYa(2 * SUIVI_JOURS, now) }))) return 'relève du courrier';
   if (st.running && inWindow(s, now) && Date.now() >= (st.nextAt || 0)) {
     const [jour, capPremiers] = await Promise.all([envoisDuJour(), emailCap(s)]);
     const emailRoom = jour.premiers < capPremiers;
@@ -666,14 +819,18 @@ export async function tick({ deadline = Date.now() + 25_000, jobs = false, baseU
     }
   }
 
+  // Envois interrompus : retrouvés dans « Envoyés », sinon Inès te demande. Rien ne repart tout seul.
+  await reprendreEnvois().catch((err) => db.log(`Vérification des envois interrompus : ${err.message}`, 'error'));
+
   // Le courrier d'abord : une réponse arrivée juste avant la fin de séquence est vue avant l'arrêt.
-  if (imapConfigured() && (!st.lastInbox || Date.now() - new Date(st.lastInbox) > INBOX_EVERY_MS) && (await db.lock('inbox', 600))) {
+  if (imapConfigured() && releveDue(st, now) && (await db.lock('inbox', 600))) {
     try { await syncInbox(); } catch (err) { await db.log(`Lecture des réponses impossible : ${err.message}`, 'error'); } finally { await db.unlock('inbox'); }
   }
 
-  // Fin de séquence : plus de réponse après la dernière relance. La conversation reste suivie (réponse tardive).
-  const finies = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(STOP_APRES_JOURS, now), envoye_apres: ilYa(SUIVI_JOURS, now), light: true, order: 'date_envoi', asc: true, limit: 10000 });
-  for (const p of finies) if (doitStopper(p, now)) await finDeSequence(p, s);
+  // Fin de séquence : plus de réponse après la dernière relance, ou message trop ancien pour être relancé. La
+  // conversation reste suivie (réponse tardive).
+  const finies = await db.listProspects({ statut: ['envoye', 'relance'], a_repondu: false, envoye_avant: ilYa(STOP_APRES_JOURS, now), light: true, order: 'date_envoi', asc: true, limit: 10000 });
+  for (const p of finies) if (p.canal !== 'sms' && !p.envoi_en_cours && (doitStopper(p, now) || relancePerimee(p, now))) await finDeSequence(p, s);
 
   // Entretien en cours (quelques minutes, une fois par jour) : une fiche dont l'entreprise refuse la prospection peut
   // encore être dans la file, on attend qu'elle ait été relue.
