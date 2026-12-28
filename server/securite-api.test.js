@@ -120,3 +120,28 @@ test('serveur local : cet ordinateur seulement, jamais une page web étrangère'
   assert.match(index, /app\.listen\(port, ECOUTE/);
   assert.ok(index.indexOf("app.use('/api', seulementCetOrdinateur)") < index.indexOf('express.json('));
 });
+
+test('en-têtes des pages : politique de contenu, encadrement interdit, rien dans les moteurs de recherche', () => {
+  const toml = lireSource('netlify.toml');
+  const bloc = toml.split(/for = "\/\*"\s+\[headers\.values\]/)[1];
+  const e = Object.fromEntries([...bloc.matchAll(/^\s+([A-Za-z-]+) = "(.*)"$/gm)].map((m) => [m[1], m[2]]));
+  const csp = Object.fromEntries(e['Content-Security-Policy'].split(';').map((x) => { const [k, ...v] = x.trim().split(/\s+/); return [k, v]; }));
+  assert.deepEqual(csp['script-src'], ["'self'"], 'aucun script intégré ni extérieur');
+  assert.deepEqual(csp['frame-ancestors'], ["'none'"]);
+  assert.deepEqual(csp['object-src'], ["'none'"]);
+  assert.ok(csp['connect-src'].includes('https://*.supabase.co'));
+  assert.match(e['X-Robots-Tag'], /noindex/);
+  assert.equal(e['X-Content-Type-Options'], 'nosniff');
+  assert.equal(e['Referrer-Policy'], 'no-referrer');
+  // Toute ressource extérieure de la page d'accueil est prévue, et la page n'a pas de script intégré.
+  const index = lireSource('client/index.html');
+  for (const [, u] of index.matchAll(/(?:href|src)="(https:\/\/[^/"]+)/g)) assert.ok(Object.values(csp).flat().includes(u), u);
+  for (const [, attributs] of index.matchAll(/<script([^>]*)>/g)) assert.match(attributs, /src=/);
+  assert.match(index, /<meta name="robots" content="noindex/);
+});
+
+test('mot de passe : douze caractères pour en créer un, les anciens se connectent toujours', () => {
+  assert.match(lireSource('client/src/supabase.js'), /export const MDP_MIN = 12;/);
+  assert.match(lireSource('client/src/main.jsx'), /minLength=\{MDP_MIN\}/);
+  assert.match(lireSource('client/src/Login.jsx'), /minLength=\{mode === 'up' \? MDP_MIN : undefined\}/);
+});

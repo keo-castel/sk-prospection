@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import Login from './Login.jsx';
 import PublicDoc from './gestion/PublicDoc.jsx';
-import { supabase, authEnabled, friendly } from './supabase.js';
+import { supabase, authEnabled, friendly, MDP_MIN } from './supabase.js';
 import { Field } from './ui.jsx';
 import './styles.css';
 
@@ -20,7 +20,7 @@ function NewPassword({ done }) {
     <div className="shell" style={{ maxWidth: 440, paddingTop: '12vh' }}>
       <form className="card stack" onSubmit={save}>
         <h1 className="title" style={{ margin: 0 }}>Nouveau mot de passe</h1>
-        <Field label="Mot de passe"><input type="password" minLength={6} required value={pw} onChange={(e) => setPw(e.target.value)} /></Field>
+        <Field label={`Mot de passe (${MDP_MIN} caractères au moins)`}><input type="password" minLength={MDP_MIN} autoComplete="new-password" required value={pw} onChange={(e) => setPw(e.target.value)} /></Field>
         {err && <div className="notice">{err}</div>}
         <button className="btn primary">Enregistrer</button>
       </form>

@@ -88,7 +88,8 @@ Les offres gratuites de Netlify et de Supabase suffisent. Pour rester léger : l
 1. Crée un projet gratuit sur https://supabase.com (région Europe, par ex. Paris ou Francfort).
 2. **SQL Editor → New query** : colle tout le fichier `supabase/schema.sql`, puis **Run**.
 3. **Authentication → URL Configuration** : mets l'adresse Netlify du site (par ex. `https://sk-prospection.netlify.app`) dans **Site URL** et dans **Redirect URLs**.
-4. **Project Settings → API** : note la **Project URL**, la clé **anon public** et la clé **service_role** (secrète).
+4. **Authentication → Sign In / Providers → Email** : garde **Confirm email** activé et mets **Minimum password length** à 12. Une fois les comptes de l'équipe créés, désactive **Allow new users to sign up**.
+5. **Project Settings → API** : note la **Project URL**, la clé **anon public** et la clé **service_role** (secrète).
 
 ### 2. Netlify (5 minutes)
 
@@ -198,6 +199,9 @@ La prospection (des centaines d'appels par mois) passe ainsi sur Haiku et Sonnet
 server/sectors.js     secteurs (codes NAF), tranches d'effectif, offres
 server/sirene.js      annuaire officiel des entreprises
 server/site.js        lecture et audit d'un site, coordonnées
+server/reseau.js      lecture d'une adresse inconnue : taille, durée, réseau interne interdit
+server/html.js        analyse bornée d'une page inconnue
+partage/liens.js      adresses affichables en lien (écran et serveur)
 server/websearch.js   recherche du site officiel et du profil LinkedIn (Tavily)
 server/rules.js       besoins, score, messages types, validateur, relances, SMS, LinkedIn, script d'appel
 server/ai/            IA (Claude, Gemini, Ollama) et prompts
