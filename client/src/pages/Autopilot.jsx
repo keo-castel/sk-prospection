@@ -54,6 +54,11 @@ export default function Autopilot({ notify, refresh, go }) {
         </div>
       )}
       {st.lectureKo?.length > 0 && <div className="notice">Le courrier d'une boîte n'a pas pu être lu à la dernière relève : ses relances attendent la prochaine lecture réussie. Le détail est dans le journal.</div>}
+      {st.boitesPause?.map((b) => (
+        <div className="notice" key={b.boite}>
+          La boîte <b>{b.adresse}</b> refuse d'envoyer pour l'instant ({b.motif}). Je réessaie {new Date(b.jusqua).toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' })} : les messages en attente gardent leur place.
+        </div>
+      ))}
 
       <div className="card">
         <div className="row between">

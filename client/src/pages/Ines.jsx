@@ -6,7 +6,7 @@ import { Spinner, Empty, Pill } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 
-const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
+const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', envoi: 'Envoi à vérifier', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
 
 function Question({ q, notify, onDone }) {
   const [texte, setTexte] = useState(q.texte || '');
