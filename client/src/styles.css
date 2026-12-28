@@ -419,3 +419,18 @@ button.item { width: 100%; text-align: left; font: inherit; color: inherit; }
 .res-barre { width: 84px; height: 6px; border-radius: 0 4px 4px 0; background: var(--raised-2); overflow: hidden; }
 .res-barre i { display: block; height: 100%; background: var(--copper); border-radius: 0 4px 4px 0; }
 @media (max-width: 640px) { .res-plus, .res-barre { display: none; } .res-pct { min-width: 0; } .res-conseils .btn { min-height: 44px; } .res-table th, .res-table td { padding: 10px 6px; } }
+
+/* ---------- À visiter ---------- */
+.visites { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); align-items: start; }
+.visite { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; display: grid; gap: 12px; }
+.visite-tete { display: grid; gap: 4px; }
+.visite-nom { background: none; border: 0; padding: 0; text-align: left; font-weight: 600; font-size: 16px; cursor: pointer; }
+.visite-nom:hover { color: var(--copper-2); }
+.visite-adresse { font-size: 14px; }
+.visite-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.visite-actions .btn { min-height: 44px; }
+.visite-aller { border-color: var(--copper); color: var(--copper-2); }
+.visite-form { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
+.visite-form .btn { min-height: 44px; }
+.visite-reglages { display: flex; flex-wrap: wrap; gap: 14px 28px; }
+.visite-cp { width: 120px; }

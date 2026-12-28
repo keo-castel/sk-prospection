@@ -107,8 +107,7 @@ export async function suivreRdv({ now = new Date() } = {}) {
   const faits = { confirmes: 0, rappeles: 0 };
   for (const l of await db.listProspects({ statut: 'rdv', light: true, limit: 500 })) {
     if (!l.rdv_le || new Date(l.rdv_le) < now) continue;
-    const dernier = (l.appels || []).filter((a) => a.resultat === 'rdv').at(-1);
-    const age = dernier ? now - new Date(dernier.date) : Infinity;
+    const age = l.rdv_note_le ? now - new Date(l.rdv_note_le) : Infinity;
     try {
       if (l.rdv_confirmer && age > 4 * MIN) {
         if ((await db.lock(`rdv:${l.id}`, 600)) && (await confirmer(await db.getProspect(l.id), { now }))) faits.confirmes++;

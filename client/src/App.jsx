@@ -8,6 +8,7 @@ import LinkedIn from './pages/LinkedIn.jsx';
 import Calls from './pages/Calls.jsx';
 import Tracker from './pages/Tracker.jsx';
 import Autopilot from './pages/Autopilot.jsx';
+import Visits from './pages/Visits.jsx';
 import Results from './pages/Results.jsx';
 import Closing from './pages/Closing.jsx';
 import Gestion from './pages/Gestion.jsx';
@@ -19,7 +20,7 @@ import Com from './pages/Com.jsx';
 import Ines from './pages/Ines.jsx';
 import Settings from './pages/Settings.jsx';
 
-// 18 pages rangées en rubriques : une ligne de rubriques, puis les pages de la rubrique ouverte.
+// 19 pages rangées en rubriques : une ligne de rubriques, puis les pages de la rubrique ouverte.
 // Les identifiants de page restent ceux d'avant (#review, #hunt…) : les liens et go('…') ne changent pas.
 const SECTIONS = [
   { id: 'accueil', label: 'Accueil', pages: [['home', 'Accueil']] },
@@ -32,6 +33,7 @@ const SECTIONS = [
     ['review', 'À valider', (s) => s?.stats.aValider],
     ['linkedin', 'LinkedIn', (s) => s?.stats.linkedinAInviter],
     ['calls', 'À appeler', (s) => s?.stats.aAppeler],
+    ['visits', 'À visiter'],
     ['tracker', 'Suivi', (s) => s?.stats.repondus || null],
     ['autopilot', 'Autopilote', (s) => (s?.autopilot.running ? 'ON' : null)],
     ['results', 'Résultats'],
@@ -50,7 +52,7 @@ const SECTIONS = [
     ['marche', 'Marché'],
   ] },
 ];
-const PAGES = { home: Home, office: Office, ines: Ines, hunt: Hunt, review: Review, linkedin: LinkedIn, calls: Calls, tracker: Tracker, autopilot: Autopilot, results: Results, appels: Appels, comptes: Comptes, closing: Closing, gestion: Gestion, projets: Projets, com: Com, marche: Marche, settings: Settings };
+const PAGES = { home: Home, office: Office, ines: Ines, hunt: Hunt, review: Review, linkedin: LinkedIn, calls: Calls, visits: Visits, tracker: Tracker, autopilot: Autopilot, results: Results, appels: Appels, comptes: Comptes, closing: Closing, gestion: Gestion, projets: Projets, com: Com, marche: Marche, settings: Settings };
 const sectionOf = (page) => SECTIONS.find((sec) => sec.pages.some(([id]) => id === page)) || null;
 // #prospection (rubrique) ouvre sa première page ; un identifiant inconnu ramène à l'accueil.
 const pageFromHash = () => {

@@ -77,6 +77,17 @@ const dateValide = (v, now) => {
   return d.toISOString();
 };
 
+// Rendez-vous pris (appel ou visite). Confirmation écrite : elle part dans quelques minutes (tâche planifiée), le temps
+// d'annuler une erreur de bouton.
+export function champsRdv(p, { rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '' }, now) {
+  const le = dateValide(rdv, now);
+  const a = String(email || '').trim().toLowerCase();
+  if (a && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(a)) throw fail(400, "L'adresse e-mail n'est pas valable");
+  return {
+    statut: 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rdv_mode: MODES[mode] ? mode : null, rdv_confirmer: !!(confirmer && le && (a || p.email)),
+    ...(a && a !== p.email ? { email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], bounce: false, adresse_hors: null } : {}),
+  };
+}
 export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '', telephone = '' } = {}, { now = new Date() } = {}) {
   if (!RESULTATS.includes(resultat) || resultat === 'email') throw fail(400, "Résultat d'appel inconnu");
   const p = await db.getProspect(id);
@@ -88,14 +99,8 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
   let patch = { appels, rappel_le: null };
   let action;
   if (resultat === 'rdv') {
-    const le = dateValide(rdv, now);
-    // Confirmation écrite : elle part dans quelques minutes (tâche planifiée), le temps d'annuler une erreur de bouton.
-    const a = String(email || '').trim().toLowerCase();
-    if (a && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(a)) throw fail(400, "L'adresse e-mail n'est pas valable");
-    patch = {
-      ...patch, statut: 'rdv', a_repondu: true, rdv_le: le, injoignable: 0, rdv_mode: MODES[mode] ? mode : null, rdv_confirmer: !!(confirmer && le && (a || p.email)),
-      ...(a && a !== p.email ? { email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], bounce: false, adresse_hors: null } : {}),
-    };
+    patch = { ...patch, ...champsRdv(p, { rdv_le: rdv, rdv_mode: mode, confirmer, email }, now) };
+    const le = patch.rdv_le;
     action = le ? `RDV pris le ${jourFr(le)} à ${heureFr(le)}` : 'RDV pris au téléphone';
   } else if (resultat === 'rappeler') {
     const le = dateValide(rappel, now) || instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString();
