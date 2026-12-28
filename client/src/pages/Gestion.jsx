@@ -73,11 +73,11 @@ function Dashboard({ notify, open, choose }) {
       <div className="grid g4">
         <Stat label="Encaissé ce mois-ci" value={euro(d.encaisseMois)} tone="green" />
         <Stat label="Encaissé cette année" value={euro(d.encaisseAnnee)} />
-        <Stat label="En attente de paiement" value={euro(d.enAttente)} tone="copper" />
+        <Stat label="En attente de paiement" value={euro((d.enAttente || 0) + (d.enRetard || 0))} tone="copper" />
         <Stat label="Abonnements (par mois)" value={euro(d.mrr)} tone="copper" />
       </div>
       {personnes.length > 1 && <p className="small">Encaissé cette année par chaque micro-entreprise (à déclarer chacun à l'Urssaf) : {personnes.map((p) => `${p.nom} ${euro(p.encaisse)}`).join(' · ')}. {lien('recettes', 'Voir les recettes')}</p>}
-      {d.nbRetard > 0 && <div className="notice">{d.nbRetard} facture{d.nbRetard > 1 ? 's' : ''} en retard pour {euro(d.enRetard)}.</div>}
+      {d.nbRetard > 0 && <div className="notice">{d.nbRetard} facture{d.nbRetard > 1 ? 's' : ''} en retard, pour {euro(d.enRetard)} sur les {euro((d.enAttente || 0) + (d.enRetard || 0))} attendus.</div>}
       {d.aRembourser > 0 && <div className="notice">{euro(d.aRembourser)} à rembourser à la suite d'un avoir.</div>}
       {seuils.map((s) => <div key={s.nom + s.cle} className="notice">{s.nom}, {s.niveau === 'depasse' ? 'seuil dépassé' : 'seuil bientôt atteint'} : {s.label.charAt(0).toLowerCase() + s.label.slice(1)} ({euro(s.encaisse)} encaissés, seuil à {euro(s.seuil)}). {lien('recettes', 'Voir')}</div>)}
       <div className="card">
