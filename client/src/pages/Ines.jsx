@@ -6,7 +6,7 @@ import { Spinner, Empty, Pill } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 
-const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
+const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', facture: 'Facture à envoyer', seuil: 'Seuil à surveiller', urssaf: 'Déclaration Urssaf', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
 
 function Question({ q, notify, onDone }) {
   const [texte, setTexte] = useState(q.texte || '');
@@ -20,7 +20,9 @@ function Question({ q, notify, onDone }) {
       onDone();
     } catch (e) { notify(e.message, true); } finally { setBusy(null); }
   };
-  const editable = q.type === 'message' || q.type === 'reponse' || q.type === 'projet_relu';
+  // Relance d'impayé : le texte est proposé, à relire (rien ne part au client sans un clic après le premier rappel).
+  const relance = q.type === 'retard' && !!q.texte;
+  const editable = relance || q.type === 'message' || q.type === 'reponse' || q.type === 'projet_relu';
   return (
     <div className={`card ines-q ${q.urgence === 'haute' ? 'urgent' : ''}`}>
       <div className="row between">
@@ -31,7 +33,7 @@ function Question({ q, notify, onDone }) {
       {editable && (
         <div className="stack" style={{ gap: 8 }}>
           {objet && <input value={objet} onChange={(e) => setObjet(e.target.value)} />}
-          <textarea rows={q.type === 'reponse' ? 6 : q.type === 'projet_relu' ? 4 : 10} value={texte} onChange={(e) => setTexte(e.target.value)} placeholder={q.type === 'reponse' ? 'Écris ta réponse (Inès n\'a pas pu en proposer une)' : q.type === 'projet_relu' ? 'Corrections à demander à Karim (seulement si tu choisis « corriger »)' : ''} />
+          <textarea rows={q.type === 'reponse' ? 6 : q.type === 'projet_relu' ? 4 : relance ? 12 : 10} value={texte} onChange={(e) => setTexte(e.target.value)} placeholder={q.type === 'reponse' ? 'Écris ta réponse (Inès n\'a pas pu en proposer une)' : q.type === 'projet_relu' ? 'Corrections à demander à Karim (seulement si tu choisis « corriger »)' : ''} />
         </div>
       )}
       <div className="row" style={{ marginTop: 12 }}>

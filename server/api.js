@@ -10,6 +10,7 @@ import { resumeCouts } from './ai/couts.js';
 import { suggestReply } from './ai/tasks.js';
 import * as gestion from './gestion.js';
 import * as compta from './compta.js';
+import { mentionTva } from './fiscal.js';
 import * as marche from './marche.js';
 import * as ines from './ines.js';
 import * as projets from './projets.js';
@@ -390,7 +391,7 @@ route('POST', '/opposition', async ({ body }) => {
 route('DELETE', '/opposition/:value', async ({ params }) => { await db.removeOpposition(params.value); return db.opposition(); });
 
 // ---------- Gestion : clients, devis, contrats, factures ----------
-const reglagesGestion = (g) => ({ ...g, manques: gestion.manquesFacture(g) });
+const reglagesGestion = (g) => ({ ...g, manques: gestion.manquesFacture(g), mention_tva: mentionTva(gestion.aujourdhui(), g.tva) });
 route('GET', '/gestion/settings', async () => reglagesGestion(await gestion.gestionSettings()));
 route('PATCH', '/gestion/settings', async ({ body }) => reglagesGestion(await gestion.updateGestion(body)));
 route('GET', '/gestion/dashboard', async () => ({ ...(await gestion.tableauDeBord()), personnes: await compta.suivi() }));

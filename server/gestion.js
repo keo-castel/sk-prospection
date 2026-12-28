@@ -174,7 +174,7 @@ export function emetteurPublic(g, id = PRINCIPAL, lignes = null) {
 export function infosDocument(d, g) {
   const infos = { ...emetteurPublic(g, d.prestataire || PRINCIPAL, d.type === 'facture' ? null : d.lignes), ...d.emetteur };
   const ei = (p) => ({ ...p, mention: mentionEI(p?.mention) });
-  return { ...infos, emetteur: ei(infos.emetteur), prestataires: infos.prestataires?.map(ei) || null, mention_tva: mentionTva(d.date_doc || (d.created_at ? jourParis(d.created_at) : null), infos.tva) };
+  return { ...infos, emetteur: ei(infos.emetteur), prestataires: infos.prestataires?.map(ei) || null, mention_tva: mentionTva(d.date_doc || (d.created_at ? jourParis(d.created_at) : null), infos.tva), ...(d.retractation ? { case_demarrage: CASE_DEMARRAGE } : {}) };
 }
 
 // ---------- Clients ----------
@@ -758,7 +758,6 @@ export async function publicDocument(token) {
     return {
       ...base, articles: articlesDe(d, g), acompte_montant: totalAcomptes(d), version: empreinte(d, fiche, g),
       signaturePrestataire: idsPrestataires(d.lignes || []).every((id) => !!prestataire(g, id).signature), expire: estExpire(d),
-      ...(d.retractation ? { case_demarrage: CASE_DEMARRAGE } : {}),
     };
   }
   return base;
