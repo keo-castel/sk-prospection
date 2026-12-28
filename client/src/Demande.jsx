@@ -42,7 +42,7 @@ export function Decommander({ p, notify, onChange }) {
   );
 }
 
-const LIEUX = [['sur_place', 'Sur place'], ['telephone', 'Au téléphone'], ['visio', 'En visio']];
+const LIEUX = [['sur_place', 'Sur place'], ['telephone', 'Téléphone'], ['visio', 'Visio']];
 export const Lieu = ({ valeur, onChange }) => (
   <div className="chips lieux" role="group" aria-label="Où se passe le RDV">
     {LIEUX.map(([id, label]) => <button type="button" key={id} className={`chip ${valeur === id ? 'on' : ''}`} aria-pressed={valeur === id} onClick={() => onChange(id)}>{label}</button>)}
