@@ -211,9 +211,18 @@ function joursDepuisDerniereRelance(p, now) {
   return d ? (now - new Date(d)) / 86400000 : Infinity;
 }
 
+// Un « mon message du 22 décembre » relancé des mois plus tard n'a plus de sens : passé 30 jours sans relance (boîte
+// arrêtée, longue pause), on n'insiste pas, la conversation passe en fin de séquence. Une absence annoncée ne compte pas.
+export const RELANCE_PERIMEE_JOURS = 30;
+const dernierMessage = (p) => Math.max(new Date(p.date_envoi || 0).getTime(), ...(p.relances || []).map((r) => new Date(r.date).getTime() || 0));
+const reprise = (p) => new Date(p.pas_avant || 0).getTime();
+export function relancePerimee(p, now = new Date()) {
+  return ['envoye', 'relance'].includes(p.statut) && !!p.date_envoi && !p.a_repondu && (p.relances || []).length < RELANCE_JOURS.length
+    && now - Math.max(dernierMessage(p), reprise(p)) > RELANCE_PERIMEE_JOURS * 86400000;
+}
 export function relanceDue(p, now = new Date()) {
   // relance_suspendue : le site trouvé n'était sans doute pas celui de l'entreprise, tu dois trancher sur la fiche.
-  if (!['envoye', 'relance'].includes(p.statut) || !p.date_envoi || p.a_repondu || p.relance_suspendue) return 0;
+  if (!['envoye', 'relance'].includes(p.statut) || !p.date_envoi || p.a_repondu || p.relance_suspendue || relancePerimee(p, now)) return 0;
   const n = (p.relances || []).length;
   if (n >= RELANCE_JOURS.length) return 0;
   const jours = (now - new Date(p.date_envoi)) / 86400000;
@@ -227,6 +236,8 @@ export function relanceDue(p, now = new Date()) {
 export function doitStopper(p, now = new Date()) {
   return ['envoye', 'relance'].includes(p.statut) && !p.a_repondu && (p.relances || []).length >= RELANCE_JOURS.length
     && (now - new Date(p.date_envoi)) / 86400000 >= STOP_APRES_JOURS
+    // Absent annoncé après la dernière relance : on lui laisse le temps de répondre à son retour.
+    && (now - reprise(p)) / 86400000 >= STOP_APRES_JOURS - RELANCE_JOURS.at(-1)
     && joursDepuisDerniereRelance(p, now) >= STOP_APRES_JOURS - RELANCE_JOURS.at(-1);
 }
 
@@ -395,25 +406,48 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
 }
 
 // ---------- Réponse à un prospect envoyée par Inès ----------
-// Ce qu'Inès peut envoyer seule (après ton délai de veto) : court, vouvoyé, signé, sans champ oublié ni lien, sans prix
-// si tu n'en as pas fixé, et sans jour ni heure précis si tu n'as pas donné tes disponibilités (Réglages).
-// Retourne la liste des problèmes ; vide : envoyable.
+// Ce qu'Inès peut envoyer seule (après ton délai de veto) : court, vouvoyé, signé, sans champ oublié ; aucun montant qui
+// ne figure pas mot pour mot dans tes prix, aucun lien, site, adresse ou numéro autre que les nôtres, aucun engagement
+// (cadeau, remise, accord, garantie, délai), et aucun jour ni heure précis si tu n'as pas donné tes disponibilités
+// (Réglages). Le texte vient d'une IA qui a lu l'e-mail du prospect : il est contrôlé comme s'il pouvait avoir été dicté
+// par lui. Retourne la liste des problèmes ; vide : envoyable.
 const JOUR_HEURE = /(?<![\p{L}])(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|demain)(?![\p{L}])|\b\d{1,2}\s?h(?:\s?\d{2})?\b|\b\d{1,2}:\d{2}\b/iu;
-const PRIX = /\d[\d\s.,]*\s?(?:€|euros?\b|eur\b|ht\b|ttc\b)|€/i;
-// lien : l'aperçu de ce prospect, seul lien autorisé dans une réponse automatique.
-export function controleReponse(texte, { prix = {}, disponibilites = '', nom = '', lien = '' } = {}) {
-  const t = lien ? String(texte || '').split(lien).join('') : String(texte || '');
+const GRAND_NOMBRE = /\d[\d\s.,]*\d/g;
+const ENGAGEMENT = /(?<![\p{L}])(?:offert\p{L}*|(?:vous|leur) offr\p{L}*|offrons|gratuit\p{L}*|gracieu\p{L}*|cadeau\p{L}*|sans frais|[àa] nos frais|remise|r[ée]duction|rabais|ristourne|geste commercial|promo\p{L}*|rembours\p{L}*|confirm(?:e|ons|é|ée|ées|és)|garanti\p{L}*|(?:je m['’]|nous nous )engage\p{L}*|(?<!sans )engagements?|d['’]accord|accord ferme|(?:nous )?acceptons|j['’]accepte|validons|je valide|contrat\p{L}*|bon de commande|exclusivit[ée]|p[ée]nalit[ée]\p{L}*)(?![\p{L}])/iu;
+const DELAI_PROMIS = /(?<![\p{L}])(?:en|sous|d['’]ici|dans(?: les?)?)\s+(?:moins d['’]?e?\s?)?(?:\d+|une?|deux|trois|quatre|cinq|six|sept|huit|dix|quinze)\s+(?:h|heures?|jours?|semaines?|mois)(?![\p{L}])/iu;
+const DOMAINE = /[\p{L}\d-]{2,}\.[a-z]{2,24}(?![\p{L}])|(?<![\p{L}])point (?:fr|com|net|org|eu|io|co)(?![\p{L}])/iu;
+// lien : l'aperçu de ce prospect, seul lien autorisé dans une réponse automatique. sender : ta signature et ton numéro.
+export function controleReponse(texte, { prix = {}, disponibilites = '', nom = '', lien = '', sender = null } = {}) {
+  const entier = String(texte || '');
+  // L'aperçu exact, seul dans sa phrase : « lien.exemple.com » ou « lien/autre » ne sont pas notre aperçu.
+  const sansLien = lien ? entier.replace(new RegExp(String.raw`(?<![^\s(«])${lien.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[.,;:!?)»]*(?:\s|$))`, 'g'), ' ') : entier;
+  // Ta signature exacte (numéro et site compris) ne compte pas comme un numéro ou un lien ajouté.
+  const lignes = new Set((sender ? signature(sender) : '').split('\n').map((l) => norm(l).trim()).filter(Boolean));
+  const t = sansLien.split('\n').filter((l) => !lignes.has(norm(l).trim())).join('\n');
   const pb = [];
-  const n = words(t);
+  const n = words(sansLien);
   if (n < 20 || n > 140) pb.push(`longueur (${n} mots)`);
   if (TUTOIEMENT.test(t)) pb.push('tutoiement');
   if (PLACEHOLDER.test(t) || /\[[^\]\n]{2,40}\]/.test(t)) pb.push('champ à compléter');
-  if (/https?:\/\/|www\./i.test(t)) pb.push('lien');
+  if (/https?:|www\.|:\/\//i.test(t) || DOMAINE.test(t) || /@/.test(t)) pb.push('lien');
   if (SPAM_ERR.test(t)) pb.push('formule commerciale');
-  if (PRIX.test(t) && !Object.values(prix || {}).some(Boolean)) pb.push('prix');
+  // Numéros : seulement le tien. Retirés ensuite, pour ne pas les prendre pour des montants.
+  const monNumero = String(sender?.telephone || '').replace(/\D/g, '');
+  let reste = t;
+  for (const m of t.match(/(?:\+33\s?(?:\(0\)\s?)?|0)[1-9](?:[\s.-]?\d{2}){4}(?!\d)/g) || []) {
+    if (!monNumero || m.replace(/\(0\)/, '').replace(/\D/g, '').replace(/^33/, '0') !== monNumero) pb.push('numéro de téléphone');
+    reste = reste.replace(m, ' ');
+  }
+  // Montants : seulement tes prix, recopiés mot pour mot (« à partir de », « HT », « par mois » compris) ; pas d'autre
+  // nombre à trois chiffres, pas de pourcentage, pas de prix en toutes lettres.
+  const tarifs = Object.values(prix || {}).map((v) => norm(v).replace(/\s+/g, ' ').trim()).filter((v) => /\d/.test(v)).sort((a, b) => b.length - a.length);
+  const horsTarifs = tarifs.reduce((x, v) => x.replace(new RegExp(String.raw`(?<![\d\p{L}])(?<!\d[\s.,])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\d\p{L}])(?!\s*k)`, 'gu'), ' ; '), norm(reste).replace(/\s+/g, ' '));
+  if (/%|pour cent|€|(?<![\p{L}])(?:euros?|eur|ht|ttc)(?![\p{L}])/iu.test(horsTarifs) || (horsTarifs.match(GRAND_NOMBRE) || []).some((x) => x.replace(/\D/g, '').length >= 3)) pb.push('prix');
+  if (ENGAGEMENT.test(reste)) pb.push('engagement');
+  if (DELAI_PROMIS.test(reste)) pb.push('délai promis');
   if (!String(disponibilites || '').trim() && JOUR_HEURE.test(t)) pb.push('créneau précis');
-  if (nom && !t.includes(nom.split(' ')[0])) pb.push('signature');
-  return pb;
+  if (nom && !entier.includes(nom.split(' ')[0])) pb.push('signature');
+  return [...new Set(pb)];
 }
 
 // ---------- Retours de relecture ----------
