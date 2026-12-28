@@ -75,3 +75,14 @@
   .aller-signer .btn { width: 100%; justify-content: center; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6); }
   .public-sign { padding: 18px 14px; scroll-margin-top: 8px; }
 }
+
+/* Impression et PDF : fond blanc partout (marges et bas de page compris), titres lisibles, pas de coupure au milieu d'une signature. */
+@media print {
+  :root { color-scheme: light !important; }
+  html, body { background: #fff !important; }
+  .public-h2 { color: #8f5e3f; margin-top: 0; }
+  .paper { background: #fff; }
+  .d-sigs, .d-table tr, .d-totaux, .d-paid { break-inside: avoid; }
+  .d-article h4 { break-after: avoid; }
+  .d-annexe { border-top: 0; margin-top: 0; }
+}
