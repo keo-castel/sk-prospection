@@ -81,14 +81,15 @@ Ensuite, « Lancer Karim » (ou Inès, si tu l'y autorises dans ses réglages et
 L'outil tourne alors sans ordinateur allumé : interface et API sur Netlify, base de données et connexion sur Supabase.
 Une tâche planifiée réveille l'autopilote toutes les 5 minutes : envois, relances, lecture des réponses, chasse du jour.
 Les chasses s'exécutent en arrière-plan (fonction Netlify de 15 minutes, relancée tant qu'il reste des entreprises à analyser).
-Les offres gratuites de Netlify et de Supabase suffisent. Sur Netlify (300 crédits par mois, plafond strict : le site se met en pause s'il est atteint), chaque mise en ligne coûte 15 crédits et le calcul des fonctions 10 crédits par Go-heure. Pour rester bas : la tâche planifiée ne tourne que les jours ouvrés de 6 h à 20 h UTC, elle ne réveille le worker que s'il y a du travail, et les changements de documentation ou de tests ne redéploient pas le site. Compter environ 100 crédits par mois en régime normal ; regrouper les mises à jour du code.
+Les offres gratuites de Netlify et de Supabase suffisent. Pour rester léger : la tâche planifiée ne tourne que les jours ouvrés en journée, elle ne réveille le worker que s'il y a du travail, et les changements de documentation ou de tests ne redéploient pas le site. Regroupe les mises à jour du code, et suis l'usage du mois dans le tableau de bord Netlify.
 
 ### 1. Supabase (5 minutes)
 
 1. Crée un projet gratuit sur https://supabase.com (région Europe, par ex. Paris ou Francfort).
 2. **SQL Editor → New query** : colle tout le fichier `supabase/schema.sql`, puis **Run**.
 3. **Authentication → URL Configuration** : mets l'adresse Netlify du site (par ex. `https://sk-prospection.netlify.app`) dans **Site URL** et dans **Redirect URLs**.
-4. **Project Settings → API** : note la **Project URL**, la clé **anon public** et la clé **service_role** (secrète).
+4. **Authentication → Sign In / Providers → Email** : garde **Confirm email** activé et mets **Minimum password length** à 12. Une fois les comptes de l'équipe créés, désactive **Allow new users to sign up**.
+5. **Project Settings → API** : note la **Project URL**, la clé **anon public** et la clé **service_role** (secrète).
 
 ### 2. Netlify (5 minutes)
 
@@ -198,6 +199,9 @@ La prospection (des centaines d'appels par mois) passe ainsi sur Haiku et Sonnet
 server/sectors.js     secteurs (codes NAF), tranches d'effectif, offres
 server/sirene.js      annuaire officiel des entreprises
 server/site.js        lecture et audit d'un site, coordonnées
+server/reseau.js      lecture d'une adresse inconnue : taille, durée, réseau interne interdit
+server/html.js        analyse bornée d'une page inconnue
+partage/liens.js      adresses affichables en lien (écran et serveur)
 server/websearch.js   recherche du site officiel et du profil LinkedIn (Tavily)
 server/rules.js       besoins, score, messages types, validateur, relances, SMS, LinkedIn, script d'appel
 server/ai/            IA (Claude, Gemini, Ollama) et prompts
@@ -208,7 +212,7 @@ server/db.js          accès aux données : Supabase (store/supabase.js) ou fich
 server/mailer.js      SMTP et IMAP
 server/sms.js         SMS Brevo
 server/index.js       serveur local (Lancer.bat, npm start)
-netlify/functions/    api (routes), worker (arrière-plan, 15 min), tick (toutes les 5 min)
+netlify/functions/    api (routes de l'équipe), public (liens sans compte), worker (arrière-plan, 15 min), tick (toutes les 5 min)
 supabase/schema.sql   tables et fonctions de la base en ligne
 client/               interface (React), connexion Supabase en ligne
 data/db.json          la base en mode local (jamais dans git)

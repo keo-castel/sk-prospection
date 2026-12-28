@@ -4,9 +4,10 @@ import * as db from './db.js';
 import { smtpConfigured, sendEmail, boiteDe } from './mailer.js';
 import { callScript, telLisible, salutation, signature, OPT_OUT, mobileOf, adresseValide } from './rules.js';
 import { siteDouteux } from './correspondance.js';
-import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu } from './apercu.js';
+import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu, MOMENTS, momentValide } from './apercu.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
 import { localParts, jourOuvre, apresJoursOuvres, instant, jourFr, heureFr } from './calendrier.js';
+import { MODES, rdvSansSuite } from './rdv.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const JOUR = 86400_000;
@@ -16,15 +17,18 @@ const dernierAppel = (p) => (p.appels || []).at(-1)?.date || null;
 
 // ---------- File d'appels ----------
 // Pourquoi appeler cette entreprise maintenant ? Le plus chaud d'abord. Renvoie null si ce n'est pas le moment.
-const MOMENT = { matin: 'le matin', midi: 'entre midi et deux', aprem: "l'après-midi", soir: 'en fin de journée', peu_importe: 'quand vous voulez' };
+// Le moment vient d'une page publique : une valeur inconnue ne doit jamais empêcher la file de s'afficher.
+const momentDemande = (p) => MOMENTS[momentValide(p.rappel_demande?.moment)].replace('vous voulez', 'on veut');
 export function motifAppel(p, now = new Date()) {
   const depuis = dernierAppel(p);
   if (p.rappel_le) {
     if (new Date(p.rappel_le) > now) return null;
     const prevu = (p.appels || []).at(-1)?.resultat === 'injoignable' ? `Pas joint la dernière fois (essai ${p.injoignable || 1})` : `Rappel prévu le ${jourFr(p.rappel_le)}`;
-    return { rang: p.rappel_demande ? 0 : 1, motif: p.rappel_demande ? `Demande à être rappelé ${MOMENT[p.rappel_demande.moment]?.replace('vous voulez', 'on veut') || ''}`.trim() : prevu };
+    return { rang: p.rappel_demande ? 0 : 1, motif: p.rappel_demande ? `Demande à être rappelé ${momentDemande(p)}` : prevu };
   }
-  if (p.rappel_demande && (!depuis || depuis < p.rappel_demande.date)) return { rang: 0, motif: `Demande à être rappelé ${(MOMENT[p.rappel_demande.moment] || '').replace('quand vous voulez', "quand on veut")}`.trim() };
+  const d = p.demande_site;
+  if (d && (!depuis || depuis < d.date)) return { rang: -1, motif: `Demande reçue depuis notre site${d.besoin ? ` : ${d.besoin.charAt(0).toLowerCase()}${d.besoin.slice(1)}` : ''}` };
+  if (p.rappel_demande && (!depuis || depuis < p.rappel_demande.date)) return { rang: 0, motif: `Demande à être rappelé ${momentDemande(p)}` };
   if (p.statut === 'repondu' && !depuis) return { rang: 0, motif: 'A répondu à notre e-mail' };
   const vue = p.apercu?.derniere_vue;
   if (vue && (!depuis || depuis < vue)) return { rang: 1, motif: `A regardé son aperçu ${now - new Date(vue) < 12 * 3600_000 ? "aujourd'hui" : `le ${jourFr(vue)}`}${p.apercu.essaye ? ', et essayé la démonstration' : ''}` };
@@ -54,6 +58,11 @@ export async function fileAppels({ now = new Date() } = {}) {
 }
 
 // ---------- Compte rendu d'un appel ----------
+// Pendant l'appel, l'entreprise a pu demander à ne plus être contactée (bouton de l'aperçu, réponse « stop ») : ni le
+// compte rendu ni l'e-mail promis ne la remettent dans le circuit. Sans opposition, « stop » n'est qu'une fin de séquence.
+async function verifierOpposition(p) {
+  if (p.statut === 'stop' && p.email && (await db.isOpposed(p.email))) throw fail(409, `${p.nom} ne veut plus être contacté : la fiche est fermée`);
+}
 export const RESULTATS = ['rdv', 'rappeler', 'injoignable', 'pas_interesse', 'mauvais_numero', 'email'];
 
 // Pas joint : on réessaie un autre jour ouvré, à une autre heure (matin puis fin d'après-midi, puis midi).
@@ -74,12 +83,23 @@ const dateValide = (v, now) => {
   return d.toISOString();
 };
 
+// Rendez-vous pris (appel ou visite). Confirmation écrite : elle part dans quelques minutes (tâche planifiée), le temps
+// d'annuler une erreur de bouton.
+export function champsRdv(p, { rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '' }, now) {
+  const le = dateValide(rdv, now);
+  const a = String(email || '').trim().toLowerCase();
+  if (a && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(a)) throw fail(400, "L'adresse e-mail n'est pas valable");
+  return {
+    statut: 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rdv_mode: MODES[mode] ? mode : null, rdv_confirmer: !!(confirmer && le && (a || p.email)),
+    ...(a && a !== p.email ? { email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], bounce: false, adresse_hors: null } : {}),
+  };
+}
 // Ce que le compte rendu va changer sur la fiche, gardé avec l'appel : « Annuler » remet tout comme avant.
 const avant = (p, patch) => Object.fromEntries(Object.keys(patch).filter((k) => k !== 'appels').map((k) => [k, p[k] ?? null]));
 
 // cle : identifiant tiré par le téléphone pour ce compte rendu. S'il est renvoyé après une coupure de réseau alors que
 // le premier envoi était bien arrivé, il n'est pas compté deux fois. fait_le : l'heure du vrai appel.
-export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, telephone = '', cle = '', fait_le: fait = null } = {}, { now = new Date() } = {}) {
+export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '', telephone = '', cle = '', fait_le: fait = null } = {}, { now = new Date() } = {}) {
   if (!RESULTATS.includes(resultat) || resultat === 'email') throw fail(400, "Résultat d'appel inconnu");
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
@@ -87,13 +107,14 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
   const dernier = (p.appels || []).at(-1);
   if (cle && (p.appels || []).some((a) => a.cle === cle)) return p;
   if (dernier && dernier.resultat === resultat && now - new Date(dernier.date) < 5000) return p;
+  if (resultat !== 'pas_interesse') await verifierOpposition(p);
   const heure = fait && new Date(fait) <= now && now - new Date(fait) < 2 * JOUR ? new Date(fait).toISOString() : now.toISOString();
   const appel = { date: heure, resultat, notes: String(notes || '').slice(0, 4000), statut_avant: p.statut, ...(cle ? { cle: String(cle).slice(0, 60) } : {}) };
   let patch = { rappel_le: null };
   let action;
   if (resultat === 'rdv') {
-    const le = dateValide(rdv, now);
-    patch = { ...patch, statut: 'rdv', a_repondu: true, rdv_le: le, injoignable: 0 };
+    patch = { ...patch, ...champsRdv(p, { rdv_le: rdv, rdv_mode: mode, confirmer, email }, now) };
+    const le = patch.rdv_le;
     action = le ? `RDV pris le ${jourFr(le)} à ${heureFr(le)}` : 'RDV pris au téléphone';
   } else if (resultat === 'rappeler') {
     const le = dateValide(rappel, now) || instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString();
@@ -141,11 +162,12 @@ export async function annulerAppel(id, { cle = '' } = {}) {
   if (cle && dernier?.cle !== cle) throw fail(409, "Il n'y a pas d'appel récent à annuler");
   if (!dernier?.statut_avant || Date.now() - new Date(dernier.date) > 15 * 60_000) throw fail(409, "Il n'y a pas d'appel récent à annuler");
   if (dernier.resultat === 'email') throw fail(409, "L'e-mail est déjà parti : rien à annuler");
+  await verifierOpposition(p);
   return db.updateProspect(p.id, {
     appels: p.appels.slice(0, -1), statut: dernier.statut_avant, rappel_le: null, raison_ecart: null,
     ...(dernier.avant || {
       ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (p.injoignable || 1) - 1) } : {}),
-      ...(dernier.resultat === 'rdv' ? { rdv_le: null, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
+      ...(dernier.resultat === 'rdv' ? { rdv_le: null, rdv_confirmer: false, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
     }),
   }, 'Appel annulé (erreur de bouton)');
 }
@@ -214,6 +236,7 @@ export async function envoyerSuivi(id, { email = '', objet = '', message = '', n
   if (!String(objet).trim() || String(message).trim().length < 20) throw fail(400, 'Le message est vide');
   if (/\[[^\]\n]{2,40}\]/.test(message)) throw fail(400, 'Il reste un champ à compléter dans le message');
   if (!smtpConfigured()) throw fail(409, "La boîte d'envoi n'est pas réglée");
+  await verifierOpposition(p);
   const s = await db.settings();
   if (s.dryRun) throw fail(409, 'Mode test activé (Réglages) : aucun e-mail ne part');
   if (await db.isOpposed(a)) throw fail(409, "Cette adresse est dans la liste d'opposition");
@@ -244,14 +267,16 @@ export async function listeDuMatin({ now = new Date(), baseUrl = '', max = 12 } 
   const { ymd } = localParts(now);
   // Les rappels prévus plus tard dans la journée en font partie.
   const { file, rdv } = await fileAppels({ now: instant(ymd, 19) });
+  const passes = await rdvSansSuite(now);
   const rdvJour = rdv.filter((p) => localParts(new Date(p.rdv_le)).ymd === ymd);
-  if (!file.length && !rdvJour.length) return false;
+  if (!file.length && !rdvJour.length && !passes.length) return false;
   const prenom = (s.sender.appelant || '').trim().split(/\s+/)[0] || '';
   const liste = file.slice(0, max);
   const contact = (p) => (p.dirigeant?.nom ? ` (${p.dirigeant.prenom || ''} ${p.dirigeant.nom})`.replace('( ', '(') : '');
   const texte = [
     `Bonjour${prenom ? ` ${prenom}` : ''},`,
     rdvJour.length ? `RDV aujourd'hui\n${rdvJour.map((p) => `• ${heureFr(p.rdv_le)} : ${p.nom}${contact(p)}, ${telLisible(telDe(p)) || 'pas de numéro'}`).join('\n')}` : null,
+    passes.length ? `Comment ça s'est passé ?\n${passes.slice(0, 5).map((p) => `• ${p.nom}, RDV du ${jourFr(p.rdv_le)} : note la suite dans le QG (devis, à rappeler, pas intéressé)`).join('\n')}` : null,
     liste.length ? `À appeler aujourd'hui, dans cet ordre\n${liste.map((p, i) => `${i + 1}. ${p.nom}${contact(p)}, ${p.ville || ''}\n   ${p.telephone}\n   ${p.motif}`).join('\n')}` : null,
     file.length > max ? `${file.length - max} autres attendent dans le QG.` : null,
     baseUrl ? `Script, aperçu à envoyer et compte rendu en un clic : ${baseUrl}/#calls` : null,

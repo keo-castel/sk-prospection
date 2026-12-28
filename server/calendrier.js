@@ -48,5 +48,12 @@ export function instant(ymd, heure = 9, minute = 0, timeZone = 'Europe/Paris') {
   const decalage = Date.UTC(...vu.ymd.split('-').map((x, i) => +x - (i === 1 ? 1 : 0)), 0, Math.round(vu.hour * 60)) - vise;
   return new Date(vise - decalage);
 }
+// Lundi de la semaine d'un jour (AAAA-MM-JJ).
+export function lundiDe(ymd) {
+  const d = new Date(`${ymd}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+
 export const jourFr = (d, timeZone = 'Europe/Paris') => new Date(d).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone });
 export const heureFr = (d, timeZone = 'Europe/Paris') => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone }).replace(':', ' h ');

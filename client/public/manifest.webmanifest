@@ -1,0 +1,19 @@
+{
+  "name": "Le QG · SK Automation",
+  "short_name": "Le QG",
+  "lang": "fr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#07080c",
+  "theme_color": "#07080c",
+  "icons": [
+    { "src": "/icone-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icone-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "À appeler", "url": "/#calls" },
+    { "name": "À visiter", "url": "/#visits" }
+  ]
+}

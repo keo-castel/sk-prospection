@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { supabase, friendly } from './supabase.js';
+import { supabase, friendly, MDP_MIN } from './supabase.js';
 import { Field, Spinner } from './ui.jsx';
 
 export default function Login() {
@@ -44,7 +44,7 @@ export default function Login() {
         <h1 className="title" style={{ margin: 0 }}>{mode === 'in' ? 'Connexion' : mode === 'up' ? 'Créer le compte' : 'Mot de passe oublié'}</h1>
         <Field label="E-mail"><input type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
         {mode !== 'reset' && (
-          <Field label="Mot de passe"><input type="password" required minLength={6} autoComplete={mode === 'in' ? 'current-password' : 'new-password'} value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+          <Field label={mode === 'up' ? `Mot de passe (${MDP_MIN} caractères au moins)` : 'Mot de passe'}><input type="password" required minLength={mode === 'up' ? MDP_MIN : undefined} autoComplete={mode === 'in' ? 'current-password' : 'new-password'} value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
         )}
         {msg && <div className={`notice ${msg.ok ? 'ok' : ''}`}>{msg.text}</div>}
         <button className="btn primary" disabled={busy}>{busy ? <Spinner /> : null}{mode === 'in' ? 'Se connecter' : mode === 'up' ? 'Créer le compte' : 'Envoyer le lien'}</button>

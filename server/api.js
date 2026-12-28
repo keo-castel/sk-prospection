@@ -21,11 +21,13 @@ import * as apercu from './apercu.js';
 import * as telephone from './telephone.js';
 import * as accueil from './accueil.js';
 import { envoyerReponse, questionDe } from './reponse.js';
+import * as visites from './visites.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
 import { siteDouteux } from './correspondance.js';
+import { adresseWeb, lienLinkedin } from '../partage/liens.js';
 import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX, buildLinkedInNote, adresseValide } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -47,15 +49,20 @@ export async function handle({ method, path, query = {}, body = {}, meta = {} })
     if (r.method !== method) continue;
     const m = path.match(r.re);
     if (!m) continue;
-    const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+    let params;
+    // « % » isolé dans une adresse : la faute vient de la demande, pas du QG (sans ce filet, le serveur local s'arrêtait).
+    try { params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])])); } catch { return { status: 400, json: { error: 'Adresse invalide' } }; }
     try {
       const out = await r.handler({ params, query, body: body || {}, meta });
       // Page publique (aperçu d'un prospect) : du HTML avec ses propres en-têtes.
       if (out?.html != null) return { status: out.status || 200, text: out.html, headers: out.headers };
       if (out?.csv != null) return { status: 200, text: out.csv, headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${out.filename}"` } };
+      if (out?.entetes) return { status: 200, json: out.json, headers: out.entetes };
       return { status: 200, json: out ?? { ok: true } };
     } catch (err) {
       if (!err.status) console.error(err);
+      // Erreur imprévue sur une page publique : le détail (nom de table, réponse d'un service) reste dans les journaux.
+      if (!err.status && path.startsWith('/public/')) return { status: 500, json: { error: 'Une erreur est survenue. Réessayez dans un instant.' } };
       return { status: err.status || 500, json: { error: err.message, ...(err.extra || {}) } };
     }
   }
@@ -112,11 +119,18 @@ route('GET', '/linkedin', async () => {
   };
 });
 
+// Adresse collée à la main : une vraie page LinkedIn, ou rien.
+const lienAttendu = (url) => {
+  if (!url) return null;
+  const lien = lienLinkedin(url);
+  if (!lien) throw fail(400, 'Adresse LinkedIn attendue, par exemple https://www.linkedin.com/in/prenom-nom');
+  return lien;
+};
 route('POST', '/prospects/:id/linkedin', async ({ params, body }) => {
   const { statut, url } = body;
   const p = await mustGet(params.id);
   const patch = {};
-  if (url !== undefined) Object.assign(patch, { linkedin_url: url || null, linkedin_statut: url ? 'a_inviter' : p.linkedin_statut });
+  if (url !== undefined) { const lien = lienAttendu(url); Object.assign(patch, { linkedin_url: lien, linkedin_statut: lien ? 'a_inviter' : p.linkedin_statut }); }
   if (statut) patch.linkedin_statut = statut;
   if (statut === 'invite') patch.linkedin_invite_at = new Date().toISOString();
   if (statut === 'repondu' && ['envoye', 'relance', 'a_valider', 'approuve', 'a_appeler'].includes(p.statut)) Object.assign(patch, { statut: 'repondu', a_repondu: true });
@@ -179,6 +193,8 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
   if (patch.email && !adresseValide(patch.email)) throw fail(400, `« ${patch.email} » n'est pas une adresse e-mail complète (exemple : contact@entreprise.fr)`);
   if ('email' in patch) patch.email_source = patch.email ? 'manuel' : null;
+  if ('linkedin_url' in patch) patch.linkedin_url = lienAttendu(patch.linkedin_url);
+  if (patch.site) { patch.site = adresseWeb(patch.site); if (!patch.site) throw fail(400, 'Adresse de site invalide, par exemple https://www.exemple.fr'); }
   // Site tapé ou corrigé à la main : c'est toi qui l'as choisi, il n'est plus « trouvé par la recherche ».
   if ('site' in patch && memeSite(patch.site) !== memeSite(p.site)) Object.assign(patch, { site_source: patch.site ? 'manuel' : null, relance_suspendue: null });
   // Nouvelle adresse après un rebond : le premier e-mail n'est jamais arrivé, il pourra repartir (« Remettre en file »).
@@ -299,6 +315,11 @@ route('POST', '/prospects/:id/apercu', async ({ params, body }) => {
 route('POST', '/prospects/:id/repondre', async ({ params, body }) => fiche(await envoyerReponse(params.id, body)));
 
 // ---------- Mode appel ----------
+route('GET', '/visites', ({ query }) => visites.vue({ depart: query.depart, rayon: query.rayon }));
+route('POST', '/prospects/:id/visite', async ({ params, body }) => fiche(await visites.noter(params.id, body)));
+route('POST', '/prospects/:id/visite/annuler', async ({ params }) => fiche(await visites.annuler(params.id)));
+route('GET', '/resultats', async () => (await import('./resultats.js')).resultats());
+route('POST', '/file/raccourcir', async () => { const r = await (await import('./raccourcir.js')).lancer(); await kick(); return r; });
 route('GET', '/telephone', () => telephone.vue());
 route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
 route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));
@@ -310,7 +331,10 @@ route('GET', '/prospects/:id/script', async ({ params }) => { const s = await db
 
 route('GET', '/export.csv', async () => {
   const cols = ['nom', 'siren', 'secteur', 'ville', 'code_postal', 'effectif_label', 'dirigeant', 'site', 'email', 'telephone', 'canal', 'score', 'statut', 'besoin_principal', 'date_envoi', 'relances', 'a_repondu', 'notes'];
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  // Un texte lu sur un site inconnu peut commencer par « = » : Excel l'exécuterait comme une formule. L'apostrophe en
+  // fait un simple texte (les nombres restent des nombres).
+  const texte = (v) => (/^\s*[=+\-@\t\r]/.test(v) && !/^-?\d+(?:[.,]\d+)?$/.test(v) ? `'${v}` : v);
+  const esc = (v) => `"${texte(String(v ?? '')).replace(/"/g, '""')}"`;
   const rows = (await db.listProspects({ light: true, limit: 50000 })).map((p) => cols.map((c) => esc(
     c === 'dirigeant' ? (p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '') : c === 'relances' ? (p.relances || []).length : p[c],
   )).join(';'));
@@ -438,7 +462,16 @@ route('POST', '/gestion/factures/:id/emit', ({ params, body }) => gestion.emitFa
 route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPaid(params.id, body.date));
 
 // ---------- Pages publiques du client (lien privé, sans connexion) ----------
-route('GET', '/public/sante', () => autopilot.sante().catch(() => ({ ok: false })));
+// Lue par le veilleur toutes les demi-heures : une réponse sert une minute (réseau de Netlify), une lecture de la base
+// trente secondes au plus, même si quelqu'un l'appelle en boucle.
+const santeRecente = { le: 0, valeur: null };
+route('GET', '/public/sante', async () => {
+  if (!santeRecente.valeur || Date.now() - santeRecente.le > 30_000) Object.assign(santeRecente, { le: Date.now(), valeur: autopilot.sante().catch(() => null) });
+  const etat = await santeRecente.valeur;
+  // Lecture ratée : rien n'est gardé, le prochain essai du veilleur relit vraiment.
+  if (!etat) { santeRecente.valeur = null; return { ok: false }; }
+  return { json: etat, entetes: { 'Cache-Control': 'no-store', 'Netlify-CDN-Cache-Control': 'public, durable, max-age=60', 'Netlify-Vary': 'query=v' } };
+});
 // Aperçu d'un prospect : la page, la visite, « rappelez-moi », « ne plus me contacter ».
 route('GET', '/public/apercu/:cle', ({ params }) => apercu.afficher(params.cle));
 route('POST', '/public/apercu/:cle/vu', ({ params, body }) => apercu.noterVue(params.cle, { essai: !!body.essai }));

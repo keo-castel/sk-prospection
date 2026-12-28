@@ -1,9 +1,11 @@
 // Règles de prospection de SK Automation : besoins détectés, score, messages types, validateur, relances, script d'appel.
 // Tout est déterministe (pas d'IA ici) : l'outil marche même sans clé IA.
 import { secteurById, OFFRES } from './sectors.js';
-import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
+import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEntreprise, adresseRessemble, RAISONS_HORS_ENTREPRISE } from './adresses.js';
+import { adresseWeb, domainesCites, domainesEtrangers } from '../partage/liens.js';
 import { dirigeantSur } from './sirene.js';
 import { siteDouteux } from './correspondance.js';
+import { SOURCES_PUBLIQUES } from './annuaires.js';
 
 // ---------- Besoins ----------
 // poids : importance dans le score. mention : le besoin peut servir d'accroche dans le premier message.
@@ -109,6 +111,18 @@ export function signature(sender = DEFAULT_SENDER) {
 }
 
 export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
+
+// D'où vient l'adresse, quand elle sort d'une liste publique : dit une fois, juste après la phrase de désinscription.
+// L'information est due à la personne (RGPD, article 14), et une source connue rassure. Rien si l'adresse vient du site.
+const MENTIONS = [...new Set(Object.values(SOURCES_PUBLIQUES).map((x) => x.mention))];
+export function mentionSource(corps, p) {
+  if (typeof corps !== 'string') return corps;
+  const mention = SOURCES_PUBLIQUES[p?.sources_contact?.[String(p?.email || '').toLowerCase()]]?.mention;
+  let t = corps;
+  for (const m of MENTIONS) if (m !== mention) t = t.replace(` ${m}`, '');
+  if (!mention || t.includes(mention) || !t.includes(OPT_OUT)) return t;
+  return t.replace(OPT_OUT, `${OPT_OUT} ${mention}`);
+}
 
 // Message pas encore parti dont la signature n'est plus celle de Réglages (écrit avant que tu renseignes ton nom, ou
 // avant un changement de téléphone ou de site) : on remet le bloc de signature à jour, sans toucher au reste.
@@ -241,7 +255,7 @@ export function callScript(p, sender = DEFAULT_SENDER, { lien = null } = {}) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const d = dirigeantSur(p.dirigeant);
-  const qui = d ? `${d.prenom} ${d.nom}` : 'le ou la responsable';
+  const qui = p.demande_site?.nom || (d ? `${d.prenom} ${d.nom}` : 'le ou la responsable');
   const moi = (sender.appelant || sender.nom || '').trim().split(/\s+/)[0] || '[ton prénom]';
   const ou = sender.base ? `, on est basés à ${sender.base}` : '';
   const site = siteAffichable(sender.site);
@@ -249,8 +263,10 @@ export function callScript(p, sender = DEFAULT_SENDER, { lien = null } = {}) {
   const revenu = !!(p.bounce || p.adresse_hors);
   const ecrit = !!(p.fin_sequence || p.date_envoi);
   const rappel = p.rappel_demande; const vu = p.apercu?.premiere_vue; const joint = (p.appels || []).some((a) => a.resultat === 'rappeler');
-  const cas = rappel ? 'demande' : joint ? 'suite' : p.a_repondu ? 'repondu' : vu ? 'vu' : revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
+  const site_ = p.demande_site && !(p.appels || []).some((a) => a.date > p.demande_site.date && a.resultat !== 'injoignable') ? p.demande_site : null;
+  const cas = site_ ? 'site' : rappel ? 'demande' : joint ? 'suite' : p.a_repondu ? 'repondu' : vu ? 'vu' : revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
   const ouverture = {
+    site: `« Vous nous avez laissé une demande sur notre site${site_?.besoin ? ` (« ${site_.besoin} »)` : ''}, merci. C'est un bon moment pour en parler ? »\nPuis : « Racontez-moi ce qui vous a donné envie de nous écrire. » et l'écouter jusqu'au bout.${site_?.message ? `\nSon message : « ${site_.message} »` : ''}`,
     demande: `« Vous avez demandé à être rappelé après avoir regardé l'aperçu qu'on a préparé pour ${p.nom}. C'est un bon moment ? »\nPuis : « Qu'est-ce qui vous a plu, et qu'est-ce que vous changeriez ? »`,
     suite: `« On s'était parlé il y a quelques jours et vous m'aviez dit de vous rappeler. C'est un bon moment ? »`,
     repondu: `« Vous avez répondu à notre e-mail au sujet de votre site, merci. Je préférais vous appeler, c'est plus simple de vive voix : c'est un bon moment ? »`,
@@ -295,7 +311,7 @@ const MOTS_COURANTS = new Set(('sarl sas sasu eurl sci scp selarl selas snc scop
 const motsDe = (s) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 
 // Par quels mots un message peut-il nommer l'entreprise ? Son nom d'usage, sa raison sociale ou le nom de son site
-// (« BETA » pour beta-ingenierie.fr) : on cite souvent la marque, rarement la raison sociale entière.
+// (« BETA » pour beta-ingenierie-exemple.fr) : on cite souvent la marque, rarement la raison sociale entière.
 export function motsDuNom(p) {
   let hote = p.audit?.domain || '';
   if (!hote) { try { hote = new URL(p.site).hostname; } catch { /* pas de site */ } }
@@ -303,14 +319,14 @@ export function motsDuNom(p) {
   const marque = parties.length >= 2 ? parties[parties.length - 2] : parties[0];
   const mots = [...motsDe(p.nom), ...motsDe(p.raison_sociale), ...motsDe(marque).filter((m) => m.length >= 4)];
   const utiles = [...new Set(mots.filter((m) => m.length >= 3 && !MOTS_COURANTS.has(m)))];
-  // Nom fait de mots courants ou d'un sigle (« A.n.i. ») : faute de mieux, le premier mot du nom tel quel.
+  // Nom fait de mots courants ou d'un sigle (« Q.z.i. ») : faute de mieux, le premier mot du nom tel quel.
   return utiles.length ? utiles : [norm(p.nom).trim().split(' ')[0]].filter(Boolean);
 }
 const citeMot = (texte, mot) => new RegExp(`(?<![a-z0-9])${mot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(texte);
 
 // Contrôles que tu peux lever en approuvant « quand même » : ils portent sur le style. Les autres protègent l'envoi
 // lui-même (adresse, liste d'opposition, désinscription, champ oublié, signature) et ne se lèvent jamais.
-export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence', 'domaine_email']);
+export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'lien_etranger', 'prudence', 'domaine_email']);
 
 // Le détail cité vient-il vraiment du site ? (au moins 60 % de ses mots significatifs s'y retrouvent)
 export function groundedIn(detail, text) {
@@ -325,6 +341,12 @@ export function groundedIn(detail, text) {
 // « contact entreprise.fr » ne partiraient jamais : on le dit à la saisie plutôt qu'au retour en erreur.
 export const adresseValide = (e) => /^[^\s@,;:<>()"']+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[a-z]{2,}$/iu.test(String(e || '')) && !/\.\.|\.@|^\./.test(e);
 
+// Adresses web citées qui ne sont ni à l'entreprise ni à nous. Le texte est rédigé à partir du site du prospect : une
+// adresse glissée là pour être recopiée ne doit pas partir sous notre nom. Permis : son site, son domaine e-mail, le
+// nôtre, et un nom d'entreprise qui est lui-même une adresse (« renov.fr »).
+const hoteDe = (u) => { const a = adresseWeb(u); return a ? new URL(a).hostname : ''; };
+const adressesEtrangeres = (texte, p, sender) => domainesEtrangers(texte, [p.audit?.domain, hoteDe(p.site), String(p.email || '').split('@')[1],
+  hoteDe(sender?.site), String(sender?.email || '').split('@')[1], ...domainesCites(`${p.nom || ''} ${p.raison_sociale || ''}`)]);
 export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, opposition = [] } = {}) {
   const checks = [];
   const add = (id, ok, label, severity = 'error') => checks.push({ id, ok: !!ok, label, severity });
@@ -348,6 +370,13 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
     // Adresse trouvée sur le site mais sur un autre domaine que celui du site : souvent une autre agence du groupe, un
     // partenaire ou un tiers. Deux des quatre premiers e-mails revenus étaient dans ce cas. Bloque l'envoi tant que tu
     // n'as pas confirmé (« Approuver quand même ») ou corrigé l'adresse ; une adresse saisie à la main passe.
+    // Boîte gratuite (gmail…) sans rapport visible avec l'entreprise : relecture avant l'envoi, jamais d'approbation seule.
+    if (p.email_source === 'site' && FREE_MAIL.test(p.email) && !hors) {
+      const sienne = adresseRessemble(p.email, p);
+      add('adresse_gratuite', sienne, sienne
+        ? "Adresse de messagerie au nom de l'entreprise ou de son dirigeant"
+        : `${p.email}, trouvée sur le site, ne rappelle ni l'entreprise ni son dirigeant : vérifie que c'est bien la sienne`, 'warning');
+    }
     const siteDomaine = p.audit?.domain || (() => { try { return new URL(p.site).hostname.replace(/^www\./, ''); } catch { return null; } })();
     if (p.email_source === 'site' && siteDomaine && !FREE_MAIL.test(p.email) && !estPrestataire(p.email) && !hors) {
       add('domaine_email', memeEntreprise(p.email, siteDomaine), memeEntreprise(p.email, siteDomaine)
@@ -373,10 +402,16 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   const dir = dirigeantSur(p.dirigeant);
   add('nom', motsDuNom(p).some((m) => citeMot(texte, m)) || (dir?.nom && texte.includes(norm(dir.nom))), "Le nom de l'entreprise ou du dirigeant est cité");
   add('signature', !!sender.nom && body.includes(sender.nom), sender.nom ? `Signature (${sender.nom})` : 'Signature : renseigne ton nom dans Réglages');
+  // Refus noté au registre national : jamais de message automatique. Reste possible à la main si c'est elle qui t'a contacté.
+  if (p.opposition_prospection) add('registre', false, "Cette entreprise refuse la prospection (registre national) : n'écris que si c'est elle qui t'a contacté", 'warning');
   add('optout', /stop|ne (?:plus )?(?:vous )?(?:recevoir|écrire|écrirai)|désinscri/i.test(body), 'Possibilité de ne plus être contacté (RGPD)');
   add('spam', !SPAM_ERR.test(`${objet} ${body}`), 'Aucune formule de spam (« cliquez ici », « !! »…)');
   add('spam_doux', !SPAM_WARN.test(`${objet} ${body}`), 'Pas de mots qui déclenchent les filtres (gratuit, promo, urgent…)', 'warning');
   add('liens', (body.match(/https?:\/\//g) || []).length <= 1, 'Un lien au plus');
+  const etrangers = adressesEtrangeres(`${objet || ''}\n${body}`, p, sender);
+  add('lien_etranger', !etrangers.length, etrangers.length
+    ? `Adresse web étrangère à l'entreprise dans le message (${etrangers.slice(0, 2).join(', ')}) : à retirer`
+    : "Aucune adresse web étrangère à l'entreprise");
   add('prudence', !(AFFIRMATION_ABSENCE.test(body)), "Pas d'affirmation invérifiable (« vous n'avez pas de site » → « je n'ai pas trouvé »)");
   const chiffres = sansSignature.match(/\d+\s?%|\d{2,}\s?(?:€|euros|clients|visiteurs|demandes)/gi);
   add('chiffres', !chiffres, chiffres ? `Chiffre à vérifier : ${chiffres.slice(0, 2).join(', ')}` : 'Aucun chiffre non vérifié', 'warning');
@@ -472,7 +507,7 @@ export function buildSms(p, sender = DEFAULT_SENDER) {
   return `${qui}, ${sender.nom || 'SK Automation'} de ${sender.societe} : ${constat}, ${propo}. 15 min pour en parler ? Répondez OUI et je vous appelle. STOP pour ne plus recevoir.`;
 }
 
-export function validateSms(text, p, { opposition = [] } = {}) {
+export function validateSms(text, p, { sender = DEFAULT_SENDER, opposition = [] } = {}) {
   const checks = [];
   const add = (id, ok, label, severity = 'error') => checks.push({ id, ok: !!ok, label, severity });
   const mob = mobileOf(p);
@@ -483,6 +518,7 @@ export function validateSms(text, p, { opposition = [] } = {}) {
   add('identite', /SK Automation/i.test(text || ''), "L'expéditeur est identifié (SK Automation)");
   add('vouvoiement', !TUTOIEMENT.test(text || ''), 'Vouvoiement');
   add('placeholder', !PLACEHOLDER.test(text || ''), 'Aucun champ à compléter oublié');
+  add('lien_etranger', !adressesEtrangeres(text, p, sender).length, "Aucune adresse web étrangère à l'entreprise");
   const errors = checks.filter((c) => !c.ok && c.severity === 'error');
   return { ok: errors.length === 0, checks, errors: errors.map((c) => c.label), warnings: [], fermes: errors.map((c) => c.label), derogeables: [], leves: [] };
 }

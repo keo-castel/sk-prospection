@@ -75,8 +75,28 @@ export const RAISONS_HORS_ENTREPRISE = {
   faute: 'faute de frappe probable dans l\'adresse',
 };
 
-// Même entreprise ? Même domaine, sous-domaine, ou même nom de marque (francedebosselage.fr / .com,
-// fev-pointclim.fr / pointclim.fr, groupeericmey.com / eric-mey.com).
+// Boîte gratuite (gmail, orange…) trouvée sur un site : est-elle au nom de l'entreprise ou de son dirigeant ? N'importe
+// quel site peut afficher l'adresse d'un tiers ; sans ce lien, le message n'est pas approuvé tout seul.
+const NOM_VIDE = new Set(['sarl', 'sasu', 'eurl', 'selarl', 'societe', 'entreprise', 'etablissement', 'etablissements', 'groupe', 'france', 'monsieur', 'madame', 'contact', 'chez', 'pour', 'dans', 'avec']);
+export function adresseRessemble(email, { nom = '', raison_sociale: raison = '', dirigeant = null, site = '', audit = null } = {}) {
+  const simple = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+  const lettres = (t) => simple(t).replace(/[^a-z]/g, '');
+  const brut = simple(String(email || '').split('@')[0]);
+  const local = lettres(brut);
+  if (local.length < 3) return false;
+  const hote = audit?.domain || (() => { try { return new URL(site).hostname; } catch { return ''; } })();
+  const marque = String(hote).replace(/^www\./, '').split('.').slice(0, -1).join('-');
+  const mots = [nom, raison, marque, dirigeant?.prenom].flatMap((t) => simple(t).split(/[^a-z]+/)).filter((m) => m.length >= 4 && !NOM_VIDE.has(m));
+  const famille = simple(dirigeant?.nom).split(/[^a-z]+/).filter((m) => m.length >= 3);
+  if ([...mots, ...famille].some((m) => local.includes(m))) return true;
+  // Nom écrit d'un bloc (« A.B.C. Elec » et abcelec@…), ou sigle (« Durand Rénovation Toiture » et drt76@…).
+  if (local.length >= 4 && [nom, raison, marque].map(lettres).some((x) => x.length >= 4 && (x.includes(local) || local.includes(x)))) return true;
+  const sigles = [nom, raison].map((t) => simple(t).split(/[^a-z]+/).filter((m) => m && !NOM_VIDE.has(m)).map((m) => m[0]).join('')).filter((x) => x.length >= 3);
+  return brut.split(/[^a-z]+/).some((m) => sigles.includes(m));
+}
+
+// Même entreprise ? Même domaine, sous-domaine, ou même nom de marque (toutdebosselage.fr / .com,
+// lmv-froidzen.fr / froidzen.fr, groupelucorvan.com / luc-orvan.com).
 export function memeEntreprise(email, siteDomaine) {
   const host = domaineEmail(email);
   const d = String(siteDomaine || '').toLowerCase().replace(/^www\./, '');
@@ -86,8 +106,8 @@ export function memeEntreprise(email, siteDomaine) {
   const a = marque(host);
   const b = marque(d);
   if (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a))) return true;
-  // Un mot distinctif en commun (costard-btp.fr / costard-etancheite.fr, axiom-immobilier.com / axiom-developpement.com,
-  // century21france.fr / century21-osmose.com) : même entreprise ou même réseau. Les mots du métier ne comptent pas.
+  // Un mot distinctif en commun (valbrune-btp.fr / valbrune-etancheite.fr, kinagest-immobilier.com /
+  // kinagest-developpement.com, renovim21france.fr / renovim21-pontoise.com) : même entreprise ou même réseau. Les mots du métier ne comptent pas.
   const mots = (x) => x.split('.').slice(0, -1).join('-').split(/[^a-z]+/).filter((m) => m.length >= 5 && !MOTS_COMMUNS.has(m));
   const ma = mots(host);
   const mb = mots(d);

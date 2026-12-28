@@ -1,10 +1,11 @@
 // Lecture et audit d'un site web : ce qui se voit depuis l'extérieur (mobile, HTTPS, âge, formulaires,
 // outils déjà en place) et les coordonnées publiées (e-mails, téléphones, SIREN).
-import * as cheerio from 'cheerio';
-import { estPrestataire, adresseHorsEntreprise } from './adresses.js';
+import { FREE_MAIL, estPrestataire, adresseHorsEntreprise, adresseRessemble } from './adresses.js';
+import { lire } from './reseau.js';
+import { lireHtml, parcourir, borne } from './html.js';
+import { lienLinkedin } from '../partage/liens.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
-const MAX_BYTES = 3_000_000;
 
 export function normalizeUrl(raw) {
   let u = String(raw || '').trim();
@@ -27,20 +28,18 @@ export const domainOf = (url) => {
 export async function fetchPage(url, { timeout = 12000 } = {}) {
   const started = Date.now();
   const tryOnce = async (u) => {
-    const res = await fetch(u, {
-      redirect: 'follow',
+    const r = await lire(u, {
+      timeout,
       headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'fr-FR,fr;q=0.9' },
-      signal: AbortSignal.timeout(timeout),
+      entetes: (type) => { if (!/html|xml|text/i.test(type)) throw new Error(`Pas une page web (${type || 'type inconnu'})`); },
     });
-    const type = res.headers.get('content-type') || '';
-    if (!/html|xml|text/i.test(type)) throw new Error(`Pas une page web (${type || 'type inconnu'})`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    return { status: res.status, finalUrl: res.url || u, html: buf.subarray(0, MAX_BYTES).toString('utf8'), bytes: buf.length, headers: res.headers };
+    return { status: r.status, finalUrl: r.url, html: r.octets.toString('utf8'), bytes: r.octets.length };
   };
   try {
     return { ...(await tryOnce(url)), loadMs: Date.now() - started };
   } catch (err) {
-    if (url.startsWith('https://')) {
+    // Une adresse refusée le reste, en HTTP comme en HTTPS.
+    if (url.startsWith('https://') && !err.interdit) {
       const page = await tryOnce(url.replace(/^https:/, 'http:'));
       return { ...page, loadMs: Date.now() - started, httpsFailed: true };
     }
@@ -61,10 +60,9 @@ export function normalizePhone(raw) {
   return d.length === 10 ? d.replace(/(\d{2})(?=\d)/g, '$1 ') : null;
 }
 
-export function extractContacts(html, text) {
+export function extractContacts(html, text, $ = lireHtml(html)) {
   const deobf = (text || '').replace(/\s*[[(]\s*(?:at|arobase)\s*[\])]\s*/gi, '@').replace(/\s*[[(]\s*(?:dot|point)\s*[\])]\s*/gi, '.');
   const emails = new Set();
-  const $ = cheerio.load(html || '');
   // Un lien « mailto: » peut être vide, mal écrit (« mailto:contact ») ou lister plusieurs adresses : on ne garde que de
   // vraies adresses (une fausse faisait échouer toute l'analyse de l'entreprise).
   $('a[href^="mailto:"]').each((_, a) => {
@@ -94,22 +92,21 @@ export function extractContacts(html, text) {
   };
 }
 
-const FREE_MAIL = /@(gmail|hotmail|outlook|live|yahoo|orange|wanadoo|free|sfr|laposte|neuf|icloud|aol|bbox|numericable)\./i;
 const GENERIC_LOCAL = /^(contact|info|infos|accueil|bonjour|hello|agence|commercial|devis|secretariat|administratif|direction|bureau)@/i;
 const NO_PROSPECT = /^(no-?reply|ne-?pas-?repondre|rgpd|dpo|privacy|webmaster|support|recrutement|rh|jobs|compta|comptabilite|facturation)@/i;
 
 // Classe les e-mails : adresse du domaine de l'entreprise d'abord, adresse « contact@ » ensuite, messageries grand public en dernier.
 // Les adresses de prestataires (créateur du site, hébergeur…) sont écartées.
-export function rankEmails(emails, domain, dirigeant) {
+export function rankEmails(emails, domain, dirigeant, entreprise = {}) {
   const nomDir = dirigeant?.nom ? dirigeant.nom.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '') : null;
   const score = (e) => {
     if (NO_PROSPECT.test(e) || estPrestataire(e) || adresseHorsEntreprise(e)) return -10;
     let s = 0;
     const host = e.split('@')[1] || '';
     if (domain && (host === domain || host.endsWith(`.${domain}`))) s += 10;
-    else if (FREE_MAIL.test(e)) s += 3;
+    else if (FREE_MAIL.test(e)) s += adresseRessemble(e, { ...entreprise, dirigeant, audit: { domain } }) ? 5 : 3;
     if (nomDir && e.split('@')[0].includes(nomDir)) s += 4;
-    // Adresse au nom de l'entreprise (« segpp@segpp.fr ») : quelqu'un l'a créée exprès, elle existe presque toujours,
+    // Adresse au nom de l'entreprise (« morvex@morvex.fr ») : quelqu'un l'a créée exprès, elle existe presque toujours,
     // alors qu'un « contact@ » affiché par le modèle du site n'a parfois jamais été ouvert.
     const marque = (domain || '').split('.')[0].replace(/^www$/, '');
     if (marque.length >= 3 && host === domain && e.split('@')[0].replace(/[.-]/g, '') === marque.replace(/-/g, '')) s += 3;
@@ -122,7 +119,7 @@ export function rankEmails(emails, domain, dirigeant) {
 // ---------- Audit ----------
 
 const CMS = [
-  ['WordPress', /wp-content|wp-includes|<meta[^>]+generator[^>]+wordpress/i],
+  ['WordPress', /wp-content|wp-includes|<meta[^<>]{1,300}generator[^<>]{1,300}wordpress/i],
   ['Wix', /wix\.com|wixstatic|_wixCssImports/i],
   ['Jimdo', /jimdo/i],
   ['Squarespace', /squarespace/i],
@@ -158,11 +155,19 @@ function latestYear(text) {
   return copy.length ? Math.max(...copy) : null;
 }
 
+// Texte visible de la page, sans la modifier. Un espace sépare les blocs voisins (sinon « électriques.</p><p>contact@ »
+// devient « électriques.contact@ »).
+const INVISIBLES = new Set(['script', 'style', 'noscript', 'svg', 'iframe']);
+const SEPARES = new Set(['p', 'div', 'li', 'br', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'span', 'footer', 'section', 'header', 'article', 'label', 'button']);
 function visibleText($) {
-  $('script, style, noscript, svg, iframe').remove();
-  // Sépare le texte des blocs voisins (sinon « électriques.</p><p>contact@ » devient « électriques.contact@ »).
-  $('p, div, li, br, td, th, h1, h2, h3, h4, h5, h6, a, span, footer, section, header, article, label, button').after(' ');
-  return $('body').text().replace(/\s+/g, ' ').trim();
+  const corps = $('body')[0];
+  if (!corps) return '';
+  const bouts = [];
+  parcourir(corps, (n) => {
+    if (n.type === 'text') bouts.push(n.data);
+    return n.type !== 'comment' && !INVISIBLES.has(n.name);
+  }, (n) => { if (SEPARES.has(n.name)) bouts.push(' '); });
+  return bouts.join('').replace(/\s+/g, ' ').trim();
 }
 
 // Liens internes utiles : page contact et mentions légales (on y trouve e-mail, téléphone et SIREN).
@@ -181,20 +186,19 @@ function usefulLinks($, base) {
 }
 
 // Signaux bruts d'une page HTML (fonction pure, testée).
-export function analyzeHtml(html, { url, finalUrl, loadMs = null, bytes = null, httpsFailed = false } = {}) {
+export function analyzeHtml(html, { url, finalUrl, loadMs = null, bytes = null, httpsFailed = false, $ = lireHtml(html) } = {}) {
   const raw = html || '';
-  const $ = cheerio.load(raw);
   const title = $('title').first().text().trim().slice(0, 200);
   const metaDescription = ($('meta[name="description"]').attr('content') || '').trim().slice(0, 300);
   const viewport = $('meta[name="viewport"]').attr('content') || '';
   const forms = $('form');
   const contactForm = forms.toArray().some((f) => $(f).find('textarea, input[type="email"]').length > 0) || /wpcf7|gform_|wpforms|formulaire de contact|typeform|tally\.so|jotform/i.test(raw);
-  const linksText = $('a, button').map((_, el) => `${$(el).text()} ${$(el).attr('href') || ''}`).get().join(' ');
-  const text = visibleText(cheerio.load(raw));
+  const linksText = $('a, button').toArray().map((el) => `${$(el).text()} ${$(el).attr('href') || ''}`).join(' ');
+  const text = visibleText($);
   const yearsText = `${text} ${raw.slice(-20000)}`;
   const cms = CMS.find(([, re]) => re.test(raw))?.[0] || null;
   const crm = CRM.filter(([, re]) => re.test(raw)).map(([n]) => n);
-  const wpVersion = raw.match(/<meta[^>]+generator[^>]+WordPress\s*([\d.]+)/i)?.[1] || null;
+  const wpVersion = raw.match(/<meta[^<>]{1,300}generator[^<>]{1,300}WordPress\s{0,5}([\d.]{1,20})/i)?.[1] || null;
   const jquery = raw.match(/jquery[.-]?(1\.\d+(?:\.\d+)?)(?:\.min)?\.js/i)?.[1] || null;
   const final = finalUrl || url || '';
   return {
@@ -217,7 +221,7 @@ export function analyzeHtml(html, { url, finalUrl, loadMs = null, bytes = null, 
     realisations: REALISATIONS.test(linksText),
     estimation: ESTIMATION.test(linksText) || ESTIMATION.test(text.slice(0, 5000)),
     socials: Object.entries(SOCIAL).filter(([, re]) => re.test(raw)).map(([k]) => k),
-    linkedinUrl: $('a[href*="linkedin.com/in/"], a[href*="linkedin.com/company/"]').first().attr('href') || null,
+    linkedinUrl: $('a[href*="linkedin.com/"]').toArray().map((x) => lienLinkedin($(x).attr('href'))).find(Boolean) || null,
     wordCount: text ? text.split(' ').length : 0,
     text,
     links: usefulLinks($, final || 'https://x.invalid'),
@@ -230,22 +234,30 @@ export async function auditSite(rawUrl) {
   if (!url) throw new Error(`Adresse de site invalide : ${rawUrl}`);
   const home = await fetchPage(url);
   if (home.status >= 400) throw new Error(`Le site répond ${home.status}`);
-  const a = analyzeHtml(home.html, { url, finalUrl: home.finalUrl, loadMs: home.loadMs, bytes: home.bytes, httpsFailed: home.httpsFailed });
-  let contacts = extractContacts(home.html, a.text);
+  let contacts;
+  const a = borne(() => {
+    const $ = lireHtml(home.html);
+    const r = analyzeHtml(home.html, { url, finalUrl: home.finalUrl, loadMs: home.loadMs, bytes: home.bytes, httpsFailed: home.httpsFailed, $ });
+    contacts = extractContacts(home.html, r.text, $);
+    return r;
+  });
   const extraTexts = [];
   for (const link of [a.links.contact, a.links.mentions].filter(Boolean)) {
     try {
       const p = await fetchPage(link, { timeout: 8000 });
-      const $ = cheerio.load(p.html);
-      const t = visibleText($);
+      const chercherFormulaire = !a.contactForm && link === a.links.contact;
+      const { t, c, formulaire } = borne(() => {
+        const $ = lireHtml(p.html);
+        const texte = visibleText($);
+        return { t: texte, c: extractContacts(p.html, texte, $), formulaire: chercherFormulaire && analyzeHtml(p.html, { $ }).contactForm };
+      });
       extraTexts.push(t.slice(0, 3000));
-      const c = extractContacts(p.html, t);
       contacts = {
         emails: [...new Set([...contacts.emails, ...c.emails])],
         phones: [...new Set([...contacts.phones, ...c.phones])],
         sirens: [...new Set([...contacts.sirens, ...c.sirens])],
       };
-      if (!a.contactForm && link === a.links.contact) a.contactForm = analyzeHtml(p.html).contactForm;
+      if (formulaire) a.contactForm = true;
     } catch { /* page secondaire illisible : on garde l'accueil */ }
   }
   const { text, links, ...signals } = a;

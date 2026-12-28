@@ -62,7 +62,7 @@ test('site : un mot contenu dans un autre ne suffit pas (« format » n\'est pas
   const p = { nom: 'Format SARL', ville: 'Lyon', code_postal: '69003', siren: '123456789' };
   const autre = page('plateforme-recherche.com', 'Search information for developers');
   assert.equal(corr.matchScore(p, autre), 0, 'site étranger refusé');
-  const sien = page('format-lyon.fr', 'Format, imprimeur à Lyon', { excerpt: 'Impression grand format à Lyon 69003.' });
+  const sien = page('format-lyon-exemple.fr', 'Format, imprimeur à Lyon', { excerpt: 'Impression grand format à Lyon 69003.' });
   assert.ok(corr.matchScore(p, sien) >= corr.SEUIL_SITE, 'son propre site accepté');
 });
 
@@ -93,6 +93,10 @@ test('site : annuaires et sites de presse ne sont jamais le site d\'une entrepri
   assert.equal(websearch.isOfficialCandidate('https://www.annuaire-artisans-exemple.fr/fiche/123'), false);
   assert.equal(websearch.isOfficialCandidate('https://fr.zoominfo.com/c/exemple'), false);
   assert.equal(websearch.isOfficialCandidate('https://www.lemonde.fr/article'), false);
+  for (const u of ['https://www.artizo.fr/plombier/rouen', 'https://rouen.auto-ecole.info/x', 'https://valorissimo.com/', 'https://pro.superimmo.com/agence', 'https://entreprendre.service-public.fr/', 'https://www.economie.gouv.fr/x']) assert.equal(websearch.isOfficialCandidate(u), false, u);
+  // Un domaine qui y ressemble, sans en être un sous-domaine, reste possible ; la liste n'a pas de doublon.
+  for (const u of ['https://martin-artizo.fr/', 'https://pap-exemple.fr/', 'https://atelier-cci-exemple.fr/']) assert.equal(websearch.isOfficialCandidate(u), true, u);
+  assert.equal(new Set(websearch.NOT_OFFICIAL).size, websearch.NOT_OFFICIAL.length);
   assert.equal(websearch.isOfficialCandidate('https://durand-toiture-exemple.fr/'), true);
 });
 

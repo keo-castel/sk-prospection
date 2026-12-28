@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Empty, ScorePill, Chargement, copy, linkedinSearchUrl } from '../ui.jsx';
+import { lienLinkedin, profilLinkedin } from '../../../partage/liens.js';
 
 // Pourquoi ce profil passe en premier (voir server/linkedin.js).
 const RANG = { 0: 'A déjà reçu notre e-mail', 1: 'Dans la liste « À appeler »', 2: 'Message en attente d\'envoi', 3: 'Joignable seulement par LinkedIn' };
@@ -24,9 +25,14 @@ export default function LinkedIn({ rules, notify, refresh }) {
     }
   };
 
+  // Seule une vraie page LinkedIn s'ouvre (l'adresse a pu être lue sur le site de l'entreprise).
+  const ouvrir = (p) => {
+    const lien = lienLinkedin(p.linkedin_url);
+    if (lien) window.open(lien, '_blank', 'noopener'); else notify("L'adresse enregistrée n'est pas une page LinkedIn : cherche le profil à la main", true);
+  };
   const invite = (p) => {
     copy(p.linkedin_note, notify, 'Note copiée : colle-la dans « Ajouter une note »');
-    window.open(p.linkedin_url, '_blank', 'noopener');
+    ouvrir(p);
   };
 
   if (!data) return <Chargement erreur={erreur} onRetry={load} quoi="LinkedIn" />;
@@ -101,7 +107,7 @@ export default function LinkedIn({ rules, notify, refresh }) {
           <div key={p.id} className="mail" style={{ marginBottom: 10 }}>
             <div className="row between"><b>{p.dirigeant?.prenom} {p.dirigeant?.nom} · {p.nom}</b>
               <div className="row">
-                <button className="btn sm primary" onClick={() => { copy(p.linkedin_message, notify, 'Message copié'); window.open(p.linkedin_url, '_blank', 'noopener'); }}>Copier et ouvrir</button>
+                <button className="btn sm primary" onClick={() => { copy(p.linkedin_message, notify, 'Message copié'); ouvrir(p); }}>Copier et ouvrir</button>
                 <button className="btn sm green" onClick={() => mark(p, 'message')}>Envoyé</button>
                 <button className="btn sm" onClick={() => mark(p, 'repondu')}>A répondu</button>
               </div>
@@ -123,7 +129,7 @@ export default function LinkedIn({ rules, notify, refresh }) {
                 <td style={{ width: '45%' }}>
                   <div className="row" style={{ flexWrap: 'nowrap' }}>
                     <input placeholder="https://www.linkedin.com/in/…" value={urls[p.id] || ''} onChange={(e) => setUrls({ ...urls, [p.id]: e.target.value })} />
-                    <button className="btn sm" disabled={!/linkedin\.com\/in\//.test(urls[p.id] || '')} onClick={() => mark(p, null, { url: urls[p.id] })}>OK</button>
+                    <button className="btn sm" disabled={!profilLinkedin(urls[p.id])} onClick={() => mark(p, null, { url: urls[p.id] })}>OK</button>
                     <button className="btn sm ghost" onClick={() => mark(p, 'introuvable')}>✕</button>
                   </div>
                 </td>

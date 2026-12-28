@@ -290,7 +290,7 @@ test('LinkedIn : cibles utiles d\'abord (déjà écrits, à appeler, en file, Li
   const q = await li('Cerval', { statut: 'approuve', dirigeant: { prenom: 'Inès', nom: 'Darnal' }, linkedin_url: 'https://www.linkedin.com/in/idarnal', score: 90 });
   const seul = await li('Dolmen BTP', { statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone (LinkedIn seulement)', dirigeant: { prenom: 'Paul', nom: 'Kervella' }, linkedin_url: 'https://www.linkedin.com/in/paul-kervella' });
   const ecarte = await li('Erlan', { statut: 'ecarte', raison_ecart: 'Autre', dirigeant: { prenom: 'Léa', nom: 'Sorin' }, linkedin_url: 'https://www.linkedin.com/in/lea-sorin' });
-  const douteux = await li('Fenwa', { statut: 'approuve', dirigeant: { prenom: 'Marc', nom: 'Lavoine' }, linkedin_url: 'https://www.linkedin.com/in/htut', score: 95 });
+  const douteux = await li('Fenwa', { statut: 'approuve', dirigeant: { prenom: 'Marc', nom: 'Lavernay' }, linkedin_url: 'https://www.linkedin.com/in/xk42', score: 95 });
   const r = await call('GET', '/linkedin');
   const ordre = r.aInviter.map((p) => p.nom);
   assert.deepEqual(ordre, ['Cerval', 'Brevia', 'Dolmen BTP', 'Alba Rénov', 'Fenwa'], 'chauds d\'abord, puis tièdes, puis froids ; profil douteux en dernier');

@@ -11,6 +11,7 @@ import { SECTEURS } from './sectors.js';
 import { BESOINS } from './rules.js';
 import { env } from './env.js';
 import { normalizeUrl } from './site.js';
+import { lire as lireAdresse, nomInterdit } from './reseau.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const now = () => new Date().toISOString();
@@ -119,7 +120,7 @@ export const apercuDe = (prUrl) => {
 };
 // Adresses du site actuel du client (pour que Karim s'en inspire) : nettoyées, sans doublon, 6 au plus.
 export const nettoyerSources = (l) => [...new Set((Array.isArray(l) ? l : String(l || '').split(/[\s,;]+/))
-  .map((x) => normalizeUrl(x)).filter((u) => u && /^https?:/.test(u) && !/^https?:\/\/(localhost|\d+\.\d+\.\d+\.\d+|\[)/i.test(u)))].slice(0, 6);
+  .map((x) => normalizeUrl(x)).filter((u) => u && /^https?:/.test(u) && !nomInterdit(new URL(u).hostname)))].slice(0, 6);
 
 // ---------- Création à la signature d'un devis ----------
 export async function depuisDevis(devisId) {
@@ -451,10 +452,12 @@ Dès que la pull request est ouverte ou mise à jour, Netlify publie un aperçu 
   return out;
 }
 
+// Projet désigné par son jeton secret (24 octets tirés au hasard) ; un jeton mal formé est refusé sans lire la base.
+export const JETON = /^[A-Za-z0-9_-]{20,64}$/;
+const parJeton = async (token) => (JETON.test(token || '') ? (await lire()).find((x) => x.token && x.token === token) || null : null);
 // Appelé par la session Claude Code à la fin (adresse de retour, sans compte).
 export async function terminer(token, { pr_url, resume } = {}) {
-  const list = await lire();
-  const p = list.find((x) => x.token && x.token === token);
+  const p = await parJeton(token);
   if (!p) throw fail(404, 'Projet introuvable');
   if (p.statut !== 'lance') return { ok: true, deja: true };
   const pr = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(String(pr_url || '').trim()) ? String(pr_url).trim() : null;
@@ -469,35 +472,31 @@ export async function terminer(token, { pr_url, resume } = {}) {
 // Karim (réseau fermé) lit le site actuel du client à travers Le QG : seulement les sites du projet
 // (et leurs sous-domaines), avec le jeton secret du projet, en lecture seule.
 const domaineDe = (u) => { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; } };
-export async function lireSite(token, adresse, { fetchImpl = fetch } = {}) {
-  const p = (await lire()).find((x) => x.token && x.token === token);
+const TEXTE = /^(text\/|application\/(json|xml|javascript|ld\+json))/;
+const FICHIER = /^(?:(?:image|font)\/|application\/pdf$)/;
+export async function lireSite(token, adresse, { fetchImpl = fetch, lookup } = {}) {
+  const p = await parJeton(token);
   if (!p || p.statut === 'annule') throw fail(404, 'Projet introuvable');
   const autorises = new Set((p.sources || []).map(domaineDe).filter(Boolean));
   const permis = (u) => { const h = domaineDe(u); return !!h && /^https?:$/.test(new URL(u).protocol) && !new URL(u).port && [...autorises].some((d) => h === d || h.endsWith(`.${d}`)); };
-  let url = normalizeUrl(adresse);
+  const url = normalizeUrl(adresse);
   if (!url || !permis(url)) throw fail(403, `Adresse hors des sites du projet (${[...autorises].join(', ') || 'aucun'})`);
-  let res;
-  for (let i = 0; i < 4; i++) {
-    try {
-      res = await fetchImpl(url, { redirect: 'manual', headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SK-Automation-QG/1.0)', Accept: '*/*' }, signal: AbortSignal.timeout(15000) });
-    } catch (err) {
-      throw fail(502, `Le site ne répond pas (${err.message.slice(0, 80)})`);
-    }
-    const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
-    if (!loc) break;
-    url = new URL(loc, url).toString();
-    if (!permis(url)) throw fail(403, `Redirection hors des sites du projet : ${url}`);
+  let r;
+  try {
+    r = await lireAdresse(url, {
+      fetchImpl, lookup, timeout: 15000,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SK-Automation-QG/1.0)', Accept: '*/*' },
+      permis: (u) => { if (!permis(u)) throw fail(403, `Redirection hors des sites du projet : ${u}`); },
+      entetes: (type) => { if (type && !TEXTE.test(type) && !FICHIER.test(type)) throw fail(415, `Type de fichier non pris en charge : ${type}`); },
+    });
+  } catch (err) {
+    if (err.status) throw err;
+    if (err.interdit) throw fail(403, err.message);
+    throw fail(502, `Le site ne répond pas (${String(err.message).slice(0, 80)})`);
   }
-  const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-  if (/^(text\/|application\/(json|xml|javascript|ld\+json))/.test(type) || !type) {
-    return { url, status: res.status, type: type || 'text/plain', texte: (await res.text()).slice(0, 400000) };
-  }
-  if (/^(image|font)\//.test(type) || type === 'application/pdf') {
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 3500000) throw fail(413, 'Fichier trop lourd (3,5 Mo au plus)');
-    return { url, status: res.status, type, base64: buf.toString('base64') };
-  }
-  throw fail(415, `Type de fichier non pris en charge : ${type}`);
+  if (!r.type || TEXTE.test(r.type)) return { url: r.url, status: r.status, type: r.type || 'text/plain', texte: r.octets.toString('utf8').slice(0, 400000) };
+  if (r.tronque) throw fail(413, 'Fichier trop lourd (3 Mo au plus)');
+  return { url: r.url, status: r.status, type: r.type, base64: r.octets.toString('base64') };
 }
 
 export async function setStatut(id, statut, { pr_url } = {}) {
