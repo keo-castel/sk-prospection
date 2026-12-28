@@ -804,7 +804,7 @@ async function appliquer(id, { choix, texte, objet, baseUrl, auto }) {
       if (auto && !r.incertain) await notifier(`Inès a répondu à ${p.nom}`, `Sa réponse : « ${(p.reponse_extrait || '').slice(0, 600)} »\n\nCe que je lui ai envoyé :\n\n${corps}\n\nLa suite est pour toi (onglet Inès ou ta boîte).`).catch(() => {});
     } else if (choix === 'rdv' && p) {
       // Un client, ou un devis en cours, garde son étape.
-      await db.updateProspect(p.id, (cur) => ({ ...(['devis', 'signe'].includes(cur.statut) ? {} : { statut: 'rdv' }), a_repondu: true, suite_le: now() }), 'RDV pris');
+      await db.updateProspect(p.id, (cur) => ({ ...(['devis', 'signe'].includes(cur.statut) ? {} : { statut: 'rdv' }), a_repondu: true, suite_le: now(), rappel_demande: null, rappel_le: null }), 'RDV pris');
       resultat = `RDV noté avec ${p.nom}`;
     } else if (choix === 'refus' && p) {
       await db.updateProspect(p.id, { statut: 'refuse', a_repondu: true }, 'Pas intéressé (réponse à Inès)');

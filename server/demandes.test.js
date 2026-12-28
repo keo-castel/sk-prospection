@@ -254,3 +254,46 @@ test('accusé en attente pendant le rattachement : il suit la demande, et seul u
   await db.setState('alertes', { attente: [{ id: 'x', essais: 1, accuse: 'inconnue' }] }); await db.unlock('alertes');
   assert.equal(await reprendreAlertes(), 0, 'fiche disparue : rien n\'est parti, rien n\'est compté');
 });
+
+test('vieux RDV passé sur la fiche qui arrive : le RDV prévu du client n\'y perd rien', async () => {
+  const j = (n) => new Date(Date.now() + n * 86400_000).toISOString();
+  const client = await signataire({ nom: 'Durand Toiture', siren: '900000033', rdv_le: j(3), rdv_confirme: { le: j(3), mode: 'visio' } });
+  const avant = (await db.getProspect(client.id)).rdv_le;
+  const main = await db.addProspect({ nom: 'Durand Toiture', email: 'paul@durand-exemple.fr', statut: 'rdv', source: 'manuel', rdv_le: j(-40) });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-k')); assert.equal(id, main.id);
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  const c = await db.getProspect(client.id);
+  assert.deepEqual([c.statut, c.rdv_le, c.rdv_a_decommander ?? null, c.demande_site.etape], ['signe', avant, null, 'signe']);
+});
+
+test('fiche rangée en doublon : sa réponse arrive sur la bonne fiche, une seule fois', async () => {
+  const { conversationsSuivies } = await import('./autopilot.js'); const { nosIdentifiants } = await import('./mailer.js');
+  const deja = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'envoye', date_envoi: new Date().toISOString(), message_id: '<premier@exemple>', email: 'contact@durand-exemple.fr' });
+  const main = await db.addProspect({ nom: 'Durand Toiture', email: 'paul@durand-exemple.fr', statut: 'a_appeler', source: 'manuel' });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-l'));
+  const accuse = nosIdentifiants(await db.getProspect(id)); assert.equal(accuse.length, 1);
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  const suivies = await conversationsSuivies();
+  assert.deepEqual(suivies.map((p) => p.id), [deja.id]);
+  assert.deepEqual([accuse[0], '<premier@exemple>'].filter((x) => !nosIdentifiants(suivies[0]).includes(x)), []);
+  assert.equal((await db.getProspect(main.id)).doublon_de, deja.id);
+});
+
+test('adresse donnée pendant l\'appel, puis fiche rattachée : c\'est à elle que la confirmation part', async () => {
+  const deja = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'envoye', date_envoi: '2026-12-10T09:00:00Z', email: 'contact@durand-exemple.fr', telephone: '02 00 00 00 99' });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-m'));
+  await noterAppel(id, { resultat: 'rdv', rdv_le: new Date(Date.now() + 4 * 86400_000).toISOString(), confirmer: true, email: 'patron.durand@gmail.com' });
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  const f = await db.getProspect(deja.id);
+  assert.deepEqual([f.email, f.rdv_confirmer, f.emails.includes('contact@durand-exemple.fr')], ['patron.durand@gmail.com', true, true]);
+});
+
+test('appel annulé après le rattachement à un client : il reste client', async () => {
+  const { annulerAppel } = await import('./telephone.js');
+  const client = await signataire({ nom: 'Durand Toiture', siren: '900000033' });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture' }, 'dem-n'));
+  await noterAppel(id, { resultat: 'rappeler' });
+  reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  await annulerAppel(client.id);
+  assert.equal((await db.getProspect(client.id)).statut, 'signe');
+});

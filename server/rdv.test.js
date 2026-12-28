@@ -291,3 +291,53 @@ test('un « stop » lu pendant qu\'on écrit le compte rendu n\'est pas écrasé
   db.useStore(vrai);
   const f = await db.getProspect(p.id); assert.deepEqual([f.statut, (f.appels || []).length], ['stop', 0]);
 });
+
+// ---------- Ce que la personne a vraiment par écrit ----------
+const passer = async (p, min) => { await db.unlock(`rdv:${p.id}`); return suivreRdv({ now: new Date(Date.now() + min * 60_000) }); };
+
+test('RDV déplacé deux fois avant l\'e-mail : la personne apprend que le premier horaire ne tient plus', async () => {
+  const [a, b, c] = [jourJ(6), jourJ(7), jourJ(8)]; const p = await confirmeAu(a);
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: b, rdv_mode: 'sur_place' }, { now: new Date(Date.now() + 6 * 60_000) }); // sans e-mail
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: c, rdv_mode: 'sur_place', confirmer: true }, { now: new Date(Date.now() + 7 * 60_000) });
+  assert.equal((await db.getProspect(p.id)).rdv_remplace, a);
+  await passer(p, 13); assert.equal(partis.length, 2); assert.match(partis[1].text, /Il remplace celui du/);
+  // Revenu à l'horaire déjà écrit : rien de plus à dire.
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: a, rdv_mode: 'sur_place' }, { now: new Date(Date.now() + 14 * 60_000) });
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: c, rdv_mode: 'sur_place', confirmer: true }, { now: new Date(Date.now() + 15 * 60_000) });
+  const f = await db.getProspect(p.id); assert.deepEqual([f.rdv_confirmer, f.rdv_confirme?.le], [false, c]);
+});
+
+test('confirmation partie à la mauvaise adresse : elle repart à la bonne, même si le RDV n\'a pas bougé', async () => {
+  const a = jourJ(6); const p = await confirmeAu(a);
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: a, rdv_mode: 'sur_place', confirmer: true, email: 'pauline@durand-exemple.fr' }, { now: new Date(Date.now() + 6 * 60_000) });
+  await passer(p, 12); assert.deepEqual(partis.map((m) => m.to), ['paul@durand-exemple.fr', 'pauline@durand-exemple.fr']);
+});
+
+test('confirmation refusée par la boîte : ce qui était écrit avant reste vrai', async () => {
+  const [a, b] = [jourJ(6), jourJ(7)]; const p = await confirmeAu(a);
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: b, rdv_mode: 'sur_place', confirmer: true }, { now: new Date(Date.now() + 6 * 60_000) });
+  panneMail = Object.assign(new Error('adresse refusée'), { responseCode: 550 });
+  await passer(p, 12);
+  let f = await db.getProspect(p.id); assert.deepEqual([f.rdv_confirme, f.rdv_ecrit.le, f.rdv_confirmer], [null, a, false]);
+  panneMail = null;
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: jourJ(8), rdv_mode: 'sur_place', confirmer: true }, { now: new Date(Date.now() + 13 * 60_000) });
+  await passer(p, 19); assert.match(partis.at(-1).text, /Il remplace celui du/);
+});
+
+test('annulé, repris au même horaire, réannulé : le second message d\'annulation part aussi', async () => {
+  const a = jourJ(6); const p = await confirmeAu(a);
+  await annulerAppel(p.id); await decommander(p.id);
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: a, rdv_mode: 'sur_place', confirmer: true });
+  await passer(p, 6); assert.equal(partis.length, 3, 'reconfirmé : il croyait le RDV annulé');
+  await annulerAppel(p.id); await decommander(p.id);
+  assert.deepEqual([partis.length, (await db.getProspect(p.id)).rdv_ecrit], [4, null]);
+});
+
+test('RDV noté depuis Suivi : plus à rappeler ; un vieux RDV pris en visite ne change pas la formule', async () => {
+  const { poserRdv, fileAppels } = await import('./telephone.js');
+  const p = await nouvelle({ statut: 'repondu', a_repondu: true, rdv_origine: 'visite', rdv_le: '2026-10-01T09:00:00Z', rappel_demande: { date: '2026-12-20T09:00:00Z', moment: 'matin' }, demande_site: { date: '2026-12-20T09:00:00Z', telephone: '02 00 00 00 17' } });
+  assert.equal((await fileAppels()).file.length, 1);
+  await poserRdv(p.id, { rdv_le: jourJ(6), rdv_mode: 'visio', confirmer: true });
+  assert.equal((await fileAppels()).file.length, 0);
+  await passer(p, 6); assert.match(partis[0].text, /Comme convenu, je vous confirme/);
+});

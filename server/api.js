@@ -192,7 +192,7 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   if (statut === 'approuve') throw fail(400, 'Pour approuver, utilise le bouton « Approuver » (le validateur vérifie le message).');
   if (statut) patch.statut = statut;
   // Une date de RDV passe toujours par les mêmes règles (date plausible, confirmation déjà partie remplacée).
-  if (patch.rdv_le) Object.assign(patch, telephone.champsRdv(p, { rdv_mode: p.rdv_mode, rdv_le: patch.rdv_le, origine: p.rdv_origine || 'suivi' }, new Date()));
+  if (patch.rdv_le) Object.assign(patch, telephone.champsRdv(p, { rdv_mode: p.rdv_mode, rdv_le: patch.rdv_le, origine: p.rdv_origine || 'suivi' }, new Date()), statut ? { statut } : {});
   if (['repondu', 'rdv', 'devis', 'signe'].includes(statut)) patch.a_repondu = true;
   let oppositionAjoutee = false;
   if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
@@ -293,9 +293,10 @@ route('POST', '/prospects/:id/relance', async ({ params }) => {
   if (!['envoye', 'relance'].includes(p.statut) || p.a_repondu) throw fail(409, 'Cette conversation est terminée ou a reçu une réponse : pas de relance');
   const dernier = Math.max(new Date(p.date_envoi).getTime(), ...(p.relances || []).map((r) => new Date(r.date).getTime()));
   if (Date.now() - dernier < 24 * 3600_000) throw fail(409, 'Un message est déjà parti il y a moins de 24 heures');
-  const r = await autopilot.sendRelance(p);
+  const r = await autopilot.sendRelance(p, { force: true });
   const apres = await db.getProspect(p.id);
   if (!r && apres.relance_suspendue) throw fail(409, "Relance non envoyée : le site trouvé n'est sans doute pas celui de cette entreprise. Sur la fiche, confirme « C'est bien son site » ou écarte-la.");
+  if (!r) throw fail(409, `Relance non envoyée : ${apres.adresse_hors ? "l'adresse n'est pas celle de l'entreprise" : apres.statut !== p.statut ? apres.raison_ecart || 'la fiche a changé de statut' : 'la fiche vient de changer, réessaie dans un instant'}`);
   return fiche(apres);
 });
 

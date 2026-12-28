@@ -470,3 +470,20 @@ test('vieux message découvert à la première lecture, ou fiche que tu avais é
   assert.ok(q[vieux.id] && !q[vieux.id].auto_at); assert.ok(q[ecartee.id] && !q[ecartee.id].auto_at);
   assert.ok(q[neuve.id].auto_at, 'une réponse du jour, elle, part toujours seule');
 });
+
+test('confirmation de RDV revenue : on te prévient, et la fiche ne dit plus « confirmé »', async () => {
+  const le = jours(-4); const ecrit = { le, mode: 'visio', date: jours(0.1), email: 'contact@rebondo-exemple.fr' };
+  const p = await fiche('Rebondo', { statut: 'rdv', a_repondu: true, date_envoi: null, message_id: null, ecrit_le: jours(0.1), message_ids: ['<rdv-rebondo@sk-exemple.test>'], rdv_le: le, rdv_confirme: ecrit, rdv_ecrit: ecrit });
+  await releve([avis(9001, 'contact@rebondo-exemple.fr', jours(0.05), { de: 'contact@sk-exemple.test', id: '<rdv-rebondo@sk-exemple.test>' })]);
+  const f = await db.getProspect(p.id);
+  assert.deepEqual([f.statut, f.rdv_le, f.rdv_confirme, f.rdv_ecrit, f.bounce], ['rdv', le, null, null, true]);
+  assert.ok(alertes().some((m) => /n'a pas reçu la confirmation/.test(m.subject)));
+});
+
+test('« STOP » d\'un client, longtemps après : il reste client, et on te prévient', async () => {
+  const c = await fiche('Fidelio', { statut: 'signe', a_repondu: true, date_envoi: jours(90) }); await fiche('Autrio');
+  await releve([recu('contact@fidelio-exemple.fr', 'STOP', { sujet: 'STOP' })]);
+  assert.equal((await db.getProspect(c.id)).statut, 'signe');
+  assert.ok(await db.isOpposed('contact@fidelio-exemple.fr'));
+  assert.ok(alertes().some((m) => /Fidelio demande à ne plus être contacté/.test(m.subject)));
+});

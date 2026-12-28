@@ -61,11 +61,14 @@ function DateRdv({ p, poser }) {
   const avant = p.rdv_le ? champ(new Date(p.rdv_le)) : '';
   const [date, setDate] = useState(avant);
   const [lieu, setLieu] = useState(p.rdv_mode || null);
-  const [email, setEmail] = useState(p.bounce ? '' : p.email || '');
+  const [email, setEmail] = useState(p.bounce || p.adresse_hors ? '' : p.email || '');
   const [confirmer, setConfirmer] = useState(!!(p.rdv_confirme || p.rdv_confirmer) || !p.rdv_le);
+  const [ecrire, setEcrire] = useState(false); // même RDV, mais on veut lui écrire (jamais confirmé, ou à la mauvaise adresse)
   const [busy, setBusy] = useState(false);
-  const change = !!date && (date !== avant || lieu !== (p.rdv_mode || null));
-  const pret = !confirmer || (lieu && adresseValide(email));
+  const autreRdv = date !== avant || lieu !== (p.rdv_mode || null);
+  const change = !!date && (autreRdv || ecrire);
+  const dejaRecu = !autreRdv && !!p.rdv_confirme && email.trim().toLowerCase() === (p.rdv_confirme.email || p.email);
+  const pret = !confirmer ? autreRdv : lieu && adresseValide(email) && !dejaRecu;
   const noter = async () => {
     setBusy(true);
     try { await poser({ rdv_le: new Date(date).toISOString(), rdv_mode: lieu, confirmer, ...(confirmer ? { email: email.trim() } : {}) }); } finally { setBusy(false); }
@@ -73,13 +76,16 @@ function DateRdv({ p, poser }) {
   return (
     <div className="stack">
       <Field label="Date du RDV"><input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+      {!change && p.rdv_le && new Date(p.rdv_le) > new Date() && (p.rdv_confirmer
+        ? <span className="small">Sa confirmation par e-mail part dans quelques minutes.</span>
+        : <div className="row"><button type="button" className="btn sm" onClick={() => { setEcrire(true); setConfirmer(true); }}>{p.rdv_confirme ? 'Confirmer à une autre adresse' : 'Lui confirmer par e-mail'}</button></div>)}
       {change && (
         <>
           <Lieu valeur={lieu} onChange={setLieu} />
-          <label className="row appel-confirmer"><input type="checkbox" checked={confirmer} onChange={(e) => setConfirmer(e.target.checked)} /> <span>{p.rdv_confirme ? 'Lui écrire le changement' : 'Lui confirmer par e-mail'}</span></label>
+          <label className="row appel-confirmer"><input type="checkbox" checked={confirmer} onChange={(e) => setConfirmer(e.target.checked)} /> <span>{p.rdv_confirme && autreRdv ? 'Lui écrire le changement' : 'Lui confirmer par e-mail'}</span></label>
           {confirmer && <input type="email" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck="false" aria-label="Son adresse e-mail pour la confirmation" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Son adresse e-mail" />}
-          <div className="row"><button type="button" className="btn primary" disabled={busy || !pret} onClick={noter}>{busy ? <Spinner /> : null} Noter le RDV</button></div>
-          <span className="small">{!confirmer ? (p.rdv_confirme ? 'Attention : il a déjà reçu une confirmation avec l\'ancienne date. Aucun e-mail ne partira.' : 'Aucun e-mail ne partira.') : !lieu ? 'Choisis où se passe le RDV : c\'est écrit dans la confirmation.' : !adresseValide(email) ? 'Il manque son adresse e-mail, ou décoche la case.' : 'L\'e-mail part dans cinq minutes environ.'}</span>
+          <div className="row"><button type="button" className="btn primary" disabled={busy || !pret} onClick={noter}>{busy ? <Spinner /> : null} {autreRdv ? 'Noter le RDV' : 'Envoyer la confirmation'}</button></div>
+          <span className="small">{dejaRecu && confirmer ? 'Cette adresse a déjà reçu la confirmation : note la bonne.' : !confirmer ? (p.rdv_confirme && autreRdv ? 'Attention : il a déjà reçu une confirmation avec l\'ancienne date. Aucun e-mail ne partira.' : 'Aucun e-mail ne partira.') : !lieu ? 'Choisis où se passe le RDV : c\'est écrit dans la confirmation.' : !adresseValide(email) ? 'Il manque son adresse e-mail, ou décoche la case.' : 'L\'e-mail part dans cinq minutes environ.'}</span>
         </>
       )}
     </div>

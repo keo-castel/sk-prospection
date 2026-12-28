@@ -19,7 +19,7 @@ import { resumeCouts } from './ai/couts.js';
 import { domaineRecoitMails, domaineEmail, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
 import { siteDouteux } from './correspondance.js';
 import { lienPourEmail } from './apercu.js';
-import { localParts, jourFerie, jourOuvre, lundiDe, apresJoursOuvres, instant, jourFr } from './calendrier.js';
+import { localParts, jourFerie, jourOuvre, lundiDe, apresJoursOuvres, instant, jourFr, heureFr } from './calendrier.js';
 import { listeDuMatin } from './telephone.js';
 import { suivreRdv } from './rdv.js';
 export { localParts, jourFerie, genreErreurEnvoi };
@@ -307,19 +307,19 @@ const REGISTRE_KO_MS = 3600_000;
 const registreAttend = (st, p) => registreALire(p) && Date.now() - new Date(st.registreKo || 0) < REGISTRE_KO_MS;
 async function registreLu(p, { force = false } = {}) {
   if (!registreALire(p)) return p;
-  const lu = await verifierRegistre(p);
-  if (lu.statut !== p.statut) { if (force) throw new Error(`${lu.raison_ecart || 'Entreprise fermée ou opposée à la prospection'} : rien ne part`); return null; }
+  const lu = await verifierRegistre(p, force ? { delai: 8000 } : {});
+  if (lu.statut !== p.statut) { if (force) throw Object.assign(new Error(`${lu.raison_ecart || 'Entreprise fermée ou opposée à la prospection'} : rien ne part`), { status: 409 }); return null; }
   if (!registreALire(lu) || force) return lu;
   await db.setState('autopilot', { registreKo: new Date().toISOString() });
   return null;
 }
 
-export async function sendRelance(p) {
+export async function sendRelance(p, { force = false } = {}) {
   if (!(await db.lock(`envoi:${p.id}`, 600))) return null;
-  try { return await relancer(p); } finally { await db.unlock(`envoi:${p.id}`); }
+  try { return await relancer(p, { force }); } finally { await db.unlock(`envoi:${p.id}`); }
 }
 
-async function relancer(p) {
+async function relancer(p, { force = false } = {}) {
   const s = await db.settings();
   // Fiche relue à l'instant : pas de relance après une réponse, ni deux relances coup sur coup.
   p = await db.getProspect(p.id);
@@ -332,7 +332,7 @@ async function relancer(p) {
   // est le bon quel que soit le site, la relance part.
   if (p.relance_suspendue || p.envoi_en_cours) return null;
   if (relancePerimee(p)) { await finDeSequence(p, s); return null; }
-  p = await registreLu(p);
+  p = await registreLu(p, { force });
   if (!p) return null;
   // Premier message parti à une adresse qui n'est pas celle de l'entreprise (médiateur, exemple, faute de frappe) :
   // l'entreprise ne l'a jamais reçu. On arrête les relances et on bascule sur le téléphone.
@@ -411,7 +411,7 @@ export async function conversationsSuivies(now = new Date()) {
     // Confirmation de RDV, annulation ou accusé de réception (ecrit_le) : parfois le seul e-mail reçu, la réponse est lue aussi.
     db.listProspects({ ...base, statut: finies, ecrit_apres: ilYa(SUIVI_JOURS, now) }),
   ]);
-  return [...new Map([...parties, ...vivantes, ...autres, ...ecrits].map((p) => [p.id, p])).values()].filter((p) => p.email && (p.date_envoi || p.ecrit_le) && p.canal !== 'sms' && (['envoye', 'relance'].includes(p.statut) || dernierEchange(p) > now - SUIVI_JOURS * 86400_000));
+  return [...new Map([...parties, ...vivantes, ...autres, ...ecrits].map((p) => [p.id, p])).values()].filter((p) => p.email && (p.date_envoi || p.ecrit_le) && p.canal !== 'sms' && !(p.doublon_de && p.statut === 'ecarte') && (['envoye', 'relance'].includes(p.statut) || dernierEchange(p) > now - SUIVI_JOURS * 86400_000));
 }
 // Boîte lue il y a peu ? Sans lecture récente, le prospect a peut-être déjà répondu : pas de relance.
 const LECTURE_VALABLE_MS = 45 * 60_000;
@@ -522,7 +522,7 @@ export async function syncInbox({ client = null, clients = null } = {}) {
     await db.updateProspect(r.id, (cur) => ficheApresReponse(cur, r, vus[r.id], nous), r.stop ? 'A demandé à ne plus être contacté' : p.a_repondu ? 'A encore écrit' : 'A répondu');
     await db.log(`Réponse de ${p.nom}${r.stop ? ' (stop)' : ''}${r.de && r.de !== p.email ? ` (depuis ${r.de})` : ''}${r.spam ? ' (trouvée dans les indésirables)' : ''}`);
     await db.activity('standardiste', r.stop ? `${p.nom} demande à ne plus être contacté, c'est noté` : `🔥 ${p.nom} a ${p.a_repondu ? 'encore écrit' : 'répondu'} !`);
-    if (r.stop && ['rdv', 'devis', 'signe'].includes(p.statut)) await prevenir(`${p.nom} demande à ne plus être contacté`, `${{ rdv: 'Vous aviez un rendez-vous', devis: 'Vous aviez un devis en cours', signe: "C'est un client" }[p.statut]}. Son message : « ${r.extrait.slice(0, 600)} »\n\nJ'ai arrêté les e-mails${p.statut === 'signe' ? " : son adresse est dans la liste d'opposition (Réglages). Appelle-le pour savoir ce qu'il veut dire." : " et classé la fiche « stop ». Si c'est une erreur, tu peux annuler sur la fiche."}`);
+    if (r.stop) await prevenirArret(p, r.extrait);
     if (!r.stop) aTraiter.push(r.id);
   }
   // Messages automatiques (absence, accusé de réception) : lus une fois. Absent : les relances sont reportées.
@@ -558,6 +558,14 @@ async function traiterRebonds(echecs) {
     const p = await db.getProspect(e.id);
     if (!p) continue;
     if (p.a_repondu) {
+      // La confirmation du rendez-vous est revenue (adresse mal comprise au téléphone) : la personne n'a rien reçu.
+      const c = p.rdv_confirme;
+      if (c && new Date(c.le) > new Date() && new Date(e.date) >= new Date(c.date) - 60_000 && String(c.email || p.email).toLowerCase() === e.adresse) {
+        await db.updateProspect(p.id, (cur) => ({ rdv_confirme: null, rdv_ecrit: null, ...((cur.reponses || []).length || String(cur.email).toLowerCase() !== e.adresse ? {} : { bounce: true }) }), `La confirmation du RDV n'est pas arrivée (${e.adresse} : ${e.code || 'refusée'})`);
+        await db.log(`${p.nom} : la confirmation du RDV est revenue en erreur (${e.adresse})`, 'error');
+        await prevenir(`${p.nom} n'a pas reçu la confirmation du RDV`, `Le RDV du ${jourFr(c.le)} à ${heureFr(c.le)} tient toujours, mais l'e-mail envoyé à ${e.adresse} est revenu${e.code ? ` (code ${e.code})` : ''}.\n\n${p.telephone ? `Rappelle au ${p.telephone} pour avoir la bonne adresse` : 'Demande la bonne adresse'}, puis utilise « Lui confirmer par e-mail » sur sa fiche, dans Suivi.`, { equipe: true });
+        continue;
+      }
       if (e.cite ? (p.message_ids || []).includes(e.cite) : p.derniere_reponse && new Date(e.date) > new Date(p.derniere_reponse.date)) {
         await db.updateProspect(p.id, { suite_le: null }, `Notre réponse n'est pas arrivée (${e.adresse} : ${e.code || 'refusée'})`);
         await db.log(`${p.nom} : notre réponse est revenue en erreur (${e.adresse})`, 'error');
@@ -588,6 +596,13 @@ async function traiterRebonds(echecs) {
   return comptes;
 }
 
+// Rendez-vous, devis ou client en cours : un « stop » ne passe pas inaperçu.
+async function prevenirArret(p, message) {
+  const etape = { rdv: 'Vous aviez un rendez-vous', devis: 'Vous aviez un devis en cours', signe: "C'est un client" }[p.statut];
+  if (!etape) return;
+  await prevenir(`${p.nom} demande à ne plus être contacté`, `${etape}. Son message : « ${String(message).slice(0, 600)} »\n\nJ'ai arrêté les e-mails${p.statut === 'signe' ? " : son adresse est dans la liste d'opposition (Réglages). Appelle-le pour savoir ce qu'il veut dire." : " et classé la fiche « stop ». Si c'est une erreur, tu peux annuler sur la fiche."}`);
+}
+
 // « STOP » qu'aucune fiche suivie n'explique (envoyé depuis une adresse personnelle, conversation ancienne) : l'adresse
 // n'est plus jamais contactée, et on te le dit pour que tu retrouves l'entreprise. Réponse qui peut concerner plusieurs
 // fiches : on ne devine pas, on te la signale. Une seule fois chacun.
@@ -599,8 +614,10 @@ async function signalerOrphelins(arrets, ambigus, fiche) {
     if (p) {
       if (p.email) await db.addOpposition(p.email);
       await fermerReponse(p.id, 'Il demande à ne plus être contacté : rien ne part');
-      await db.updateProspect(p.id, { statut: 'stop', a_repondu: !!p.date_envoi, date_reponse: m.date }, `A demandé à ne plus être contacté (depuis ${m.de})`);
+      // Un client reste un client : on arrête seulement de lui écrire.
+      await db.updateProspect(p.id, (cur) => ({ statut: cur.statut === 'signe' ? 'signe' : 'stop', fin_sequence: false, a_repondu: !!cur.date_envoi || !!cur.a_repondu, date_reponse: m.date, rappel_le: null, rappel_demande: null }), `A demandé à ne plus être contacté (depuis ${m.de})`);
       await db.activity('standardiste', `${p.nom} demande à ne plus être contacté, c'est noté`);
+      await prevenirArret(p, m.sujet || 'STOP');
       continue;
     }
     await db.log(`« STOP » reçu de ${m.de}, sans fiche correspondante : l'adresse est dans la liste d'opposition`, 'warn');

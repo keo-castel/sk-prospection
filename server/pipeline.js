@@ -274,9 +274,13 @@ export async function addManual({ siren, site, nom, ville, secteur }) {
 const EN_CONVERSATION = ['repondu', 'rdv', 'devis', 'signe', 'refuse', 'stop'];
 const RELIRE = 120 * 86400_000;
 export const registreALire = (p, now = Date.now()) => !!p.siren && (!p.registre_vu || now - new Date(p.registre_vu) > RELIRE);
-export async function verifierRegistre(p) {
+// delai : quand quelqu'un attend devant l'écran, un registre muet compte comme en panne au bout de quelques secondes.
+export async function verifierRegistre(p, { delai = 0 } = {}) {
   if (!p || !registreALire(p)) return p;
-  const r = await lireRegistre(p.siren).catch(() => null);
+  const lecture = lireRegistre(p.siren).catch(() => null);
+  let minuteur;
+  const r = await (delai ? Promise.race([lecture, new Promise((ok) => { minuteur = setTimeout(ok, delai, null); })]) : lecture);
+  clearTimeout(minuteur);
   if (!r) return p; // registre en panne : on ne conclut rien, on réessaiera
   // Le registre répond, mais ne connaît pas ce numéro : noté comme lu (inutile de redemander chaque jour), rien d'autre ne bouge.
   if (!r.c && !r.fermee) return db.updateProspect(p.id, { registre_vu: new Date().toISOString(), registre_introuvable: true });
@@ -339,17 +343,19 @@ export async function retrouverContact(id) {
 }
 
 // Une fois par jour, dans le worker : le registre pour les fiches actives, puis les contacts à retrouver.
+// complet : toutes les fiches ont pu être lues au registre. Sinon, l'entretien reprend deux heures plus tard.
 export async function entretien({ deadline = Date.now() + 5 * 60_000, max = 80 } = {}) {
   const fin = () => Date.now() > deadline;
   // Les écartées faute de contact aussi : elles sont proposées dans « À visiter ».
   const actives = (await db.listProspects({ statut: ['approuve', 'a_valider', 'a_appeler', 'erreur', 'envoye', 'relance', 'ecarte'], light: true, limit: 5000 })).filter((p) => registreALire(p) && (p.statut !== 'ecarte' || ECARTS_SANS_CONTACT.test(p.raison_ecart || '')));
-  let refus = 0; let rates = 0;
+  let refus = 0; let rates = 0; let complet = true;
   // Celles qui partiraient en premier d'abord.
   const ordre = ['approuve', 'envoye', 'relance', 'a_appeler', 'a_valider', 'erreur', 'ecarte'];
   for (const p of actives.sort((a, b) => ordre.indexOf(a.statut) - ordre.indexOf(b.statut))) {
-    if (fin()) break;
+    if (fin()) { complet = false; break; }
     const apres = await verifierRegistre(p);
     if (apres.statut !== p.statut) refus++;
+    if (registreALire(apres)) complet = false;
     // Registre injoignable : inutile d'insister sur des centaines de fiches, l'entretien sera refait dans deux heures.
     rates = registreALire(apres) ? rates + 1 : 0;
     if (rates >= 5) throw new Error('le registre national ne répond pas, nouvel essai dans deux heures');
@@ -357,16 +363,20 @@ export async function entretien({ deadline = Date.now() + 5 * 60_000, max = 80 }
   if (refus) await db.log(`${refus} fiche${refus > 1 ? 's' : ''} arrêtée${refus > 1 ? 's' : ''} : entreprise qui refuse la prospection au registre national, fermée ou en liquidation`);
   // Une adresse retrouvée, c'est un message écrit par l'IA : rien si le budget du mois est épuisé.
   const budget = await (await import('./autopilot.js')).budgetChasse(await db.settings()).catch(() => null);
-  if (budget && !budget.fichesParJour) return { refus, vus: 0, retrouves: 0 };
+  const permis = budget ? budget.fichesParJour : Infinity;
+  // Une seule fois par jour, même si la lecture du registre doit être reprise.
+  const { ymd } = localParts(new Date());
+  if (!permis || (await db.getState('autopilot')).contactsLe === ymd) return { refus, vus: 0, retrouves: 0, complet };
   const cherche = (await db.listProspects({ statut: ['ecarte', 'a_appeler'], light: true, order: 'score', limit: 5000 })).filter(aRetrouver).slice(0, max);
   let retrouves = 0; let vus = 0;
   for (const p of cherche) {
-    if (fin()) break;
+    if (fin() || retrouves >= permis) break;
     vus++;
     if (await retrouverContact(p.id).catch(async (err) => { await db.log(`Contact de ${p.nom} : ${err.message}`, 'error'); return null; })) retrouves++;
   }
+  if (vus) await db.setState('autopilot', { contactsLe: ymd });
   if (vus) await db.log(`Listes publiques : ${vus} fiche${vus > 1 ? 's' : ''} sans e-mail relue${vus > 1 ? 's' : ''}, ${retrouves} contact${retrouves > 1 ? 's' : ''} retrouvé${retrouves > 1 ? 's' : ''}`);
-  return { refus, vus, retrouves };
+  return { refus, vus, retrouves, complet };
 }
 
 // ---------- Chasse ----------
@@ -560,8 +570,8 @@ export async function processJobs({ deadline, concurrency = 3 } = {}) {
         else if (job.type === 'demande') await (await import('./demandes.js')).completerDemande(job.payload.id);
         else if (job.type === 'raccourcir') await (await import('./raccourcir.js')).executer({ deadline: Math.min(deadline - 60_000, Date.now() + 8 * 60_000) });
         else if (job.type === 'entretien') {
-          await entretien({ deadline: Math.min(deadline - 90_000, Date.now() + 8 * 60_000) });
-          await db.setState('autopilot', { entretienFait: localParts(new Date()).ymd });
+          const { complet } = await entretien({ deadline: Math.min(deadline - 90_000, Date.now() + 8 * 60_000) });
+          if (complet) await db.setState('autopilot', { entretienFait: localParts(new Date()).ymd });
         }
         else if (job.type === 'posts-semaine') await (await import('./communication.js')).runPosts(job.payload);
         await db.jobDone(job.id);

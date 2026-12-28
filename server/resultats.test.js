@@ -105,3 +105,12 @@ test('contactée par e-mail, puis venue par le formulaire : c\'est le site qui l
   assert.equal(origineDe({ ...p, relances: [{ date: '2026-12-12T09:00:00Z' }] }), 'email', 'un e-mail est reparti après la demande');
   assert.equal(origineDe({ ...p, appels: [{ date: '2026-12-05T09:00:00Z', resultat: 'rdv' }] }), 'appel', 'RDV déjà pris avant');
 });
+
+test('client qui remplit le formulaire plus tard : son origine ne change pas ; e-mail promis au téléphone hors du bilan', async () => {
+  const p = { statut: 'signe', date_envoi: '2026-01-10T09:00:00Z', a_repondu: true, demande_site: { date: '2026-12-10T09:00:00Z', etape: 'signe' } };
+  assert.equal(origineDe(p), 'email');
+  db.useStore(createMemoryStore(fs.mkdtempSync(path.join(os.tmpdir(), 'resultats-'))));
+  await db.addProspect({ nom: 'Durand', statut: 'envoye', apres_appel: true, date_envoi: '2026-12-22T09:00:00Z', email: 'a@durand-exemple.fr', prospection: { date_envoi: '2026-11-03T09:00:00Z' }, appels: [{ date: '2026-12-22T09:00:00Z', resultat: 'email' }] });
+  let texte = ''; await bilanSemaine({ now, prevenir: async (sujet, t) => { texte = t; return true; } });
+  assert.match(texte, /0 premier e-mail/);
+});

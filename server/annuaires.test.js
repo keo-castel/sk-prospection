@@ -304,3 +304,27 @@ test('entretien coupé en route : relancé dans la journée, trois fois au plus'
     const j = i <= 3 && await db.claimJob(); if (j) await db.jobDone(j.id, 'coupé');
   }
 });
+
+test('entretien : fait seulement si tout a été lu ; les contacts ne sont cherchés qu\'une fois par jour, dans le budget', async () => {
+  for (let i = 0; i < 3; i++) await db.addProspect({ siren: `90000010${i}`, nom: `E${i}`, statut: 'approuve', email: `a@e${i}-exemple.fr`, source: 'chasse' });
+  const loin = () => ({ deadline: Date.now() + 300_000 });
+  assert.equal((await entretien({ deadline: Date.now() - 1 })).complet, false, 'pas de temps : rien n\'est lu');
+  assert.equal((await entretien(loin())).complet, false, 'registre en panne pour trois fiches : pas fini');
+  routes = [[/recherche-entreprises/, (u) => ({ results: [api(u.match(/q=(\d{9})/)[1])] })], [/ademe|overpass/, { results: [], elements: [] }]];
+  await db.addProspect({ siren: S, nom: 'Durand Chauffage', secteur: 'plomberie', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé', source: 'chasse' });
+  const r = await entretien(loin()); assert.deepEqual([r.complet, r.vus], [true, 1]);
+  await db.addProspect({ siren: '900000025', nom: 'Autre', secteur: 'plomberie', statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone trouvé', source: 'chasse' });
+  assert.equal((await entretien(loin())).vus, 0, 'contacts : une fois par jour');
+});
+
+test('relance à la main : jamais « envoyée » si rien n\'est parti ; un registre muet ne fait pas attendre', async () => {
+  const { handle } = await import('./api.js'); const { verifierRegistre } = await import('./pipeline.js');
+  const p = await db.addProspect({ siren: S, nom: 'Durand', secteur: 'plomberie', canal: 'email', statut: 'envoye', email: 'a@a-exemple.fr', objet: 'Bonjour', message: 'Bonjour', date_envoi: new Date(Date.now() - 4 * 86400_000).toISOString(), source: 'chasse' });
+  routes = [[/recherche-entreprises/, { results: [api(S, { opposition_diffusion_commerciale: true })] }]];
+  const r = await handle({ method: 'POST', path: `/prospects/${p.id}/relance`, body: {} });
+  assert.equal(r.status, 409); assert.match(r.json.error, /refuse|opposée|prospection/i);
+  const avant = globalThis.fetch; globalThis.fetch = () => new Promise(() => {});
+  const q = await db.addProspect({ siren: '900000025', nom: 'Martin', statut: 'envoye', email: 'b@b-exemple.fr' }); const t0 = Date.now();
+  assert.equal((await verifierRegistre(q, { delai: 60 })).registre_vu ?? null, null); assert.ok(Date.now() - t0 < 3000);
+  globalThis.fetch = avant;
+});

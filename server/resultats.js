@@ -45,7 +45,7 @@ export function origineDe(p) {
   if (p.source === 'site') return 'site';
   // Déjà contactée, puis venue d'elle-même par le formulaire : c'est le site, sauf si le rendez-vous était déjà pris avant.
   const [venue, ecrit] = [p.demande_site?.date || '', (p.relances || []).at(-1)?.date || p.date_envoi || ''];
-  if (venue && venue > ecrit && !((a || v) && (a > v ? a : v) < venue)) return 'site';
+  if (venue && venue > ecrit && !p.demande_site.etape && !((a || v) && (a > v ? a : v) < venue)) return 'site';
   if (a || v) return a > v ? 'appel' : 'visite';
   if (prospecte(p)) return 'email';
   return p.demande_site ? 'site' : p.appels?.length ? 'appel' : p.visites?.length ? 'visite' : 'autre';
@@ -178,7 +178,7 @@ export async function bilanSemaine({ now = new Date(), prevenir = prevenirEquipe
   const depuis = instant(new Date(Date.parse(`${lundi}T12:00:00Z`) - 7 * 86400_000).toISOString().slice(0, 10), 0);
   const dans = (d) => d && new Date(d) >= depuis && new Date(d) < fin;
   const n = {
-    partis: list.filter((p) => prospecte(p) && dans(p.date_envoi)).length, reponses: list.filter((p) => dans(p.date_reponse) && p.date_reponse !== p.demande_site?.date).length,
+    partis: list.filter((p) => dans(prospecte(p))).length, reponses: list.filter((p) => dans(p.date_reponse) && p.date_reponse !== p.demande_site?.date).length,
     demandes: list.filter((p) => dans(p.demande_site?.date)).length, ouverts: list.filter((p) => dans(p.apercu?.premiere_vue)).length,
     appels: list.reduce((a, p) => a + (p.appels || []).filter((x) => dans(x.date)).length, 0),
     visites: list.reduce((a, p) => a + (p.visites || []).filter((x) => dans(x.date)).length, 0),

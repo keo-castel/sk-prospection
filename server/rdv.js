@@ -73,10 +73,13 @@ export async function confirmer(p, { now = new Date() } = {}) {
   const qui = await interlocuteur(s);
   // Marqué avant l'envoi, sur la fiche telle qu'elle est à cet instant : un RDV annulé ou déplacé il y a une seconde n'est
   // pas confirmé, et une fonction coupée juste après ne l'enverra pas deux fois.
-  let bon = false;
+  // rdv_ecrit : ce qu'elle a par écrit, gardé même si le RDV change ensuite (rdv_confirme, lui, ne vaut que pour l'actuel).
+  let bon = false; let precedent = null;
   const f = await db.updateProspect(p.id, (cur) => {
+    precedent = cur.rdv_ecrit || null;
     bon = AVEC_RDV.includes(cur.statut) && cur.rdv_confirmer && !!cur.rdv_le && new Date(cur.rdv_le) > now && cur.email === p.email;
-    return bon ? { rdv_confirmer: false, rdv_confirme: { le: cur.rdv_le, mode: cur.rdv_mode || null, date: now.toISOString() } } : null;
+    const ecrit = { le: cur.rdv_le, mode: cur.rdv_mode || null, date: now.toISOString(), email: cur.email };
+    return bon ? { rdv_confirmer: false, rdv_confirme: ecrit, rdv_ecrit: ecrit } : null;
   });
   if (!bon) return false;
   const quand = `${jourFr(f.rdv_le)} à ${heureFr(f.rdv_le)}`;
@@ -95,7 +98,9 @@ export async function confirmer(p, { now = new Date() } = {}) {
     const essais = (f.rdv_essais || 0) + 1;
     const encore = panne(err) && essais < ESSAIS;
     // Coupure au mauvais moment (parti ou pas ?) : on ne le renvoie pas. Sinon on remet en attente, si le RDV tient toujours.
-    await db.updateProspect(f.id, (cur) => (err.incertain || cur.rdv_le !== f.rdv_le ? null : { rdv_confirme: null, rdv_confirmer: encore, rdv_essais: essais }), encore ? null : `Confirmation du RDV ${err.incertain ? 'peut-être partie' : 'impossible'} : ${err.message}`);
+    // Déplacé entre-temps : seul ce qu'elle a par écrit est corrigé, puisque ce message-ci n'est pas parti.
+    const rien = (cur) => (cur.rdv_ecrit?.date === now.toISOString() ? { rdv_ecrit: precedent, ...(cur.rdv_remplace === f.rdv_le ? { rdv_remplace: precedent && precedent.le !== cur.rdv_le ? precedent.le : null } : {}) } : null);
+    await insister(() => db.updateProspect(f.id, (cur) => (err.incertain ? null : cur.rdv_le !== f.rdv_le ? rien(cur) : { rdv_confirme: null, rdv_ecrit: precedent, rdv_confirmer: encore, rdv_essais: essais }), encore ? null : `Confirmation du RDV ${err.incertain ? 'peut-être partie' : 'impossible'} : ${err.message}`));
     if (!encore) await db.activity('standardiste', `Le RDV avec ${f.nom} n'a pas pu être confirmé par écrit : préviens la personne toi-même`, 'error').catch(() => {});
     throw err;
   }
@@ -113,8 +118,8 @@ export async function decommander(id) {
   const vers = { ...p, email: d.email || p.email };
   const non = await peutEcrire(vers, s);
   if (non) throw Object.assign(new Error(`Message non envoyé : ${non}`), { status: 409 });
-  // Un verrou par rendez-vous, gardé longtemps : même si la fiche n'a pas pu être mise à jour, un second clic n'écrit pas deux fois.
-  const verrou = `decommander:${p.id}:${d.le}`;
+  // Un verrou par confirmation envoyée, gardé longtemps : même si la fiche n'a pas pu être mise à jour, un second clic n'écrit pas deux fois.
+  const verrou = `decommander:${p.id}:${d.le}:${d.date || ''}`;
   if (!(await db.lock(verrou, 7 * 86400))) throw Object.assign(new Error('Ce message vient déjà de partir'), { status: 409 });
   const qui = await interlocuteur(s);
   try {
@@ -123,13 +128,13 @@ export async function decommander(id) {
       paragraphes: [`Je vous ai confirmé par erreur un rendez-vous le ${jourFr(d.le)} à ${heureFr(d.le)}. Il n'aura pas lieu : vous pouvez l'enlever de votre agenda. Toutes mes excuses pour ce message de trop.`, `Si vous souhaitez en parler quand même, ${qui.prenom} est au ${telLisible(qui.telephone)}.`],
     });
   } catch (err) { if (!err.incertain) await db.unlock(verrou).catch(() => {}); throw Object.assign(err, { status: 502 }); }
-  return insister(() => db.updateProspect(p.id, { rdv_a_decommander: null }, 'Message envoyé : le RDV confirmé par erreur est annulé'));
+  return insister(() => db.updateProspect(p.id, { rdv_a_decommander: null, rdv_ecrit: null }, 'Message envoyé : le RDV confirmé par erreur est annulé'));
 }
 
 export async function oublierDecommande(id) {
   const p = await db.getProspect(id);
   if (!p?.rdv_a_decommander) throw Object.assign(new Error("Il n'y a pas de confirmation à annuler"), { status: 409 });
-  return db.updateProspect(id, { rdv_a_decommander: null }, 'RDV annulé : personne prévenue autrement, ou pas nécessaire');
+  return db.updateProspect(id, { rdv_a_decommander: null, rdv_ecrit: null }, 'RDV annulé : personne prévenue autrement, ou pas nécessaire');
 }
 
 // Dernier jour ouvré avant le rendez-vous (le vendredi pour un lundi).
