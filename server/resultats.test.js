@@ -9,7 +9,7 @@ process.env.SKP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'resultats-'));
 for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY']) delete process.env[k];
 const db = await import('./db.js');
 const { createMemoryStore } = await import('./store/memory.js');
-const { analyser, bilanSemaine } = await import('./resultats.js');
+const { analyser, bilanSemaine, motsDuCoeur } = await import('./resultats.js');
 const now = new Date('2026-12-28T08:00:00Z');
 const lot = (n, x) => Array.from({ length: n }, (_, i) => ({ statut: 'envoye', date_envoi: '2026-12-10T09:00:00Z', email: `contact@e${i}-exemple.fr`, email_source: 'site', secteur: 'plomberie', ...(typeof x === 'function' ? x(i) : x) }));
 
@@ -52,4 +52,13 @@ test('bilan de la semaine : du lundi au dimanche précédents', async () => {
   let vu; await bilanSemaine({ now, prevenir: async (sujet, texte) => { vu = { sujet, texte }; return true; } });
   assert.equal(vu.sujet, 'Bilan de la semaine : 1 contact, 0 RDV');
   assert.match(vu.texte, /• 1 premier e-mail parti, 1 réponse/);
+});
+
+test('question finale et longueur : comparées à partir du message vraiment envoyé', () => {
+  const m = (q, n) => `Bonjour,\n\n${'mot '.repeat(n)}\n\n${q}\n\nBonne journée,\nAlix Morel\nSK Exemple\n\nSi ce n'est pas un sujet pour vous, répondez « stop ».`;
+  assert.equal(motsDuCoeur(m('Voulez-vous un aperçu ?', 10)), 13);
+  const r = analyser([...lot(3, { message: m('Voulez-vous un aperçu ?', 40) }), ...lot(2, { message: m('Seriez-vous disponible 15 minutes ?', 120) })], { now });
+  const c = (id) => Object.fromEntries(r.criteres.find((x) => x.id === id).lignes.map((l) => [l.nom, l.partis]));
+  assert.deepEqual(c('question'), { 'Propose un aperçu': 3, 'Demande un rendez-vous': 2 });
+  assert.deepEqual(c('longueur'), { 'Court (85 mots ou moins)': 3, 'Long (plus de 85 mots)': 2 });
 });

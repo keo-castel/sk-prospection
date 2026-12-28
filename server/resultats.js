@@ -32,11 +32,21 @@ const JOURS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 's
 const CRENEAUX = [['matin', 'Matin (avant 12 h)', 0, 12], ['midi', 'Midi (12 h à 14 h)', 12, 14], ['aprem', 'Après-midi (14 h à 17 h)', 14, 17], ['soir', 'Fin de journée (après 17 h)', 17, 24]];
 
 const secteurLabel = (id) => SECTEURS.find((s) => s.id === id)?.label || 'Autre';
+// Ce qui compte pour le lecteur : le texte entre la salutation et la signature.
+const COURT = 85;
+export function motsDuCoeur(corps) {
+  const paras = String(corps || '').split(/\n\s*\n/);
+  const fin = paras.findIndex((x) => /^(Bonne journée|À bientôt|Cordialement|Bien à vous)/i.test(x));
+  return (paras.slice(/^(Bonjour|Madame|Monsieur)/.test(paras[0]) ? 1 : 0, fin > 0 ? fin : undefined).join(' ').match(/\p{L}[\p{L}'’-]*/gu) || []).length;
+}
 const CRITERES = [
   ['secteur', 'Secteur', (p) => secteurLabel(p.secteur)],
   ['besoin', 'Ce que dit le message', (p) => BESOINS[p.besoin_principal]?.label || 'Message général'],
+  ['question', 'Question finale', (p) => (!p.message ? 'Inconnue' : /aper[çc]u|maquette/i.test(p.message) ? 'Propose un aperçu' : 'Demande un rendez-vous')],
+  ['longueur', 'Longueur', (p) => (!p.message ? 'Inconnue' : motsDuCoeur(p.message) <= COURT ? `Court (${COURT} mots ou moins)` : `Long (plus de ${COURT} mots)`)],
   ['adresse', "Type d'adresse", (p) => typeAdresse(p.email)],
   ['origine', "D'où vient l'adresse", (p) => ({ site: 'Leur site', annuaire: 'Listes publiques', manuel: 'Ajoutée à la main', appel: 'Donnée au téléphone', demande: 'Formulaire du site' }[p.email_source] || 'Autre')],
+  ['zone', 'Département', (p) => (/^\d{5}$/.test(p.code_postal || '') ? p.code_postal.slice(0, 2) : 'Inconnu')],
   ['jour', "Jour d'envoi", (p) => JOURS[localParts(new Date(p.date_envoi)).weekday]],
 ];
 
