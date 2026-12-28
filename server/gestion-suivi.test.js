@@ -250,6 +250,21 @@ test('rétractation : article et formulaire ajoutés, aucun acompte réclamé pe
   await assert.rejects(call('POST', `/gestion/factures/${f.id}/emit`, { baseUrl: QG }), /aucun paiement ne peut être demandé pendant 7 jours/);
   await ines.surveillerGestion({ baseUrl: QG });
   assert.equal((await questions('acompte')).length, 0, 'Inès attend aussi');
+  // Karim n'est pas lancé avant la fin des 14 jours, sauf si le client a demandé à commencer.
+  const pourquoi = async (patch) => {
+    const v = await gestion.getDocument(d.id);
+    await db.store().docUpdate(d.id, { ...patch, signe_client: { ...v.signe_client, ...patch.signe_client } });
+    const etat = await db.getState('projets');
+    await db.setState('projets', { list: etat.list.map((p) => ({ ...p, statut: 'pret' })) });
+    await db.setState('ines', { questions: [], dejaPose: {} });
+    await ines.surveillerProjets();
+    return (await questions('projet'))[0].detail;
+  };
+  await ines.surveillerProjets();
+  assert.match(await pourquoi({}), /Le client peut encore se rétracter jusqu'au \d{2}\/\d{2}\/\d{4} et n'a pas demandé à commencer avant/);
+  assert.doesNotMatch(await pourquoi({ demarrage_anticipe: true }), /rétracter/);
+  assert.doesNotMatch(await pourquoi({ demarrage_anticipe: false, signe_client: { signe_le: jours(15) } }), /rétracter/);
+  await db.setState('ines', { questions: [], dejaPose: {} });
   // Huit jours plus tard : la facture peut partir.
   const x = await gestion.getDocument(d.id);
   await db.store().docUpdate(d.id, { signe_client: { ...x.signe_client, signe_le: jours(8) } });
