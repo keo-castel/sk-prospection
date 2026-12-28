@@ -349,3 +349,11 @@ test('RDV déplacé sans lui écrire, puis annulé : on propose quand même de l
   await annulerAppel(p.id);
   const f = await db.getProspect(p.id); assert.deepEqual([f.rdv_a_decommander?.le, f.rdv_confirme], [a, null]);
 });
+
+test('elle a dit non, puis un RDV noté par erreur est annulé : on ne propose pas de la prévenir', async () => {
+  const p = await confirmeAu(jourJ(6));
+  await noterAppel(p.id, { resultat: 'pas_interesse' }, { now: new Date(Date.now() + 6 * 60_000) });
+  await noterAppel(p.id, { resultat: 'rdv', rdv_le: jourJ(8), rdv_mode: 'sur_place' }, { now: new Date(Date.now() + 7 * 60_000) });
+  await annulerAppel(p.id);
+  const f = await db.getProspect(p.id); assert.deepEqual([f.statut, f.rdv_a_decommander ?? null], ['refuse', null]);
+});

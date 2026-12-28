@@ -346,3 +346,36 @@ test('prospect venu par le site qui précise sa demande après un RDV : il vient
   await recevoirDemande(envoi({ entreprise: 'Durand Toiture', message: 'Une précision' }, 'dem-w'));
   assert.equal(origineDe(await db.getProspect(id)), 'site');
 });
+
+test('adresse revenue en erreur : celle tapée dans le formulaire prend sa place', async () => {
+  const p = await db.addProspect({ nom: 'Durand Toiture', statut: 'rdv', a_repondu: true, source: 'manuel', email: 'pol@durand-exemple.fr', rdv_revenu: 'pol@durand-exemple.fr', telephone: '06 00 00 00 17', rdv_le: new Date(Date.now() + 3 * 86400_000).toISOString() });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: 'paul@durand-exemple.fr', telephone: '06 00 00 00 17' }, 'dem-aa')); assert.equal(id, p.id);
+  assert.equal((await db.getProspect(id)).email, 'paul@durand-exemple.fr');
+});
+
+test('rattachement : une adresse morte ou étrangère ne devient pas la bonne, un message déjà lu n\'est pas relu', async () => {
+  for (const [i, faux] of [{ bounce: true }, { adresse_hors: 'mediateur' }].entries()) {
+    db.useStore(createMemoryStore(fs.mkdtempSync(path.join(os.tmpdir(), 'demandes-'))));
+    const gardee = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'a_appeler', email: null });
+    const neuve = await db.addProspect({ nom: 'Durand Toiture', email: 'faux@durand-exemple.fr', telephone: '02 00 00 00 99', statut: 'a_appeler', source: 'manuel', messages_vus: ['<lu@exemple>'], ...faux });
+    const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture', email: '', telephone: '02 00 00 00 99' }, `dem-ab${i}`)); assert.equal(id, neuve.id);
+    reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+    const f = await db.getProspect(gardee.id); assert.deepEqual([f.email ?? null, f.messages_vus], [null, ['<lu@exemple>']]);
+  }
+});
+
+test('numéro noté à l\'appel : le plus récent gagne, et une correction sur la fiche n\'est pas perdue', async () => {
+  const deja = await db.addProspect({ nom: 'Durand Toiture', siren: '900000033', statut: 'envoye', email: 'contact@durand-exemple.fr' });
+  const vieux = { telephone: '02 00 00 00 60', telephone_dit: { numero: '02 00 00 00 60', date: new Date(Date.now() - 40 * 86400_000).toISOString() } };
+  const neuve = await db.addProspect({ nom: 'Durand Toiture', email: 'paul@durand-exemple.fr', statut: 'a_appeler', source: 'manuel', ...vieux });
+  const { id } = await recevoirDemande(envoi({ entreprise: 'Durand Toiture', telephone: '06 77 77 77 77' }, 'dem-ac')); assert.equal(id, neuve.id);
+  await completerDemande(id).catch(() => {}); reponse = registreDe('900000033', 'DURAND TOITURE'); await completerDemande(id);
+  assert.equal((await db.getProspect(deja.id)).telephone, '06 77 77 77 77');
+
+  const { handle } = await import('./api.js');
+  const b = await recevoirDemande(envoi({ entreprise: 'Martin Toiture', email: 'lea@martin-exemple.fr', telephone: '06 00 00 00 60' }, 'dem-ad'));
+  const m = await db.addProspect({ nom: 'Martin Toiture', siren: '900000041', statut: 'envoye', email: 'contact@martin-exemple.fr' });
+  await handle({ method: 'PATCH', path: `/prospects/${b.id}`, body: { telephone: '06 00 00 00 61' } });
+  reponse = registreDe('900000041', 'MARTIN TOITURE'); await completerDemande(b.id);
+  assert.equal((await db.getProspect(m.id)).telephone, '06 00 00 00 61');
+});

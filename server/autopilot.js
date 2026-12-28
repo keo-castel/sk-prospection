@@ -411,7 +411,10 @@ export async function conversationsSuivies(now = new Date()) {
     // Confirmation de RDV, annulation ou accusé de réception (ecrit_le) : parfois le seul e-mail reçu, la réponse est lue aussi.
     db.listProspects({ ...base, statut: finies, ecrit_apres: ilYa(SUIVI_JOURS, now) }),
   ]);
-  return [...new Map([...parties, ...vivantes, ...autres, ...ecrits].map((p) => [p.id, p])).values()].filter((p) => p.email && (p.date_envoi || p.ecrit_le) && p.canal !== 'sms' && !(p.doublon_de && p.statut === 'ecarte') && (['envoye', 'relance'].includes(p.statut) || dernierEchange(p) > now - SUIVI_JOURS * 86400_000));
+  const suivies = [...new Map([...parties, ...vivantes, ...autres, ...ecrits].map((p) => [p.id, p])).values()].filter((p) => p.email && (p.date_envoi || p.ecrit_le) && p.canal !== 'sms' && (['envoye', 'relance'].includes(p.statut) || dernierEchange(p) > now - SUIVI_JOURS * 86400_000));
+  // Fiche rangée parce qu'elle faisait double : son courrier est lu depuis l'autre, tant que l'autre est suivie.
+  const ids = new Set(suivies.map((p) => p.id));
+  return suivies.filter((p) => !(p.doublon_de && p.statut === 'ecarte' && ids.has(p.doublon_de)));
 }
 // Boîte lue il y a peu ? Sans lecture récente, le prospect a peut-être déjà répondu : pas de relance.
 const LECTURE_VALABLE_MS = 45 * 60_000;
@@ -557,17 +560,18 @@ async function traiterRebonds(echecs) {
   for (const e of new Map(echecs.map((x) => [x.id, x])).values()) {
     const p = await db.getProspect(e.id);
     if (!p) continue;
+    // La confirmation du rendez-vous est revenue (adresse mal comprise au téléphone) : la personne n'a rien reçu.
+    // L'avis cite cet e-mail-là ; s'il ne cite rien, c'est le dernier qu'on lui a écrit. Sinon, c'est une autre réponse.
+    const c = p.rdv_confirme || p.rdv_a_decommander || p.rdv_ecrit;
+    const leBon = c && (e.cite ? e.cite === c.id : new Date(e.date) >= new Date(c.date) - 60_000 && !(p.derniere_reponse && p.derniere_reponse.date > c.date));
+    if (leBon && new Date(c.le) > new Date() && String(c.email).toLowerCase() === e.adresse) {
+      // rdv_a_decommander : le RDV a été annulé entre-temps, et la personne ne l'a jamais su. Rien à lui dire.
+      await db.updateProspect(p.id, (cur) => ({ ...Object.fromEntries(['rdv_confirme', 'rdv_a_decommander'].filter((k) => cur[k]?.id === c.id).map((k) => [k, null])), ...(cur.rdv_ecrit?.id === c.id ? { rdv_ecrit: c.avant || null } : {}), rdv_revenu: e.adresse }), `La confirmation du RDV n'est pas arrivée (${e.adresse} : ${e.code || 'refusée'})`);
+      await db.log(`${p.nom} : la confirmation du RDV est revenue en erreur (${e.adresse})`, 'error');
+      if (p.rdv_le) await prevenir(`${p.nom} n'a pas reçu la confirmation du RDV`, `Le RDV du ${jourFr(p.rdv_le)} à ${heureFr(p.rdv_le)} tient toujours, mais l'e-mail envoyé à ${e.adresse} est revenu${e.code ? ` (code ${e.code})` : ''}.\n\n${p.telephone ? `Rappelle au ${p.telephone} pour avoir la bonne adresse` : 'Demande la bonne adresse'}, puis utilise « Lui confirmer par e-mail » sur sa fiche, dans Suivi.`, { equipe: true });
+      continue;
+    }
     if (p.a_repondu) {
-      // La confirmation du rendez-vous est revenue (adresse mal comprise au téléphone) : la personne n'a rien reçu.
-      // L'avis cite cet e-mail-là ; s'il ne cite rien, c'est le dernier qu'on lui a écrit. Sinon, c'est une autre réponse.
-      const c = p.rdv_confirme || p.rdv_ecrit;
-      const leBon = c && p.rdv_le && (e.cite ? e.cite === c.id : new Date(e.date) >= new Date(c.date) - 60_000 && !(p.derniere_reponse && p.derniere_reponse.date > c.date));
-      if (leBon && new Date(c.le) > new Date() && String(c.email).toLowerCase() === e.adresse) {
-        await db.updateProspect(p.id, (cur) => (cur.rdv_ecrit?.id === c.id ? { ...(cur.rdv_confirme?.id === c.id ? { rdv_confirme: null } : {}), rdv_ecrit: c.avant || null, rdv_revenu: e.adresse } : null), `La confirmation du RDV n'est pas arrivée (${e.adresse} : ${e.code || 'refusée'})`);
-        await db.log(`${p.nom} : la confirmation du RDV est revenue en erreur (${e.adresse})`, 'error');
-        await prevenir(`${p.nom} n'a pas reçu la confirmation du RDV`, `Le RDV du ${jourFr(p.rdv_le)} à ${heureFr(p.rdv_le)} tient toujours, mais l'e-mail envoyé à ${e.adresse} est revenu${e.code ? ` (code ${e.code})` : ''}.\n\n${p.telephone ? `Rappelle au ${p.telephone} pour avoir la bonne adresse` : 'Demande la bonne adresse'}, puis utilise « Lui confirmer par e-mail » sur sa fiche, dans Suivi.`, { equipe: true });
-        continue;
-      }
       if (e.cite ? (p.message_ids || []).includes(e.cite) : p.derniere_reponse && new Date(e.date) > new Date(p.derniere_reponse.date)) {
         await db.updateProspect(p.id, { suite_le: null }, `Notre réponse n'est pas arrivée (${e.adresse} : ${e.code || 'refusée'})`);
         await db.log(`${p.nom} : notre réponse est revenue en erreur (${e.adresse})`, 'error');
@@ -611,8 +615,9 @@ async function prevenirArret(p, message) {
 async function signalerOrphelins(arrets, ambigus, fiche) {
   for (const m of arrets) {
     await db.addOpposition(m.de);
-    const p = (await db.listProspects({ email: m.de, limit: 5 }))[0]
+    let p = (await db.listProspects({ email: m.de, limit: 5 }))[0]
       || (m.ref && (await db.listProspects({ envoye: true, light: true, order: 'date_envoi', limit: 10000 })).find((x) => x.id.startsWith(m.ref)));
+    if (p?.doublon_de && p.statut === 'ecarte') p = await db.getProspect(p.doublon_de) || p;
     if (p) {
       if (p.email) await db.addOpposition(p.email);
       await fermerReponse(p.id, 'Il demande à ne plus être contacté : rien ne part');

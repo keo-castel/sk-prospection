@@ -11,7 +11,7 @@ import { normalizeUrl } from './site.js';
 import { domaineRecoitMails, domaineEmail, adresseValide } from './adresses.js';
 import { isOfficialCandidate } from './websearch.js';
 import { emailPropre, telFr } from './annuaires.js';
-import { signature, telLisible, demandeOuverte } from './rules.js';
+import { signature, telLisible, demandeOuverte, adresseSure } from './rules.js';
 import { interlocuteur } from './apercu.js';
 import { adresseDonnee } from './telephone.js';
 
@@ -69,7 +69,7 @@ function fiche(p, d) {
   const autre = (a, b) => !!a && !!b && a !== b;
   const aConfirmer = connu && (autre(d.email, p.email) || autre(d.telephone, p.telephone));
   // Un numéro ou une adresse donnés par la personne elle-même valent mieux que ceux trouvés en ligne.
-  const email = connu && !p.bounce ? p.email || d.email : d.email || p.email;
+  const email = connu && adresseSure(p) ? p.email : d.email || p.email;
   const texteRecu = [d.besoin, d.message].filter(Boolean).join(' · ') || 'Demande laissée sur le formulaire du site';
   return {
     // etape : où l'on en était déjà. Un client qui remplit le formulaire n'a pas été amené par le site, sauf s'il était
@@ -81,7 +81,7 @@ function fiche(p, d) {
     phones_ko: (p.phones_ko || []).filter((t) => t !== d.telephone),
     ...(d.email ? { emails: uniques([email, d.email, p.email, ...(p.emails || [])]) } : {}),
     ...(email && email !== p.email ? { email, email_source: 'demande', adresse_hors: null, reponse_de: null } : {}),
-    ...(d.email && email === d.email ? { bounce: false } : {}), // la personne vient de la donner elle-même
+    ...(d.email && email === d.email ? { bounce: false, rdv_revenu: null } : {}), // la personne vient de la donner elle-même
     a_repondu: true, relance_suspendue: null,
     // C'est une nouvelle prise de contact : un ancien « stop » ou « pas intéressé » n'est plus ce qu'il faut lire.
     date_reponse: d.date, reponse_extrait: texteRecu.slice(0, 2000), analyse_reponse: null, ines_vu: true, fin_sequence: false,
@@ -225,8 +225,12 @@ const CHAMPS_RDV = ['rdv_le', 'rdv_mode', 'rdv_confirmer', 'rdv_confirme', 'rdv_
 // De quoi reconnaître une réponse à l'un des e-mails envoyés depuis l'une ou l'autre fiche.
 const plusRecente = (a, b) => !!a && (!b || a.date > b.date);
 const dernierEcrit = (...fiches) => fiches.flatMap((p) => [p.ecrit_le, p.date_envoi, ...(p.relances || []).map((r) => r.date)]).filter(Boolean).sort().at(-1) || null;
+// L'adresse de l'autre fiche dépanne celle qui n'en a pas, sauf si on la sait fausse ou étrangère à l'entreprise.
+const depanne = (cur, autre) => (!cur.email && adresseSure(autre) ? { email: autre.email, email_source: autre.email_source || null } : {});
+// Messages déjà lus : ils ne sont pas relus comme des nouveaux.
+const lus = (...fiches) => (fiches.some((p) => p.messages_vus) ? { messages_vus: uniques(fiches.flatMap((p) => p.messages_vus || [])).slice(-60) } : {});
 const courrier = (cur, autre) => ({
-  ...(!cur.email && autre.email ? { email: autre.email, email_source: autre.email_source || null } : {}),
+  ...depanne(cur, autre), ...lus(autre, cur),
   message_ids: uniques([...nosIdentifiants(autre), ...nosIdentifiants(cur)]).slice(-30), emails: uniques([cur.email, ...(cur.emails || []), autre.email, ...(autre.emails || [])]),
   ecrit_le: dernierEcrit(cur, autre), boite: cur.boite || autre.boite || null,
 });
@@ -242,7 +246,7 @@ function rdvRattache(cur, neuve, now = new Date()) {
   const ecrit = cur.rdv_confirme || cur.rdv_ecrit;
   const ancien = aVenir(ecrit?.le) && ecrit.le !== neuve.rdv_le ? { ...ecrit, email: ecrit.email || cur.email } : null;
   return {
-    ...Object.fromEntries(CHAMPS_RDV.map((k) => [k, neuve[k] ?? null])), rdv_ecrit: neuve.rdv_ecrit || ancien,
+    ...Object.fromEntries(CHAMPS_RDV.map((k) => [k, neuve[k] ?? null])), rdv_revenu: neuve.rdv_revenu || cur.rdv_revenu || null, rdv_ecrit: neuve.rdv_ecrit || ancien,
     ...(ancien && neuve.rdv_confirmer ? { rdv_remplace: ancien.le } : {}),
     ...(ancien && neuve.rdv_confirme ? { rdv_a_decommander: ancien } : {}),
   };
@@ -255,13 +259,15 @@ function rattacher(cur, neuve) {
   // Adresse ou numéro donnés de vive voix entre-temps : ce sont les bons. Chez un client, ils restent à côté, à confirmer.
   const client = ['devis', 'signe'].includes(cur.statut);
   const dit = ['appel', 'visite'].includes(neuve.email_source) && neuve.email && neuve.email !== base.email ? neuve.email : null;
-  const vus = { emails: uniques([...(base.emails || cur.emails || []), neuve.email]), phones: uniques([...(base.phones || []), ...(neuve.phones || [])]), phones_ko: uniques([...(base.phones_ko || []), ...(neuve.phones_ko || [])]) };
-  const tel = neuve.telephone_dit && !vus.phones_ko.includes(neuve.telephone_dit) ? neuve.telephone_dit : null;
+  const vus = { emails: uniques([...(base.emails || cur.emails || []), neuve.email]), phones: uniques([...(base.phones || []), neuve.telephone, ...(neuve.phones || [])]), phones_ko: uniques([...(base.phones_ko || []), ...(neuve.phones_ko || [])]) };
+  // Sauf s'il a été changé depuis, ou si la personne en a tapé un autre plus tard dans le formulaire.
+  const { numero: note, date: noteLe } = neuve.telephone_dit || {}; const d = base.demande_site;
+  const tel = note && note === neuve.telephone && !vus.phones_ko.includes(note) && !(d.telephone && d.date > noteLe) ? note : null;
   // Numéro essayé et faux : le suivant.
   const numero = base.telephone && vus.phones_ko.includes(base.telephone) ? { telephone: vus.phones.find((t) => !vus.phones_ko.includes(t)) || null } : {};
   const vive = client ? { ...vus, ...numero } : { ...vus, ...numero, ...(dit ? { ...adresseDonnee(cur, dit, neuve.email_source), emails: uniques([dit, ...vus.emails]) } : {}), ...(tel ? { telephone: tel, phones: uniques([tel, ...vus.phones]) } : {}) };
   return {
-    ...base, ...(!base.email && !cur.email && neuve.email ? { email: neuve.email, email_source: neuve.email_source || null } : {}), ...vive,
+    ...base, ...(base.email ? {} : depanne(cur, neuve)), ...vive, ...lus(cur, neuve),
     message_id: neuve.message_id || cur.message_id || null, message_ids: uniques([...nosIdentifiants(cur), ...nosIdentifiants(neuve)]).slice(-30), ecrit_le: neuve.date_envoi || neuve.ecrit_le ? dernierEcrit(cur, neuve) : cur.ecrit_le || null, boite: neuve.boite || cur.boite || null,
     ...(neuve.appels?.length ? { appels: [...(cur.appels || []), ...neuve.appels].map(nu).sort(parDate) } : {}),
     ...(neuve.visites?.length ? { visites: [...(cur.visites || []), ...neuve.visites].map(nu).sort(parDate) } : {}),

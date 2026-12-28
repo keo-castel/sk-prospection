@@ -518,3 +518,24 @@ test('nouvel horaire revenu : ce qu\'elle avait par écrit avant redevient vrai'
   const f = await poserRdv(p.id, { rdv_le: p.rdv_le, rdv_mode: 'visio', confirmer: true, email: 'paul@rebondu-exemple.fr' });
   assert.deepEqual([f.rdv_remplace, f.rdv_confirmer, f.rdv_revenu], [avant.le, true, null]);
 });
+
+test('confirmation revenue après l\'annulation : plus rien à annuler par écrit, l\'adresse est connue comme fausse', async () => {
+  const p = await avecRdv('Rebondy'); const c = p.rdv_confirme;
+  await db.updateProspect(p.id, { statut: 'a_appeler', a_repondu: false, rdv_le: null, rdv_confirme: null, rdv_a_decommander: c });
+  await releve([avis(9104, p.email, jours(0.05), { ...DE, id: c.id })]);
+  const f = await db.getProspect(p.id);
+  assert.deepEqual([f.statut, f.rdv_a_decommander, f.rdv_ecrit, f.rdv_revenu], ['a_appeler', null, null, p.email]);
+});
+
+test('fiche gardée supprimée : les réponses à la fiche rangée sont encore lues ; « STOP » va sur la fiche gardée', async () => {
+  const { conversationsSuivies } = await import('./autopilot.js');
+  const client = await fiche('Gardio', { statut: 'signe', a_repondu: true, email: 'patron@gardio-exemple.fr' });
+  const rangee = await fiche('Gardio', { statut: 'ecarte', doublon_de: client.id });
+  assert.deepEqual((await conversationsSuivies()).map((p) => p.id), [client.id]);
+  await db.updateProspect(client.id, { date_envoi: jours(200), message_id: null }); await db.updateProspect(rangee.id, { date_envoi: jours(200) }); await fiche('Autro');
+  await releve([recu('contact@gardio-exemple.fr', 'STOP', { sujet: 'STOP' })]);
+  assert.deepEqual([(await db.getProspect(client.id)).statut, (await db.getProspect(rangee.id)).statut], ['signe', 'ecarte']);
+  assert.ok(alertes().some((m) => /Gardio demande à ne plus être contacté/.test(m.subject)));
+  const seule = await fiche('Orphelo', { statut: 'ecarte', doublon_de: 'fiche-disparue' });
+  assert.ok((await conversationsSuivies()).some((p) => p.id === seule.id));
+});

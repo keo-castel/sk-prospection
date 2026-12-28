@@ -198,12 +198,13 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
   if (patch.email && !adresseValide(patch.email)) throw fail(400, `« ${patch.email} » n'est pas une adresse e-mail complète (exemple : contact@entreprise.fr)`);
   if ('email' in patch) patch.email_source = patch.email ? 'manuel' : null;
+  if (patch.telephone && patch.telephone !== p.telephone) patch.telephone_dit = { numero: patch.telephone, date: new Date().toISOString() };
   if ('linkedin_url' in patch) patch.linkedin_url = lienAttendu(patch.linkedin_url);
   if (patch.site) { patch.site = adresseWeb(patch.site); if (!patch.site) throw fail(400, 'Adresse de site invalide, par exemple https://www.exemple.fr'); }
   // Site tapé ou corrigé à la main : c'est toi qui l'as choisi, il n'est plus « trouvé par la recherche ».
   if ('site' in patch && memeSite(patch.site) !== memeSite(p.site)) Object.assign(patch, { site_source: patch.site ? 'manuel' : null, relance_suspendue: null });
   // Nouvelle adresse après un rebond : le premier e-mail n'est jamais arrivé, il pourra repartir (« Remettre en file »).
-  if ('email' in patch && (patch.email || '').toLowerCase() !== (p.email || '').toLowerCase()) Object.assign(patch, { bounce: false, adresse_hors: null, ...(p.bounce || p.adresse_hors ? { rebond_corrige: true } : {}) });
+  if ('email' in patch && (patch.email || '').toLowerCase() !== (p.email || '').toLowerCase()) Object.assign(patch, { bounce: false, adresse_hors: null, rdv_revenu: null, ...(p.bounce || p.adresse_hors ? { rebond_corrige: true } : {}) });
   const touched = ['email', 'site', 'objet', 'message', 'sms', 'canal', 'telephone', 'linkedin_url'].some((k) => k in patch);
   await db.updateProspect(p.id, patch, statut ? `Statut → ${statut}` : touched ? 'Fiche modifiée' : null);
   const apres = touched ? await pipeline.refresh(p.id, { reaudit: 'site' in patch }) : await db.getProspect(p.id);

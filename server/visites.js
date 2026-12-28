@@ -129,7 +129,7 @@ export async function noter(id, { resultat, notes = '', telephone = '', email = 
   const adresse = String(email || '').trim().toLowerCase();
   if (adresse && !adresseValide(adresse)) throw fail(400, "L'adresse e-mail n'est pas valable");
   const contact = {
-    ...(tel ? { telephone: tel, telephone_dit: tel, phones: [...new Set([tel, ...(p.phones || [])])] } : {}),
+    ...(tel ? { telephone: tel, telephone_dit: { numero: tel, date: now.toISOString() }, phones: [...new Set([tel, ...(p.phones || [])])] } : {}),
     ...(adresse ? adresseDonnee(p, adresse, 'visite') : {}),
   };
   const visite = { date: now.toISOString(), resultat, notes: String(notes || '').slice(0, 4000) };

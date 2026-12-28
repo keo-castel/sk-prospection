@@ -189,7 +189,7 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
     // Mauvais numéro : on passe au suivant, ou au numéro donné par la personne.
     const ko = [...new Set([...(p.phones_ko || []), telDe(p)].filter(Boolean))];
     const nouveau = telephone ? telLisible(String(telephone).replace(/[^\d+]/g, '').replace(/^(?:\+|00)33/, '0')) : (p.phones || []).find((t) => !ko.includes(t)) || null;
-    patch = { ...patch, phones_ko: ko, telephone: nouveau, ...(telephone && nouveau ? { telephone_dit: nouveau } : {}), phones: [...new Set([...(nouveau ? [nouveau] : []), ...(p.phones || []).filter((t) => !ko.includes(t))])] };
+    patch = { ...patch, phones_ko: ko, telephone: nouveau, ...(telephone && nouveau ? { telephone_dit: { numero: nouveau, date: now.toISOString() } } : {}), phones: [...new Set([...(nouveau ? [nouveau] : []), ...(p.phones || []).filter((t) => !ko.includes(t))])] };
     action = `Mauvais numéro (${ko.at(-1) || 'inconnu'})${nouveau ? ` : on essaie le ${nouveau}` : ''}`;
     // Plus de numéro : la fiche garde sa conversation par e-mail si elle en a une, sinon elle sort de la liste.
     if (!nouveau && p.statut === 'a_appeler') patch = { ...patch, statut: p.fin_sequence ? 'stop' : 'ecarte', ...(p.fin_sequence ? {} : { raison_ecart: 'Mauvais numéro, pas d\'autre contact' }) };
@@ -216,6 +216,7 @@ export function suiteAnnulation(cur, remis, now = new Date()) {
   const ecrit = cur.rdv_confirme || cur.rdv_ecrit;
   if (!ecrit?.le || new Date(ecrit.le) <= now) return {};
   const f = { ...cur, ...remis };
+  if (!cur.rdv_confirme && ['refuse', 'stop'].includes(f.statut)) return {}; // elle avait dit non : le RDV d'avant est déjà réglé
   if (!['rdv', 'devis', 'signe'].includes(f.statut) || !f.rdv_le || new Date(f.rdv_le) <= now) return { rdv_a_decommander: { ...ecrit, email: ecrit.email || cur.email }, rdv_confirme: null };
   if (f.rdv_le === ecrit.le && (ecrit.mode ?? f.rdv_mode ?? null) === (f.rdv_mode ?? null)) return { rdv_confirme: ecrit, rdv_confirmer: false };
   if (!cur.rdv_confirme) return {}; // déplacé sans lui écrire : c'est toi qui l'as prévenu, on n'écrit pas à ta place
