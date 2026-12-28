@@ -339,9 +339,23 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 .labels3d { position: absolute; inset: 0; }
 .lbl3d { display: flex; flex-direction: column; align-items: center; gap: 3px; pointer-events: none; }
 .say3d { display: none; width: 190px; background: #f7f3ec; color: #1b1b22; border-radius: 10px; padding: 6px 9px; font-size: 11.5px; line-height: 1.35; border: 2px solid var(--agent); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+.say3d.haute::before { content: attr(data-nom) ' : '; font-weight: 700; }
 .emote3d { display: none; font-size: 20px; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5)); animation: pop3d 0.35s ease-out; }
 .lbl3d .typing-dots { display: none; }
 .name3d { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: rgba(7, 8, 12, 0.72); color: var(--agent); white-space: nowrap; }
+.tour3d { aspect-ratio: auto; min-height: 260px; background: #46618f; border-color: transparent; }
+.tour3d.night { background: #111a38; }
+.tour3d .labels3d { touch-action: none; }
+.attente3d { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: #fff; font-weight: 600; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45); cursor: default; }
+.etage3d { display: flex; align-items: center; gap: 7px; pointer-events: auto; cursor: pointer; border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 99px; background: rgba(13, 16, 32, 0.72); color: #f6f1e8; font: inherit; font-size: 11px; line-height: 1; padding: 3px 9px; white-space: nowrap; }
+.etage3d b { font-weight: 650; }
+.etage3d span { color: #f0b78f; }
+.etage3d i { font-style: normal; }
+.etage3d span:empty { display: none; }
+.etage3d:hover, .etage3d:focus-visible { background: #24376a; border-color: #c99272; }
+.ailleurs3d { position: absolute; left: 12px; right: 12px; bottom: 12px; margin-inline: auto; width: fit-content; max-width: min(440px, calc(100% - 24px)); z-index: 5; cursor: pointer; text-align: left; font: inherit; font-size: 12px; line-height: 1.4; color: #1b1b22; background: #f7f3ec; border: 2px solid var(--agent); border-radius: 10px; padding: 7px 11px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+.office-views .chip .dot { margin-left: 7px; vertical-align: 1px; }
+@media (max-width: 620px) { .etage3d { font-size: 10px; padding: 2px 7px; } .etage3d i { display: none; } .say3d { width: 150px; } }
 @keyframes pop3d { from { transform: scale(0.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 
 /* ---------- Documents (devis, contrats, factures) : papier blanc, impression propre ---------- */

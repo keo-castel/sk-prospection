@@ -99,7 +99,7 @@ export function useOfficeBrain() {
       return [a.id, {
         x: start.x, y: start.y, fx: start.x, fy: start.y, t0: 0, dur: 0, facing: 1, walking: false, emote: night ? '💤' : null, say: null, sayAt: 0,
         busyUntil: 0, seq: 0, nextIdle: Date.now() + 1500 + Math.random() * 5000, jump: false, jumpAt: 0, at: start.at,
-        pose: night ? 'lie' : null, poseH: 0.5, poseDir: start.dir || -1, sleeping: night, slot: null, goal: null,
+        pose: night ? 'lie' : null, poseH: 0.5, poseDir: start.dir || -1, sleeping: night, slot: null, goal: null, but: { x: start.x, y: start.y, at: start.at },
       }];
     }));
   }
@@ -117,6 +117,7 @@ export function useOfficeBrain() {
     const p = resolve(id, target);
     const my = a.seq;
     Object.assign(a, { pose: null, sleeping: false, at: 'away', goal: target === 'bed' ? 'bed' : null });
+    a.but = { x: p.x, y: p.y, at: p.at || 'away' }; // destination finale : la vue 3D la traduit en endroit de la tour
     let path;
     try { path = findPath(positionAt(a), p); } catch { path = [p]; }
     for (const step of path) {
