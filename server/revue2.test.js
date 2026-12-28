@@ -62,7 +62,7 @@ test('site : un mot contenu dans un autre ne suffit pas (« format » n\'est pas
   const p = { nom: 'Format SARL', ville: 'Lyon', code_postal: '69003', siren: '123456789' };
   const autre = page('plateforme-recherche.com', 'Search information for developers');
   assert.equal(corr.matchScore(p, autre), 0, 'site étranger refusé');
-  const sien = page('format-lyon.fr', 'Format, imprimeur à Lyon', { excerpt: 'Impression grand format à Lyon 69003.' });
+  const sien = page('format-lyon-exemple.fr', 'Format, imprimeur à Lyon', { excerpt: 'Impression grand format à Lyon 69003.' });
   assert.ok(corr.matchScore(p, sien) >= corr.SEUIL_SITE, 'son propre site accepté');
 });
 

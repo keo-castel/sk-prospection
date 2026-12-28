@@ -85,7 +85,7 @@ export default function Comptes({ notify }) {
           {v.clients.length > 0 && <optgroup label="Clients">{v.clients.map((c) => <option key={c.id} value={`c:${c.id}`}>{c.nom}</option>)}</optgroup>}
           {v.prospects.length > 0 && <optgroup label="Prospects en cours">{v.prospects.map((p) => <option key={p.id} value={`p:${p.id}`}>{p.nom}{p.ville ? ` (${p.ville})` : ''}</option>)}</optgroup>}
         </select>
-        {!f.cible && <input placeholder="Nom de l'entreprise (ex. À l'Africaine, Le Havre)" value={f.nom} onChange={(e) => setF({ ...f, nom: e.target.value })} />}
+        {!f.cible && <input placeholder="Nom de l'entreprise (ex. À l'Escargotine, Rouen)" value={f.nom} onChange={(e) => setF({ ...f, nom: e.target.value })} />}
         <input placeholder="Liens : site, page Instagram, Facebook… (séparés par des espaces)" value={f.liens} onChange={(e) => setF({ ...f, liens: e.target.value })} />
         <textarea rows={3} placeholder="Ce que tu sais déjà (ce qu'il t'a dit, ce que tu as vu…)" value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} />
         <div className="row between">

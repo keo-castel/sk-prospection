@@ -20,7 +20,7 @@ export function rangLinkedin(p) {
   return 4;
 }
 
-// Profil à vérifier : le nom de famille du dirigeant n'apparaît pas dans l'adresse du profil (« /in/htut »),
+// Profil à vérifier : le nom de famille du dirigeant n'apparaît pas dans l'adresse du profil (« /in/xk42 »),
 // ou l'adresse n'est pas celle d'un profil. Les accents encodés (« br%C3%A9ville ») sont décodés avant de comparer.
 export function profilDouteux(p) {
   const url = profilLinkedin(p.linkedin_url) || '';

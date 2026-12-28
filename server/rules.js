@@ -296,7 +296,7 @@ const MOTS_COURANTS = new Set(('sarl sas sasu eurl sci scp selarl selas snc scop
 const motsDe = (s) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 
 // Par quels mots un message peut-il nommer l'entreprise ? Son nom d'usage, sa raison sociale ou le nom de son site
-// (« BETA » pour beta-ingenierie.fr) : on cite souvent la marque, rarement la raison sociale entière.
+// (« BETA » pour beta-ingenierie-exemple.fr) : on cite souvent la marque, rarement la raison sociale entière.
 export function motsDuNom(p) {
   let hote = p.audit?.domain || '';
   if (!hote) { try { hote = new URL(p.site).hostname; } catch { /* pas de site */ } }
@@ -304,7 +304,7 @@ export function motsDuNom(p) {
   const marque = parties.length >= 2 ? parties[parties.length - 2] : parties[0];
   const mots = [...motsDe(p.nom), ...motsDe(p.raison_sociale), ...motsDe(marque).filter((m) => m.length >= 4)];
   const utiles = [...new Set(mots.filter((m) => m.length >= 3 && !MOTS_COURANTS.has(m)))];
-  // Nom fait de mots courants ou d'un sigle (« A.n.i. ») : faute de mieux, le premier mot du nom tel quel.
+  // Nom fait de mots courants ou d'un sigle (« Q.z.i. ») : faute de mieux, le premier mot du nom tel quel.
   return utiles.length ? utiles : [norm(p.nom).trim().split(' ')[0]].filter(Boolean);
 }
 const citeMot = (texte, mot) => new RegExp(`(?<![a-z0-9])${mot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(texte);

@@ -106,7 +106,7 @@ export function rankEmails(emails, domain, dirigeant, entreprise = {}) {
     if (domain && (host === domain || host.endsWith(`.${domain}`))) s += 10;
     else if (FREE_MAIL.test(e)) s += adresseRessemble(e, { ...entreprise, dirigeant, audit: { domain } }) ? 5 : 3;
     if (nomDir && e.split('@')[0].includes(nomDir)) s += 4;
-    // Adresse au nom de l'entreprise (« segpp@segpp.fr ») : quelqu'un l'a créée exprès, elle existe presque toujours,
+    // Adresse au nom de l'entreprise (« morvex@morvex.fr ») : quelqu'un l'a créée exprès, elle existe presque toujours,
     // alors qu'un « contact@ » affiché par le modèle du site n'a parfois jamais été ouvert.
     const marque = (domain || '').split('.')[0].replace(/^www$/, '');
     if (marque.length >= 3 && host === domain && e.split('@')[0].replace(/[.-]/g, '') === marque.replace(/-/g, '')) s += 3;

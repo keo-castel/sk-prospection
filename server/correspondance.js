@@ -21,7 +21,7 @@ const MOTS_METIER = new Set(['agences', 'immo', 'immobiliere', 'immobiliers', 't
 export function matchScore(company, page) {
   const texte = sansAccent(`${page.title || ''} ${page.h1 || ''} ${page.excerpt || page.text || ''}`);
   const mots = new Set(texte.split(/[^a-z0-9]+/).filter(Boolean));
-  // « durand-toiture.fr » → « durandtoiture » : le nom de domaine sans son extension ni ses tirets.
+  // « durand-toiture-exemple.fr » → « durandtoiture » : le nom de domaine sans son extension ni ses tirets.
   const label = sansAccent(page.domain).replace(/^www\./, '').split('.').slice(0, -1).join('').replace(/[^a-z0-9]/g, '');
   const tous = sansAccent(company.nom).split(/[^a-z0-9]+/).filter((t) => t && !MOTS_VIDES.has(t));
   // Les mots propres à l'entreprise d'abord ; un nom fait seulement de mots de métier (« Expertise Comptable et
@@ -35,12 +35,12 @@ export function matchScore(company, page) {
   const siren = !!company.siren && (page.sirens || []).includes(company.siren);
   if (siren) s += 100;
   const hits = tokens.filter((t) => mots.has(t) || (t.length >= 4 && label.includes(t))).length;
-  // Le nom entier dans le nom de domaine (« J.B. Elec » → jbelec-lyon.fr) vaut tous les mots retrouvés ;
+  // Le nom entier dans le nom de domaine (« J.B. Elec » → jbelec-exemple.fr) vaut tous les mots retrouvés ;
   // un nom fait de lettres seules (« A B C ») se retrouve au moins comme sigle dans le domaine.
   const nomEntier = (slug.length >= 5 && label.includes(slug)) || (brut.length >= 5 && label.includes(brut)) || (slug.length >= 3 && label === slug);
   s += Math.max(tokens.length ? Math.round((hits / tokens.length) * 50) : 0, nomEntier ? 50 : 0, !tokens.length && slug.length >= 3 && label.includes(slug) ? 35 : 0);
-  // Le nom de domaine reprend le nom (durand-toiture.fr), son début (du-ma.fr pour « Duma Audit »), un de ses mots,
-  // ou son sigle (beta-ingenierie.fr pour « Bureau d'Études et de Travaux Alpins »).
+  // Le nom de domaine reprend le nom (durand-toiture-exemple.fr), son début (luri-na.fr pour « Lurina Conseil »), un de ses mots,
+  // ou son sigle (beta-ingenierie-exemple.fr pour « Bureau d'Études et de Travaux Alpins »).
   const sigle = sansAccent(company.nom).split(/[^a-z0-9]+/).filter((t) => t && !PETITS_MOTS.has(t)).map((t) => (/^\d+$/.test(t) ? t : t[0])).join('');
   const domaine = !!label && (
     nomEntier
