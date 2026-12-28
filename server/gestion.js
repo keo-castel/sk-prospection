@@ -439,7 +439,7 @@ export function articlesContrat(devis, g) {
     // Texte à faire relire par un juriste (l'écran du devis le rappelle).
     ...(devis.retractation ? [{ titre: 'Droit de rétractation', paras: [`Le présent contrat est conclu hors établissement. Si le Client emploie cinq salariés au plus et si l'objet du contrat n'entre pas dans le champ de son activité principale (article L. 221-3 du code de la consommation), il peut se rétracter sans motif dans les quatorze jours suivant la signature, au moyen du formulaire joint ou de toute déclaration dénuée d'ambiguïté adressée à ${adresseRetractation}. Aucun paiement n'est reçu pendant les sept jours suivant la signature. Si le Client a expressément demandé que les prestations commencent avant la fin du délai, il paie en cas de rétractation un montant proportionnel au service déjà fourni.`] }] : []),
     { titre: 'Propriété et droits', paras: [`Après paiement complet des prestations de mise en place, le Client devient propriétaire des contenus et du site réalisés pour lui. Les outils, logiciels et services tiers (hébergement, CRM, plateformes d'automatisation) restent soumis à leurs propres conditions d'utilisation et abonnements. ${co ? 'Les Prestataires peuvent' : 'Le Prestataire peut'} mentionner la réalisation dans ${co ? 'leurs' : 'ses'} références, sauf refus écrit du Client.`] },
-    ...(mensuel > 0 ? [{ titre: 'Services mensuels et résiliation', paras: [`Les services mensuels (hébergement, maintenance, suivi, support) sont assurés tant que l'abonnement est actif. Chaque partie peut y mettre fin à tout moment par écrit, avec un préavis de ${g.preavisMois} mois. À la résiliation, ${leP} remet au Client les éléments lui permettant de reprendre la gestion de ses outils.`] }] : []),
+    ...(mensuel > 0 ? [{ titre: 'Services mensuels et résiliation', paras: [`Les services mensuels (hébergement, maintenance, suivi, support) sont assurés tant que l'abonnement est actif. Chaque partie peut y mettre fin à tout moment par écrit, ${Number(g.preavisMois) > 0 ? `avec un préavis de ${g.preavisMois} mois` : 'sans préavis'}. À la résiliation, ${leP} remet au Client les éléments lui permettant de reprendre la gestion de ses outils.`] }] : []),
     { titre: 'Données personnelles', paras: [`Lorsque ${leP} traite des données personnelles pour le compte du Client (contacts, formulaires, CRM), il agit en tant que sous-traitant au sens du RGPD : il ne les utilise que pour exécuter le contrat, en assure la sécurité et la confidentialité, et les restitue ou les supprime à la fin du contrat.`] },
     { titre: 'Responsabilité', paras: [`${LeP} est tenu d'une obligation de moyens. Sa responsabilité est limitée aux dommages directs ${co ? 'causés par sa propre part et plafonnée au montant que le Client lui a payé' : 'et plafonnée au montant payé par le Client'} au titre du contrat. Il ne peut être tenu responsable des interruptions ou défaillances des services tiers.`] },
     { titre: 'Litiges', paras: [`Le contrat est soumis au droit français. Les parties recherchent d'abord une solution amiable. À défaut, le litige est porté devant les tribunaux compétents${g.ville ? ` de ${g.ville}` : ''}.`] },
@@ -996,8 +996,20 @@ export async function relancePaiement(id, { baseUrl, objet = null, texte = null 
   if (!p.niveau) throw fail(400, 'La mise en demeure est déjà partie : la suite se passe hors du QG (conciliateur ou tribunal)');
   if (p.niveau > 1 && !corps) throw fail(400, `Relis d'abord le texte de la ${p.nom}`);
   const g = await gestionSettings();
-  await sendEmail({ to: client.email, subject: String(objet || '').trim() || p.objet, text: corps || p.texte, senderName: nomMarque(g) });
-  await sousVerrou(dossier(f), async () => { const x = await getDocument(id); return db.store().docUpdate(id, { rappels: [...(x.rappels || []), now()] }); });
+  // Noté avant l'envoi : un double clic n'envoie pas deux messages (le second serait un cran plus ferme).
+  const le = now();
+  await sousVerrou(dossier(f), async () => {
+    const x = await getDocument(id);
+    if ((x.rappels || []).length !== (f.rappels || []).length) throw fail(409, 'Un message vient déjà de partir pour cette facture : recharge la page');
+    if (x.statut !== 'emise') throw fail(409, "Cette facture n'est plus en attente de paiement");
+    return db.store().docUpdate(id, { rappels: [...(x.rappels || []), le] });
+  });
+  try {
+    await sendEmail({ to: client.email, subject: String(objet || '').trim() || p.objet, text: corps || p.texte, senderName: nomMarque(g) });
+  } catch (err) {
+    await sousVerrou(dossier(f), async () => { const x = await getDocument(id); return db.store().docUpdate(id, { rappels: (x.rappels || []).filter((r) => r !== le) }); });
+    throw err;
+  }
   await db.activity('facteur', `${p.niveau === 1 ? 'Rappel de paiement envoyé' : p.niveau === 2 ? 'Relance ferme envoyée' : 'Mise en demeure envoyée'} pour la facture ${f.numero}`);
   return { ok: true, niveau: p.niveau, nom: p.nom };
 }
