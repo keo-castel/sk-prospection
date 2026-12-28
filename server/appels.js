@@ -143,7 +143,7 @@ export async function aAppeler() {
   const all = await db.listProspects({ statut: ['rdv', 'devis', 'repondu'], light: true, limit: 5000 });
   return all.map((p) => ({
     id: p.id, nom: p.nom, ville: p.ville, statut: p.statut, telephone: p.telephone, email: p.email, site: p.site,
-    finances: p.finances || null, brief_appel: p.brief_appel || null,
+    rdv_le: p.rdv_le || null, finances: p.finances || null, brief_appel: p.brief_appel || null,
   }));
 }
 

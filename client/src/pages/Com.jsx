@@ -3,11 +3,11 @@
 import React, { useCallback, useState } from 'react';
 import { api } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
-import { Spinner, Empty, Pill, copy } from '../ui.jsx';
+import { Spinner, Empty, Pill, Chargement, copy } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 
-const TONE = { propose: 'copper', valide: 'ok', publie: 'ok', ecarte: '' };
+const TONE = { propose: 'copper', valide: 'green', publie: 'green', ecarte: '' };
 const LABEL = { propose: 'À relire', valide: 'Validé', publie: 'Publié', ecarte: 'Écarté' };
 
 function Post({ p, reseaux, notify, load }) {
@@ -20,7 +20,7 @@ function Post({ p, reseaux, notify, load }) {
         <div><b>{reseaux[p.reseau] || p.reseau}</b> · {p.angle}</div>
         <Pill tone={TONE[p.statut]}>{LABEL[p.statut]}</Pill>
       </div>
-      <textarea rows={Math.min(14, Math.max(5, Math.ceil(texte.length / 70)))} value={texte} onChange={(e) => setTexte(e.target.value)} />
+      <textarea aria-label="Texte du post" rows={Math.min(14, Math.max(5, Math.ceil(texte.length / 70)))} value={texte} onChange={(e) => setTexte(e.target.value)} />
       {p.hashtags?.length > 0 && <div className="small">{p.hashtags.join(' ')}</div>}
       <div className="small">🖼️ {p.visuel} · 🕒 {p.moment}</div>
       {p.alertes?.length > 0 && p.statut === 'propose' && <div className="notice small">À vérifier avant de publier : {p.alertes.join(' ; ')}.</div>}
@@ -28,7 +28,7 @@ function Post({ p, reseaux, notify, load }) {
         <button className="btn sm" onClick={() => copy(complet, notify, 'Post copié : colle-le sur le réseau')}>Copier</button>
         {texte !== p.texte && <button className="btn sm" onClick={() => maj({ texte }, 'Post enregistré')}>Enregistrer</button>}
         {p.statut === 'propose' && <button className="btn sm primary" onClick={() => maj({ statut: 'valide', texte }, 'Post validé')}>Valider</button>}
-        {p.statut !== 'publie' && <button className="btn sm" onClick={() => maj({ statut: 'publie', texte }, 'Noté comme publié')}>Publié ✓</button>}
+        {p.statut !== 'publie' && <button className="btn sm" onClick={() => maj({ statut: 'publie', texte }, 'Noté comme publié')}>Je l'ai publié</button>}
         {p.statut === 'propose' && <button className="btn sm ghost" onClick={() => maj({ statut: 'ecarte' }, 'Post écarté')}>Écarter</button>}
       </div>
     </div>
@@ -39,9 +39,10 @@ export default function Com({ notify }) {
   const [v, setV] = useState(null);
   const [theme, setTheme] = useState('');
   const [res, setRes] = useState(new Set(['linkedin', 'instagram', 'facebook']));
-  const load = useCallback(() => api.get('/communication').then(setV).catch((e) => notify(e.message, true)), [notify]);
+  const [erreur, setErreur] = useState(null);
+  const load = useCallback(() => api.get('/communication').then((r) => { setV(r); setErreur(null); }).catch(setErreur), []);
   useRafraichir(load, 15000);
-  if (!v) return <Spinner />;
+  if (!v) return <Chargement erreur={erreur} onRetry={load} quoi="les posts" />;
   const zoe = BY_ID.communication;
   const demander = async () => {
     try { const r = await api.post('/communication/posts', { theme, reseaux: [...res], nombre: Math.max(3, res.size) }); notify(r.deja ? 'Zoé écrit déjà' : 'Zoé écrit les posts'); setTheme(''); load(); } catch (e) { notify(e.message, true); }
@@ -54,7 +55,7 @@ export default function Com({ notify }) {
         <div style={{ width: 64 }}><Chibi look={zoe.look} /></div>
         <div>
           <h1 className="title">La <em>communication</em></h1>
-          <p className="subtitle" style={{ margin: 0 }}>Zoé écrit tes posts à partir de ce que l'équipe voit vraiment (audits, projets livrés, prix du marché). Une fournée par semaine, ou à la demande.</p>
+          <p className="subtitle" style={{ margin: 0 }}>Zoé écrit tes posts à partir de ce que l'équipe voit vraiment (sites analysés, projets livrés, prix du marché). Une fournée par semaine, ou à la demande.</p>
         </div>
       </div>
       <div className="card stack" style={{ gap: 10 }}>

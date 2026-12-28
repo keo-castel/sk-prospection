@@ -19,6 +19,7 @@ export const TACHES = {
   site: { niveau: 'rapide', effort: 'low', qui: 'Enquêteur', quoi: 'retrouver le site officiel (recherche web)' },
   message: { niveau: 'standard', effort: 'medium', qui: 'Rédacteur', quoi: 'écrire le premier message' },
   relecture: { niveau: 'rapide', effort: 'medium', qui: 'Inès', quoi: 'relire chaque message avant envoi' },
+  apercu: { niveau: 'rapide', effort: 'low', qui: 'Rédacteur', quoi: "relever les prestations du site pour l'aperçu" },
   // Peu d'appels, beaucoup d'enjeu.
   reponse: { niveau: 'expert', effort: 'medium', qui: 'Standardiste', quoi: 'proposer une réponse à un prospect' },
   'analyse-appel': { niveau: 'expert', effort: 'high', qui: 'Mei', quoi: "analyser l'appel et l'accord du client" },

@@ -1,9 +1,11 @@
 // Accès aux données, indépendant du stockage :
 // Supabase en ligne (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY), sinon fichier local data/db.json.
+import { adressesNues, domainePartage } from './adresses.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_SENDER } from './rules.js';
 import { TRANCHES_DEFAUT, SECTEURS } from './sectors.js';
+import { FREE_MAIL } from './adresses.js';
 import { createMemoryStore } from './store/memory.js';
 import { createSupabaseStore } from './store/supabase.js';
 
@@ -51,7 +53,10 @@ export const DEFAULT_SETTINGS = {
   // Prix affichés dans Closing (laissés vides tant que SK Automation ne les a pas fixés).
   prix: { site: '', crm: '', automation: '' },
   // Alertes graves et résumé du soir par e-mail (adresse vide : la boîte d'envoi elle-même).
-  alertes: { email: '', parEmail: true, resume: true },
+  alertes: { email: '', parEmail: true, resume: true, appelant: '' },
+  // Aperçu envoyé aux prospects (server/apercu.js). base : adresse publique (https://skautomation.fr/apercu), vide tant
+  // que le site ne la relaie pas ; actif : les relances et les réponses d'Inès peuvent contenir le lien.
+  apercu: { actif: true, base: '' },
 };
 
 let current = null;
@@ -73,7 +78,6 @@ const domainOfUrl = (u) => {
   try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return null; }
 };
 const domainOfEmail = (e) => (e || '').split('@')[1]?.toLowerCase() || null;
-const FREE_MAIL = /^(gmail|hotmail|outlook|live|yahoo|orange|wanadoo|free|sfr|laposte|icloud|neuf|bbox)\./;
 
 // ---------- Réglages ----------
 let settingsCache = null;
@@ -84,6 +88,7 @@ const merge = (v) => ({
   dailyHunt: { ...DEFAULT_SETTINGS.dailyHunt, ...v?.dailyHunt },
   prix: { ...DEFAULT_SETTINGS.prix, ...v?.prix },
   alertes: { ...DEFAULT_SETTINGS.alertes, ...v?.alertes },
+  apercu: { ...DEFAULT_SETTINGS.apercu, ...v?.apercu },
 });
 export async function settings() {
   if (settingsCache && Date.now() - settingsCache.at < 3000) return settingsCache.value;
@@ -93,7 +98,9 @@ export async function settings() {
 }
 export async function updateSettings(patch) {
   const s = merge(await store().kvGet('settings'));
-  const next = merge({ ...s, ...patch, sender: { ...s.sender, ...patch.sender }, hunt: { ...s.hunt, ...patch.hunt }, dailyHunt: { ...s.dailyHunt, ...patch.dailyHunt }, prix: { ...s.prix, ...patch.prix }, alertes: { ...s.alertes, ...patch.alertes } });
+  const next = merge({ ...s, ...patch, sender: { ...s.sender, ...patch.sender }, hunt: { ...s.hunt, ...patch.hunt }, dailyHunt: { ...s.dailyHunt, ...patch.dailyHunt }, prix: { ...s.prix, ...patch.prix }, alertes: { ...s.alertes, ...patch.alertes }, apercu: { ...s.apercu, ...patch.apercu } });
+  next.apercu.base = String(next.apercu.base || '').trim().replace(/\/+$/, '');
+  if (next.apercu.base && !/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(?:\/[\w-]+)*$/i.test(next.apercu.base)) throw Object.assign(new Error("L'adresse des aperçus doit commencer par https:// (exemple : https://skautomation.fr/apercu)"), { status: 400 });
   next.dailyCap = Math.max(1, Math.min(80, +next.dailyCap || 40));
   next.relanceCap = Math.max(0, Math.min(120, Number.isFinite(+next.relanceCap) ? Math.round(+next.relanceCap) : 40));
   next.smsDailyCap = Math.max(0, Math.min(100, +next.smsDailyCap || 0));
@@ -106,11 +113,12 @@ export async function updateSettings(patch) {
 
 // ---------- État (autopilote, chasse) ----------
 export const getState = async (key) => (await store().kvGet(key)) || {};
-export async function setState(key, patch) {
-  const next = { ...(await getState(key)), ...patch };
-  await store().kvSet(key, next);
-  return next;
-}
+// patch : objet, ou fonction qui reçoit l'état frais (null : rien à changer). Une autre fonction peut écrire au même
+// moment (tâche planifiée, worker, écran) : chacune garde ses changements.
+export const setState = (key, patch) => store().kvPatch(key, (cur) => {
+  const p = typeof patch === 'function' ? patch(cur || {}) : patch;
+  return p ? { ...cur, ...p } : null;
+}).then((v) => v || {});
 
 // ---------- Prospects ----------
 export const listProspects = (f) => store().pList(f);
@@ -131,15 +139,10 @@ export async function addProspect(data) {
   return store().pInsert(p);
 }
 
+// patch : objet, ou fonction qui reçoit la fiche fraîche et renvoie ce qui change (null : rien, la fiche revient telle quelle).
 export async function updateProspect(id, patch, action = null) {
-  const next = { ...patch };
-  if ('site' in next) next.site_domain = next.site ? domainOfUrl(next.site) : null;
-  if (action) {
-    const cur = await store().pGet(id);
-    if (!cur) throw Object.assign(new Error('Fiche introuvable'), { status: 404 });
-    next.historique = [...(cur.historique || []), { date: now(), action }].slice(-50);
-  }
-  const p = await store().pUpdate(id, next);
+  const complet = (x) => (x && 'site' in x ? { ...x, site_domain: x.site ? domainOfUrl(x.site) : null } : x);
+  const p = await store().pUpdate(id, typeof patch === 'function' ? (cur) => complet(patch(cur)) : complet(patch), { action });
   if (!p) throw Object.assign(new Error('Fiche introuvable'), { status: 404 });
   return p;
 }
@@ -149,7 +152,7 @@ export async function findDuplicate({ siren, site, email }, exceptId = null) {
   const base = { light: true, limit: 1, ...(exceptId ? { not_id: exceptId } : {}) };
   if (siren) { const [p] = await store().pList({ ...base, siren }); if (p) return p; }
   const d = site && domainOfUrl(site);
-  if (d) { const [p] = await store().pList({ ...base, site_domain: d }); if (p) return p; }
+  if (d && !domainePartage(d)) { const [p] = await store().pList({ ...base, site_domain: d }); if (p) return p; }
   if (email) { const [p] = await store().pList({ ...base, email }); if (p) return p; }
   return null;
 }
@@ -164,11 +167,13 @@ export async function knownSirens(sirens) {
   return out;
 }
 
-// Un seul message par domaine : on n'écrit pas à deux personnes de la même entreprise.
+// Un seul message par domaine : on n'écrit pas à deux personnes de la même entreprise. Adresse d'une messagerie grand
+// public (Gmail, Orange, AOL…) : c'est l'adresse exacte qui compte (deux sociétés du même artisan, par exemple).
 export async function domainAlreadyContacted(email, exceptId) {
   const d = domainOfEmail(email);
-  if (!d || FREE_MAIL.test(d)) return false;
-  return (await store().pCount({ email_domain: d, envoye: true, not_id: exceptId })) > 0;
+  if (!d) return false;
+  const meme = FREE_MAIL.test(`@${d}`) ? { email } : { email_domain: d };
+  return (await store().pCount({ ...meme, envoye: true, not_id: exceptId })) > 0;
 }
 
 // ---------- Liste d'opposition (RGPD) ----------
@@ -179,10 +184,11 @@ export async function addOpposition(value) {
 }
 export const removeOpposition = (v) => store().oppRemove(v);
 export async function isOpposed(emailOrPhone) {
-  const e = (emailOrPhone || '').toLowerCase().replace(/\s/g, '');
-  if (!e) return false;
+  const brut = String(emailOrPhone || '').toLowerCase();
+  if (!brut.trim()) return false;
   const list = await store().oppList();
-  return list.some((o) => o === e || o === domainOfEmail(e));
+  // « Paul <paul@exemple.fr> » ou une adresse décorée : c'est l'adresse à l'intérieur qui compte.
+  return [brut.replace(/\s/g, ''), ...adressesNues(brut)].some((e) => list.some((o) => o === e || o === domainOfEmail(e)));
 }
 
 // ---------- Corrections et exemples (apprentissage du style) ----------
@@ -235,5 +241,17 @@ export const claimJob = () => store().jobClaim();
 export const jobDone = (id, error) => store().jobDone(id, error);
 export const jobsPending = (type) => store().jobsPending(type);
 export const cancelJobs = (type) => store().jobsCancel(type);
-export const lock = (name, ttlSec) => store().lock(name, ttlSec);
-export const unlock = (name) => store().unlock(name);
+// Un verrou n'a pas de propriétaire en base : passé sa durée, une autre fonction a pu le reprendre. On ne libère donc
+// que ceux pris ici et encore valables.
+const pris = new Map();
+export async function lock(name, ttlSec) {
+  const ok = await store().lock(name, ttlSec);
+  if (ok) pris.set(name, Date.now() + ttlSec * 1000);
+  return ok;
+}
+export async function unlock(name) {
+  const fin = pris.get(name);
+  pris.delete(name);
+  if (fin && Date.now() >= fin) return;
+  await store().unlock(name);
+}

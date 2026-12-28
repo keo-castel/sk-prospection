@@ -3,6 +3,7 @@
 // Sans réseau : fausse boîte IMAP, boîte d'envoi factice, stockage en mémoire, pas d'IA. Tous les noms sont inventés.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { rapportEchec } from './essais/boite.js';
 
 process.env.SMTP_HOST = 'json';
 process.env.SMTP_USER = 'contact@sk-automation.fr';
@@ -63,7 +64,7 @@ before(async () => {
 });
 
 // ---------- Relève du courrier ----------
-test('relève : 400 conversations lues en une passe, la plus ancienne comprise, adresse exacte seulement', async () => {
+test('relève : 400 conversations lues en une passe, la plus ancienne comprise, seulement celles des prospects', async () => {
   const prospects = Array.from({ length: 400 }, (_, i) => ({ id: `p${i}`, email: `contact@valoris-${i}.fr`, date_envoi: jours(16 - i * 0.04) }));
   const messages = [
     // Réponse de la plus ancienne conversation (au-delà des 300 plus récentes lues avant).
@@ -71,12 +72,12 @@ test('relève : 400 conversations lues en une passe, la plus ancienne comprise, 
     // Absence puis vraie réponse : la vraie réponse compte.
     { uid: 11, from: 'contact@valoris-399.fr', date: jours(0.5), source: mail('contact@valoris-399.fr', 'Absent', "Je suis absent jusqu'au 5.", ['Auto-Submitted: auto-replied']) },
     { uid: 12, from: 'contact@valoris-399.fr', date: jours(0.2), source: mail('contact@valoris-399.fr', 'Re: Vos chantiers', 'Pas intéressé, merci.') },
-    // Une adresse qui en contient une autre n'est pas le prospect.
-    { uid: 13, from: 'ancien.contact@valoris-5.fr', date: jours(1), source: mail('ancien.contact@valoris-5.fr', 'Bonjour', 'Autre chose.') },
+    // Une adresse ou un domaine qui en contient un autre n'est pas le prospect.
+    { uid: 13, from: 'contact@ancien-valoris-5.fr', date: jours(1), source: mail('contact@ancien-valoris-5.fr', 'Bonjour', 'Autre chose.') },
     // Message reçu bien avant notre premier e-mail : ce n'est pas une réponse.
     { uid: 14, from: 'contact@valoris-200.fr', date: jours(30), source: mail('contact@valoris-200.fr', 'Ancien', 'Ancien échange.') },
     // Rapport de non-distribution.
-    { uid: 15, from: 'mailer-daemon@googlemail.com', date: jours(1), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification', 'Address not found: contact@valoris-42.fr') },
+    { uid: 15, from: 'mailer-daemon@googlemail.com', date: jours(1), source: rapportEchec('contact@valoris-42.fr') },
   ];
   const client = fauxImap(messages);
   const { replies, bounces } = await mailer.checkInbox(prospects, { client });
@@ -84,9 +85,9 @@ test('relève : 400 conversations lues en une passe, la plus ancienne comprise, 
   assert.equal(replies.find((r) => r.id === 'p399').stop, true);
   assert.equal(replies.find((r) => r.id === 'p0').stop, false);
   assert.deepEqual(bounces, ['p42']);
-  // Deux recherches (courrier, rapports d'erreur) au lieu d'une par conversation.
-  assert.equal(client.appels.search, 2);
-  assert.equal(client.appels.fetchOne, 3);
+  // Une seule recherche, au lieu d'une par conversation.
+  assert.equal(client.appels.search, 1);
+  assert.equal(client.appels.fetchOne, 4, 'trois réponses et un avis d\'échec ouverts, rien d\'autre');
 });
 
 test('relève : une réponse à une vieille conversation est vue même avec plus de 300 conversations en cours', async () => {
@@ -297,7 +298,7 @@ test('relève : réponse tardive après la fin de séquence ou pendant une erreu
   const rep = (from, uid) => ({ uid, from, date: jours(0.5), source: mail(from, 'Re: Vos chantiers', 'Bonjour, finalement ça m\'intéresse.') });
   const client = fauxImap([
     rep('contact@renovim-tardif.fr', 1), rep('contact@renovim-erreur.fr', 2), rep('contact@renovim-stop2.fr', 3), rep('contact@renovim-vieux.fr', 4),
-    { uid: 5, from: 'mailer-daemon@googlemail.com', date: jours(0.5), source: mail('mailer-daemon@googlemail.com', 'Delivery Status Notification', 'Address not found: contact@renovim-revenu.fr') },
+    { uid: 5, from: 'mailer-daemon@googlemail.com', date: jours(0.5), source: rapportEchec('contact@renovim-revenu.fr') },
   ]);
   await autopilot.syncInbox({ client });
   assert.equal((await db.getProspect(fin.id)).statut, 'repondu');
@@ -306,7 +307,7 @@ test('relève : réponse tardive après la fin de séquence ou pendant une erreu
   assert.ok(!e.erreur);
   assert.equal((await db.getProspect(stop.id)).statut, 'stop', 'Stop demandé à la main : la fiche ne bouge pas');
   assert.equal((await db.getProspect(finRevenu.id)).statut, 'stop', 'conversation terminée : une erreur de distribution n\'y change rien');
-  assert.equal((await db.getProspect(vieux.id)).statut, 'envoye', 'au-delà de 60 jours, la conversation n\'est plus relue');
+  assert.equal((await db.getProspect(vieux.id)).statut, 'repondu', 'une conversation en cours est relue, même commencée il y a plus de 60 jours');
   for (const p of [fin, err, stop, finRevenu, vieux]) await db.deleteProspect(p.id);
 });
 

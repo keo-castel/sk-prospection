@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { Empty, ScorePill, copy, linkedinSearchUrl } from '../ui.jsx';
+import { Empty, ScorePill, Chargement, copy, linkedinSearchUrl } from '../ui.jsx';
+import { lienLinkedin, profilLinkedin } from '../../../partage/liens.js';
 
 // Pourquoi ce profil passe en premier (voir server/linkedin.js).
 const RANG = { 0: 'A déjà reçu notre e-mail', 1: 'Dans la liste « À appeler »', 2: 'Message en attente d\'envoi', 3: 'Joignable seulement par LinkedIn' };
@@ -10,7 +11,8 @@ export default function LinkedIn({ rules, notify, refresh }) {
   const [data, setData] = useState(null);
   const [urls, setUrls] = useState({});
 
-  const load = useCallback(() => api.get('/linkedin').then(setData), []);
+  const [erreur, setErreur] = useState(null);
+  const load = useCallback(() => api.get('/linkedin').then((r) => { setData(r); setErreur(null); }).catch(setErreur), []);
   useEffect(() => { load(); }, [load]);
 
   const mark = async (p, statut, extra = {}) => {
@@ -23,12 +25,17 @@ export default function LinkedIn({ rules, notify, refresh }) {
     }
   };
 
+  // Seule une vraie page LinkedIn s'ouvre (l'adresse a pu être lue sur le site de l'entreprise).
+  const ouvrir = (p) => {
+    const lien = lienLinkedin(p.linkedin_url);
+    if (lien) window.open(lien, '_blank', 'noopener'); else notify("L'adresse enregistrée n'est pas une page LinkedIn : cherche le profil à la main", true);
+  };
   const invite = (p) => {
     copy(p.linkedin_note, notify, 'Note copiée : colle-la dans « Ajouter une note »');
-    window.open(p.linkedin_url, '_blank', 'noopener');
+    ouvrir(p);
   };
 
-  if (!data) return null;
+  if (!data) return <Chargement erreur={erreur} onRetry={load} quoi="LinkedIn" />;
   const today = new Date().toISOString().slice(0, 10);
   const doneToday = data.invites.filter((p) => (p.linkedin_invite_at || '').startsWith(today)).length;
   const left = Math.max(0, data.objectif - doneToday);
@@ -49,18 +56,18 @@ export default function LinkedIn({ rules, notify, refresh }) {
         </p>
       </div>
 
-      <div className="notice info">{doneToday} invitation(s) envoyée(s) aujourd'hui · {left > 0 ? `encore ${left} pour l'objectif` : 'objectif atteint, à demain'}.</div>
+      <div className="notice info">{doneToday} invitation{doneToday > 1 ? 's' : ''} envoyée{doneToday > 1 ? 's' : ''} aujourd'hui · {left > 0 ? `encore ${left} pour l'objectif` : 'objectif atteint, à demain'}.</div>
 
       <div className="card">
         <p className="eyebrow">À inviter ({data.aInviter.length})</p>
-        {!data.aInviter.length ? <Empty>Aucun profil en attente. Les profils sont cherchés pendant la chasse (avec TAVILY_API_KEY) ; tu peux aussi en coller plus bas.</Empty> : (
+        {!data.aInviter.length ? <Empty>Aucun profil en attente. Les profils sont cherchés pendant la chasse, si la recherche web est branchée ; tu peux aussi en coller plus bas.</Empty> : (
           <table className="t cartes-tel">
             <thead><tr><th>Dirigeant</th><th>Entreprise et activité</th><th>Note d'invitation</th><th /></tr></thead>
             <tbody>
               {data.aInviter.slice(0, Math.max(left, 5)).map((p) => (
                 <tr key={p.id}>
                   <td>
-                    <b>{p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '—'}</b><div className="small">{p.dirigeant?.qualite}</div>
+                    <b>{p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : 'Dirigeant inconnu'}</b><div className="small">{p.dirigeant?.qualite}</div>
                     {RANG[p.linkedin_rang] && <div className="small faint">{RANG[p.linkedin_rang]}</div>}
                     {p.linkedin_douteux && <div className="small" style={{ color: 'var(--amber, #b7791f)' }} title="Le nom du dirigeant n'apparaît pas dans l'adresse du profil">Profil à vérifier avant d'inviter</div>}
                   </td>
@@ -100,7 +107,7 @@ export default function LinkedIn({ rules, notify, refresh }) {
           <div key={p.id} className="mail" style={{ marginBottom: 10 }}>
             <div className="row between"><b>{p.dirigeant?.prenom} {p.dirigeant?.nom} · {p.nom}</b>
               <div className="row">
-                <button className="btn sm primary" onClick={() => { copy(p.linkedin_message, notify, 'Message copié'); window.open(p.linkedin_url, '_blank', 'noopener'); }}>Copier et ouvrir</button>
+                <button className="btn sm primary" onClick={() => { copy(p.linkedin_message, notify, 'Message copié'); ouvrir(p); }}>Copier et ouvrir</button>
                 <button className="btn sm green" onClick={() => mark(p, 'message')}>Envoyé</button>
                 <button className="btn sm" onClick={() => mark(p, 'repondu')}>A répondu</button>
               </div>
@@ -122,7 +129,7 @@ export default function LinkedIn({ rules, notify, refresh }) {
                 <td style={{ width: '45%' }}>
                   <div className="row" style={{ flexWrap: 'nowrap' }}>
                     <input placeholder="https://www.linkedin.com/in/…" value={urls[p.id] || ''} onChange={(e) => setUrls({ ...urls, [p.id]: e.target.value })} />
-                    <button className="btn sm" disabled={!/linkedin\.com\/in\//.test(urls[p.id] || '')} onClick={() => mark(p, null, { url: urls[p.id] })}>OK</button>
+                    <button className="btn sm" disabled={!profilLinkedin(urls[p.id])} onClick={() => mark(p, null, { url: urls[p.id] })}>OK</button>
                     <button className="btn sm ghost" onClick={() => mark(p, 'introuvable')}>✕</button>
                   </div>
                 </td>

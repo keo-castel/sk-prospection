@@ -1,0 +1,88 @@
+/* Gestion et pages publiques (devis, factures) : ce qui s'ajoute à styles.css. */
+.encadre { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.encadre p { margin: 0; line-height: 1.55; }
+.gestion .check, .public-sign .check, .dialogue .check { align-items: flex-start; line-height: 1.45; }
+.gestion .check input, .public-sign .check input, .dialogue .check input { margin-top: 2px; flex: none; }
+.doc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.gestion .btn.ghost.danger, .dialogue .btn.danger { color: var(--red); }
+.dialogue .btn.danger { border-color: var(--red); }
+.gestion .card.stack > .btn { align-self: flex-start; }
+.dialogue h2:focus { outline: none; }
+.public-sign > .btn { justify-content: center; }
+.aligne-bas { align-items: flex-end; }
+.filtres { margin: 10px 0; }
+.filtres select { width: auto; min-width: 96px; }
+.t .droite { text-align: right; white-space: nowrap; }
+.t tr.total td { border-bottom: 0; padding-top: 14px; }
+.seuil { display: flex; flex-direction: column; gap: 6px; }
+.seuil p { margin: 0; line-height: 1.5; }
+.bar.ok > div { background: var(--green); }
+.bar.proche > div { background: var(--amber); }
+.bar.depasse > div { background: var(--red); }
+
+/* Fenêtre de confirmation */
+.dialogue { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; background: var(--surface); color: var(--cream); border: 1px solid var(--copper); border-radius: 14px; padding: 22px; }
+.dialogue::backdrop { background: rgba(4, 5, 8, 0.7); }
+.dialogue-texte { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.dialogue-details { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+
+/* Document : ajouts */
+.d-totaux p.d-tva { display: block; text-align: right; }
+.d-totaux p.d-net { border-top: 1px solid #d9d0c3; padding-top: 8px; }
+.d-notes { white-space: pre-line; }
+.paper .d-paid { display: table; }
+.d-paid.d-annulee { border-color: #a3493c; color: #a3493c; }
+.d-annexe { margin-top: 30px; border-top: 2px solid #c99272; break-before: page; }
+.d-annexe .d-article p { text-align: left; }
+
+/* Lien vers la signature, au téléphone seulement */
+.aller-signer { display: none; }
+.public-option { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.public-option p { margin: 8px 0 0; }
+
+@media (max-width: 640px) {
+  /* Au moins 44 px pour le pouce. */
+  .gestion .btn, .gestion .chip, .gestion .btn.sm, .public-wrap .btn, .public-wrap .btn.sm, .dialogue .btn { min-height: 44px; }
+  .gestion input:not([type='checkbox']), .gestion select, .dialogue input:not([type='checkbox']), .dialogue select, .public-wrap input:not([type='checkbox']) { min-height: 44px; }
+  .gestion .check, .public-sign .check, .dialogue .check { min-height: 44px; align-items: center; }
+  .gestion .check input, .public-sign .check input, .dialogue .check input { margin-top: 0; }
+  .doc-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .doc-actions .btn { justify-content: center; white-space: normal; text-align: center; }
+  .doc-actions .btn.primary, .doc-actions .btn.green { grid-column: 1 / -1; }
+  .doc-actions .btn.ghost { border-color: var(--line); }
+  .dialogue { padding: 18px 16px; }
+  .dialogue-boutons { display: grid; }
+  .dialogue-boutons .btn { justify-content: center; white-space: normal; }
+  .aligne-bas > .f { width: 100%; }
+
+  /* Lignes d'un devis : désignation, puis quantité et prix, puis facturation et qui la réalise. */
+  table.lignes-devis thead { display: none; }
+  table.lignes-devis, table.lignes-devis tbody { display: block; width: 100%; }
+  table.lignes-devis tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--line-2); }
+  table.lignes-devis td { display: block; padding: 0; border: 0; min-width: 0; }
+  table.lignes-devis td select { padding-left: 8px; padding-right: 2px; }
+  table.lignes-devis td.l-nom { grid-column: 1 / -1; }
+  table.lignes-devis td.l-suppr { grid-column: 1 / -1; }
+  table.lignes-devis:not(.a-deux) td.l-mode { grid-column: 1 / -1; }
+  table.lignes-devis td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); margin-bottom: 4px; }
+  table.lignes-devis td.l-suppr .btn { width: 100%; justify-content: center; border-color: var(--line); }
+  table.lignes-devis td.l-suppr .btn::after { content: 'Supprimer la ligne'; }
+  table.lignes-devis tr:hover td { background: none; }
+  table.cartes-tel .droite { text-align: left; }
+  .cartes-tel tr.total td { display: inline-block; margin-right: 12px; }
+
+  .aller-signer { display: block; position: sticky; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 5; }
+  .aller-signer .btn { width: 100%; justify-content: center; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6); }
+  .public-sign { padding: 18px 14px; scroll-margin-top: 8px; }
+}
+
+/* Impression et PDF : fond blanc partout (marges et bas de page compris), titres lisibles, pas de coupure au milieu d'une signature. */
+@media print {
+  :root { color-scheme: light !important; }
+  html, body { background: #fff !important; }
+  .public-h2 { color: #8f5e3f; margin-top: 0; }
+  .paper { background: #fff; }
+  .d-sigs, .d-table tr, .d-totaux, .d-paid { break-inside: avoid; }
+  .d-article h4 { break-after: avoid; }
+  .d-annexe { border-top: 0; margin-top: 0; }
+}

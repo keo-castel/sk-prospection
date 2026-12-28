@@ -100,16 +100,23 @@ export function normalizeCompany(r) {
     departement: s.departement || (s.code_postal || '').slice(0, 2) || null,
     dirigeant: mainDirigeant(r.dirigeants),
     en_liquidation: enLiquidation(r.dirigeants),
+    code_commune: s.commune || null,
+    // Le registre national note les entreprises qui refusent que leurs données servent à la prospection (article R.123-320
+    // du Code de commerce, article 21 du RGPD) : on ne les contacte pas.
+    // « P » : diffusion partielle demandée par la personne, ses données ne servent pas non plus à démarcher.
+    opposition_prospection: r.opposition_diffusion_commerciale === true || r.statut_diffusion === 'P',
+    rge: r.complements?.est_rge === true,
     entrepreneur_individuel: !!r.complements?.est_entrepreneur_individuel,
   };
 }
 
 // Recherche paginée (25 résultats par page au plus).
-export async function searchCompanies({ naf = [], zoneParams = {}, tranches = [], page = 1, q = '' }) {
+export async function searchCompanies({ naf = [], zoneParams = {}, tranches = [], page = 1, q = '', rge = false }) {
   const params = new URLSearchParams({ etat_administratif: 'A', per_page: '25', page: String(page) });
   if (q) params.set('q', q);
   if (naf.length) params.set('activite_principale', naf.join(','));
   if (tranches.length) params.set('tranche_effectif_salarie', tranches.join(','));
+  if (rge) params.set('est_rge', 'true');
   for (const [k, v] of Object.entries(zoneParams)) params.set(k, v);
   const data = await throttled(`${API}/search?${params}`);
   return {
@@ -117,6 +124,16 @@ export async function searchCompanies({ naf = [], zoneParams = {}, tranches = []
     totalPages: data.total_pages || 0,
     results: (data.results || []).map(normalizeCompany),
   };
+}
+
+// Ce que dit le registre aujourd'hui : l'entreprise, ou « fermee » si elle a cessé, ou rien si elle est introuvable.
+// Annuaire en panne : l'erreur remonte, on ne conclut rien.
+export async function lireRegistre(siren) {
+  const c = await getCompany(siren);
+  if (c) return { c, fermee: false };
+  const data = await throttled(`${API}/search?${new URLSearchParams({ q: siren, per_page: '5', page: '1' })}`);
+  const r = (data.results || []).find((x) => x.siren === siren);
+  return { c: null, fermee: r?.etat_administratif === 'C' };
 }
 
 // Une entreprise précise, par SIREN ou SIRET.

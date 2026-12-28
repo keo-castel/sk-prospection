@@ -102,7 +102,7 @@ test("Mei → Karim : ce que le client a dit et accepté passe dans le cahier de
 });
 
 test("Awa : analyse d'un compte (sans IA), puis devis brouillon à partir des pistes", async () => {
-  const p2 = await db.addProspect({ nom: "À l'Africaine", ville: 'Le Havre', secteur: 'restaurant', besoins: ['pas_rdv_en_ligne'], statut: 'repondu' });
+  const p2 = await db.addProspect({ nom: "À l'Escargotine", ville: 'Rouen', secteur: 'restaurant', besoins: ['pas_rdv_en_ligne'], statut: 'repondu' });
   await assert.rejects(call('POST', '/comptes', {}), /Choisis un client/);
   const a = await call('POST', '/comptes', { prospect_id: p2.id, notes: 'Restaurant actif sur Instagram, pas de réservation en ligne' });
   assert.equal(a.statut, 'en_cours');

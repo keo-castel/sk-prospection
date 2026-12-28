@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
+import { Chargement } from './ui.jsx';
 import Home from './pages/Home.jsx';
 import Office from './pages/Office.jsx';
 import Hunt from './pages/Hunt.jsx';
@@ -8,6 +9,8 @@ import LinkedIn from './pages/LinkedIn.jsx';
 import Calls from './pages/Calls.jsx';
 import Tracker from './pages/Tracker.jsx';
 import Autopilot from './pages/Autopilot.jsx';
+import Visits from './pages/Visits.jsx';
+import Results from './pages/Results.jsx';
 import Closing from './pages/Closing.jsx';
 import Gestion from './pages/Gestion.jsx';
 import Marche from './pages/Marche.jsx';
@@ -18,7 +21,7 @@ import Com from './pages/Com.jsx';
 import Ines from './pages/Ines.jsx';
 import Settings from './pages/Settings.jsx';
 
-// 17 pages rangées en rubriques : une ligne de rubriques, puis les pages de la rubrique ouverte.
+// 19 pages rangées en rubriques : une ligne de rubriques, puis les pages de la rubrique ouverte.
 // Les identifiants de page restent ceux d'avant (#review, #hunt…) : les liens et go('…') ne changent pas.
 const SECTIONS = [
   { id: 'accueil', label: 'Accueil', pages: [['home', 'Accueil']] },
@@ -30,14 +33,16 @@ const SECTIONS = [
     ['hunt', 'Chasse', (s) => (s?.hunt.running ? '…' : null)],
     ['review', 'À valider', (s) => s?.stats.aValider],
     ['linkedin', 'LinkedIn', (s) => s?.stats.linkedinAInviter],
-    ['calls', 'À appeler', (s) => s?.stats.aAppeler],
-    ['tracker', 'Suivi', (s) => s?.stats.repondus || null],
+    ['calls', 'À appeler', (s, n) => n ?? s?.stats.aAppeler],
+    ['visits', 'À visiter'],
+    ['tracker', 'Suivi', (s) => s?.stats.aTraiter || null],
     ['autopilot', 'Autopilote', (s) => (s?.autopilot.running ? 'ON' : null)],
+    ['results', 'Résultats'],
   ] },
   { id: 'ventes', label: 'Ventes', pages: [
-    ['appels', 'Appels', (s) => (s?.appels ? (s.appels.sansBrief + s.appels.aAnalyser) || null : null)],
+    ['appels', 'Rendez-vous', (s) => (s?.appels ? (s.appels.sansBrief + s.appels.aAnalyser) || null : null)],
     ['comptes', 'Comptes'],
-    ['closing', 'Closing'],
+    ['closing', 'Arguments'],
   ] },
   { id: 'clients', label: 'Clients', pages: [
     ['gestion', 'Gestion'],
@@ -48,21 +53,27 @@ const SECTIONS = [
     ['marche', 'Marché'],
   ] },
 ];
-const PAGES = { home: Home, office: Office, ines: Ines, hunt: Hunt, review: Review, linkedin: LinkedIn, calls: Calls, tracker: Tracker, autopilot: Autopilot, appels: Appels, comptes: Comptes, closing: Closing, gestion: Gestion, projets: Projets, com: Com, marche: Marche, settings: Settings };
+const PAGES = { home: Home, office: Office, ines: Ines, hunt: Hunt, review: Review, linkedin: LinkedIn, calls: Calls, visits: Visits, tracker: Tracker, autopilot: Autopilot, results: Results, appels: Appels, comptes: Comptes, closing: Closing, gestion: Gestion, projets: Projets, com: Com, marche: Marche, settings: Settings };
 const sectionOf = (page) => SECTIONS.find((sec) => sec.pages.some(([id]) => id === page)) || null;
-// #prospection (rubrique) ouvre sa première page ; un identifiant inconnu ramène à l'accueil.
-const pageFromHash = () => {
-  const h = location.hash.slice(1);
-  if (PAGES[h]) return h;
-  return SECTIONS.find((sec) => sec.id === h)?.pages[0][0] || 'home';
+// L'adresse dit où l'on est : #tracker, ou #tracker/<fiche> pour une fiche ouverte. #prospection (rubrique) ouvre sa
+// première page ; un identifiant inconnu ramène à l'accueil.
+const lireAdresse = () => {
+  const [h, ...reste] = location.hash.slice(1).split('/');
+  if (PAGES[h]) { let detail = null; try { detail = decodeURIComponent(reste.join('/')) || null; } catch { /* adresse abîmée */ } return { page: h, detail }; }
+  return { page: SECTIONS.find((sec) => sec.id === h)?.pages[0][0] || 'home', detail: null };
 };
+const ecrireAdresse = ({ page, detail }) => `#${page}${detail ? `/${encodeURIComponent(detail)}` : ''}`;
 // Dernière page ouverte dans chaque rubrique (on y revient en cliquant la rubrique).
 const DERNIERES = 'qg-dernieres-pages';
 const lireDernieres = () => { try { return JSON.parse(sessionStorage.getItem(DERNIERES)) || {}; } catch { return {}; } };
 const vide = (b) => b === null || b === undefined || b === 0 || b === false || b === '';
 
 export default function App({ user, onLogout }) {
-  const [tab, setTab] = useState(pageFromHash);
+  const [{ page: tab, detail }, setRoute] = useState(lireAdresse);
+  // Taille réelle de la liste d'appels, dès qu'une page l'a lue ; au bout d'une demi-heure, on revient au compte du statut.
+  const [nbAppels, setNb] = useState(null);
+  const perime = useRef(null);
+  const setNbAppels = useCallback((n) => { setNb(n); clearTimeout(perime.current); perime.current = setTimeout(() => setNb(null), 1800_000); }, []);
   const [dernieres, setDernieres] = useState(lireDernieres);
   const [status, setStatus] = useState(null);
   const [rules, setRules] = useState(null);
@@ -76,26 +87,33 @@ export default function App({ user, onLogout }) {
   }, []);
 
   const [apiError, setApiError] = useState(null);
-  const refresh = useCallback(() => api.get('/status').then((s) => { setStatus(s); setApiError(null); }).catch((e) => setApiError(e.message)), []);
+  const refresh = useCallback(() => api.get('/status').then((s) => { setStatus(s); setApiError(null); }).catch(setApiError), []);
+  const lireRegles = useCallback(() => api.get('/rules').then((r) => { setRules(r); setApiError(null); }).catch(setApiError), []);
 
   useEffect(() => {
-    api.get('/rules').then(setRules).catch((e) => setApiError(e.message));
+    lireRegles();
     refresh();
     // Onglet caché : on n'interroge plus le serveur (chaque appel consomme du quota) ; on rattrape au retour.
     const t = setInterval(() => { if (!document.hidden) refresh(); }, 12000);
     const retour = () => { if (!document.hidden) refresh(); };
     document.addEventListener('visibilitychange', retour);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', retour); };
-  }, [refresh]);
+  }, [refresh, lireRegles]);
 
-  const go = (id) => {
-    const page = PAGES[id] ? id : SECTIONS.find((sec) => sec.id === id)?.pages[0][0] || 'home';
-    setTab(page);
-    history.replaceState(null, '', `#${page}`);
-  };
+  // go('tracker') change de page, go('tracker', id) y ouvre une fiche. Chaque pas est gardé dans l'historique : le bouton
+  // Retour du téléphone revient à l'écran d'avant au lieu de quitter le QG. retour : bouton « ← » d'une page, qui recule
+  // vraiment quand l'écran d'avant est celui visé.
+  const go = useCallback((id, fiche = null, { replace = false, retour = false } = {}) => {
+    const route = { page: PAGES[id] ? id : SECTIONS.find((sec) => sec.id === id)?.pages[0][0] || 'home', detail: fiche };
+    const adresse = ecrireAdresse(route);
+    if (retour && history.state?.avant === adresse) { history.back(); return; }
+    if (location.hash !== adresse) history[replace || retour ? 'replaceState' : 'pushState'](replace || retour ? history.state : { avant: ecrireAdresse(lireAdresse()) }, '', adresse);
+    setRoute((r) => (r.page === route.page && r.detail === route.detail ? r : route));
+    if (!replace && !retour) window.scrollTo(0, 0);
+  }, []);
   // Mémorise la page ouverte dans sa rubrique, quelle que soit la façon d'y arriver (clic, lien, adresse).
   useEffect(() => {
-    if (location.hash.slice(1) !== tab) history.replaceState(null, '', `#${tab}`);
+    if (lireAdresse().page !== tab || !PAGES[location.hash.slice(1).split('/')[0]]) history.replaceState(null, '', `#${tab}`);
     const sec = sectionOf(tab);
     if (!sec) return;
     setDernieres((d) => {
@@ -106,21 +124,22 @@ export default function App({ user, onLogout }) {
     });
   }, [tab]);
   useEffect(() => {
-    const onHash = () => setTab(pageFromHash());
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    const suivre = () => setRoute((r) => { const n = lireAdresse(); return n.page === r.page && n.detail === r.detail ? r : n; });
+    window.addEventListener('hashchange', suivre);
+    window.addEventListener('popstate', suivre);
+    return () => { window.removeEventListener('hashchange', suivre); window.removeEventListener('popstate', suivre); };
   }, []);
   // Sur téléphone, les lignes d'onglets défilent : l'onglet ouvert reste visible.
   useEffect(() => {
     document.querySelectorAll('.nav .on, .subnav .on').forEach((el) => el.scrollIntoView({ block: 'nearest', inline: 'center' }));
-  }, [tab]);
+  }, [tab, !!status]); // eslint-disable-line react-hooks/exhaustive-deps -- les compteurs élargissent la ligne quand ils arrivent
   const section = sectionOf(tab);
   const Page = PAGES[tab] || Home;
-  const ctx = { status, rules, refresh, notify, go };
+  const ctx = { status, rules, refresh, notify, go, detail, setNbAppels };
   const ap = status?.autopilot;
 
   return (
-    <div className="shell">
+    <div className={`shell${rules ? ` page-${tab}${tab === 'tracker' && detail ? ' avec-fiche' : ''}` : ''}`}>
       <header className="topbar">
         <a className="logo" href="#home" onClick={(e) => { e.preventDefault(); go('home'); }}>
           <img src="/sk-mark.png" alt="SK Automation" />
@@ -142,7 +161,7 @@ export default function App({ user, onLogout }) {
       <nav className="nav" aria-label="Rubriques">
         {SECTIONS.map((sec) => {
           const actif = section?.id === sec.id;
-          const alerte = !actif && sec.pages.some(([, , badge]) => !vide(badge?.(status)));
+          const alerte = !actif && sec.pages.some(([, , badge]) => !vide(badge?.(status, nbAppels)));
           return (
             <button key={sec.id} className={actif ? 'on' : ''} aria-current={actif ? 'true' : undefined} onClick={() => go(dernieres[sec.id] || sec.pages[0][0])}>
               {sec.label}
@@ -154,7 +173,7 @@ export default function App({ user, onLogout }) {
       {section && section.pages.length > 1 && (
         <nav className="subnav" aria-label={`Pages : ${section.label}`}>
           {section.pages.map(([id, label, badge]) => {
-            const b = badge?.(status);
+            const b = badge?.(status, nbAppels);
             return (
               <button key={id} className={tab === id ? 'on' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => go(id)}>
                 {label}
@@ -164,12 +183,10 @@ export default function App({ user, onLogout }) {
           })}
         </nav>
       )}
-      {apiError && <div className="notice" style={{ marginTop: 20 }}>{apiError}</div>}
-      {rules && (
-        <main className="page">
-          <Page {...ctx} />
-        </main>
-      )}
+      {apiError && rules && <div className="notice row between" role="alert" style={{ marginTop: 20 }}><span>{apiError.message}</span><button className="btn sm" onClick={refresh}>Réessayer</button></div>}
+      <main className="page">
+        {rules ? <Page {...ctx} /> : <Chargement erreur={apiError} onRetry={() => Promise.all([lireRegles(), refresh()])} quoi="le QG" />}
+      </main>
       <div className="footer-line">
         <span>BTP · Immobilier · PME</span>
         <span>Sites web · CRM · Automatisations</span>

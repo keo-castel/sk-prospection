@@ -1,14 +1,15 @@
 import React, { useCallback, useState } from 'react';
-import { api, fmtTime } from '../api.js';
+import { api, fmtTime, adresseValide } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
-import { Stat, Spinner } from '../ui.jsx';
+import { Stat, Spinner, Chargement, Technique } from '../ui.jsx';
 
 export default function Autopilot({ notify, refresh, go }) {
   const [st, setSt] = useState(null);
   const [busy, setBusy] = useState(null);
   const [testTo, setTestTo] = useState('');
 
-  const load = useCallback(() => api.get('/autopilot').then(setSt), []);
+  const [erreur, setErreur] = useState(null);
+  const load = useCallback(() => api.get('/autopilot').then((r) => { setSt(r); setErreur(null); }).catch(setErreur), []);
   useRafraichir(load, 10000);
 
   const act = async (key, url, ok, body) => {
@@ -25,7 +26,7 @@ export default function Autopilot({ notify, refresh, go }) {
     }
   };
 
-  if (!st) return null;
+  if (!st) return <Chargement erreur={erreur} onRetry={load} quoi="l'autopilote" />;
   const next = st.nextAt && st.running ? Math.max(0, Math.round((st.nextAt - Date.now()) / 60000)) : null;
 
   return (
@@ -33,15 +34,15 @@ export default function Autopilot({ notify, refresh, go }) {
       <div>
         <h1 className="title">Autopilote</h1>
         <p className="subtitle">
-          Il envoie seul les messages approuvés (les meilleurs scores d'abord) et les relances à J+4 et J+10, depuis ta boîte mail,
+          Il envoie seul les messages approuvés (les plus prometteurs d'abord), puis relance ceux qui ne répondent pas 4 jours et 10 jours après, depuis ta boîte mail,
           aux heures de bureau, avec quelques minutes d'écart entre deux envois. Il lit les réponses et arrête les relances dès qu'un prospect répond.
         </p>
       </div>
 
       {!st.smtp && (
         <div className="notice">
-          Boîte d'envoi non configurée. Dans <span className="mono">.env</span> : <span className="mono">SMTP_HOST</span>, <span className="mono">SMTP_USER</span>, <span className="mono">SMTP_PASS</span> (mot de passe d'application),
-          et pour lire les réponses <span className="mono">IMAP_HOST</span>. Voir le README.
+          La boîte d'envoi n'est pas branchée : aucun e-mail ne part.
+          <Technique>Variables SMTP_HOST, SMTP_USER et SMTP_PASS (mot de passe d'application) ; pour lire les réponses, IMAP_HOST. Dans Netlify pour le site en ligne, dans le fichier .env sur ton ordinateur (voir le README).</Technique>
         </div>
       )}
       {st.pausedReason && <div className="notice">En pause : {st.pausedReason}</div>}
@@ -50,10 +51,15 @@ export default function Autopilot({ notify, refresh, go }) {
         <div className="notice info">
           Deux boîtes : les nouvelles conversations partent de <b>{st.boites.find((b) => b.nouvelles)?.adresse}</b>.
           {' '}Celles commencées avec {st.boites.filter((b) => !b.nouvelles).map((b) => b.adresse).join(', ')} s'y terminent (relances, réponses), et le QG lit les réponses dans les deux.
-          {st.rampeSk ? ` Boîte neuve en montée en charge : ${st.rampeSk.envoyes} e-mail${st.rampeSk.envoyes > 1 ? 's' : ''} sur ${st.rampeSk.plafond} aujourd'hui (+2 par jour d'envoi).` : ''}
+          {st.rampeSk ? ` Boîte neuve, on augmente peu à peu : ${st.rampeSk.envoyes} e-mail${st.rampeSk.envoyes > 1 ? 's' : ''} sur ${st.rampeSk.plafond} aujourd'hui (+2 par jour d'envoi).` : ''}
         </div>
       )}
       {st.lectureKo?.length > 0 && <div className="notice">Le courrier d'une boîte n'a pas pu être lu à la dernière relève : ses relances attendent la prochaine lecture réussie. Le détail est dans le journal.</div>}
+      {st.boitesPause?.map((b) => (
+        <div className="notice" key={b.boite}>
+          La boîte <b>{b.adresse}</b> refuse d'envoyer pour l'instant ({b.motif}). Je réessaie {new Date(b.jusqua).toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' })} : les messages en attente gardent leur place.
+        </div>
+      ))}
 
       <div className="card">
         <div className="row between">
@@ -61,30 +67,30 @@ export default function Autopilot({ notify, refresh, go }) {
             <span className={`dot ${st.running ? 'on' : ''}`} />
             <b>{st.running ? 'En marche' : 'Arrêté'}</b>
             <span className="small">
-              {st.running && (st.inWindow ? (next != null ? `prochain envoi dans ~${next} min` : '') : 'hors heures de bureau : reprise demain matin')}
+              {st.running && (st.inWindow ? (next != null ? `prochain envoi dans environ ${next} min` : '') : 'hors heures de bureau : reprise aux prochaines heures de bureau')}
             </span>
           </div>
           <div className="row">
             <button className="btn" disabled={!!busy || !st.smtp} onClick={() => act('test', '/autopilot/test-email', (r) => `E-mail de test envoyé à ${r.to}`)}>{busy === 'test' ? <Spinner /> : null}Tester la boîte</button>
-            {st.imap && <button className="btn" disabled={!!busy} onClick={() => act('inbox', '/autopilot/inbox', (r) => `${r.replies} réponse(s), ${r.bounces} erreur(s)`)}>{busy === 'inbox' ? <Spinner /> : null}Lire les réponses</button>}
+            {st.imap && <button className="btn" disabled={!!busy} onClick={() => act('inbox', '/autopilot/inbox', (r) => r.replies || r.bounces ? `${r.replies} réponse${r.replies > 1 ? 's' : ''}, ${r.bounces} adresse${r.bounces > 1 ? 's' : ''} en erreur` : 'Aucune nouvelle réponse')}>{busy === 'inbox' ? <Spinner /> : null}Lire les réponses</button>}
             {st.running
-              ? <button className="btn danger" onClick={() => act('stop', '/autopilot/stop', 'Autopilote arrêté')}>Arrêter</button>
-              : <button className="btn primary" disabled={!st.smtp} onClick={() => act('start', '/autopilot/start', 'Autopilote démarré')}>Démarrer</button>}
+              ? <button className="btn danger" disabled={!!busy} onClick={() => confirm('Arrêter l\'autopilote ?\n\nPlus aucun message ni relance ne partira tant que tu ne l\'auras pas redémarré.') && act('stop', '/autopilot/stop', 'Autopilote arrêté')}>{busy === 'stop' ? <Spinner /> : null}Arrêter</button>
+              : <button className="btn primary" disabled={!!busy || !st.smtp} onClick={() => act('start', '/autopilot/start', 'Autopilote démarré')}>{busy === 'start' ? <Spinner /> : null}Démarrer</button>}
           </div>
         </div>
       </div>
 
       <div className="grid g4">
-        <Stat label={`Nouveaux e-mails aujourd'hui (plafond ${st.emailCap})`} value={st.premiersToday ?? st.sentToday} tone="copper" />
-        <Stat label={`Relances aujourd'hui (plafond ${st.relanceCap ?? '—'})`} value={st.relancesToday ?? '—'} />
-        <Stat label={`SMS aujourd'hui (plafond ${st.smsCap})`} value={st.sms ? st.smsToday : '—'} />
-        <Stat label="Réponses lues" value={st.imap ? (st.lastInbox ? fmtTime(st.lastInbox) : '…') : 'IMAP non branché'} />
-        <Stat label="Dernier envoi" value={st.lastAction ? st.lastAction.nom : '—'} />
+        <Stat label={`Nouveaux e-mails aujourd'hui (${st.emailCap} au plus)`} value={st.premiersToday ?? st.sentToday} tone="copper" />
+        <Stat label={`Relances aujourd'hui (${st.relanceCap ?? '?'} au plus)`} value={st.relancesToday ?? 0} />
+        <Stat label={`SMS aujourd'hui (${st.smsCap} au plus)`} value={st.sms ? st.smsToday : 'pas branché'} />
+        <Stat label="Dernière lecture des réponses" value={st.imap ? (st.lastInbox ? fmtTime(st.lastInbox) : 'bientôt') : 'pas branché'} />
+        <Stat label="Dernier envoi" value={st.lastAction ? st.lastAction.nom : 'aucun'} />
       </div>
       {st.file && st.file.enAttente > 0 && (
         <p className="small">
           <b>File d'attente :</b> {st.file.enAttente} message{st.file.enAttente > 1 ? 's' : ''} prêt{st.file.enAttente > 1 ? 's' : ''} à partir, soit environ {st.file.jours} jour{st.file.jours > 1 ? 's' : ''} d'envoi
-          {st.file.parJour < st.emailCap ? ` (à peu près ${st.file.parJour} nouveaux messages par jour, le temps de la montée en charge)` : ''}.
+          {st.file.parJour < st.emailCap ? ` (à peu près ${st.file.parJour} nouveaux messages par jour, le temps que la boîte se fasse connaître)` : ''}.
           {st.file.pleine ? ' La chasse du jour attend que la file redescende sous une semaine.' : ''}
         </p>
       )}
@@ -100,7 +106,7 @@ export default function Autopilot({ notify, refresh, go }) {
           </ol>
           <div className="row">
             <input type="email" placeholder="Adresse donnée par mail-tester.com" value={testTo} onChange={(e) => setTestTo(e.target.value)} aria-label="Adresse de test" style={{ flex: '1 1 240px' }} />
-            <button className="btn" disabled={!!busy || !testTo.includes('@')} onClick={() => act('exemple', '/autopilot/test-email', (r) => `Message de « ${r.nom} » envoyé en exemple à ${r.to}`, { to: testTo.trim(), exemple: true })}>{busy === 'exemple' ? <Spinner /> : null}Envoyer un vrai message</button>
+            <button className="btn" disabled={!!busy || !adresseValide(testTo)} onClick={() => act('exemple', '/autopilot/test-email', (r) => `Message de « ${r.nom} » envoyé en exemple à ${r.to}`, { to: testTo.trim(), exemple: true })}>{busy === 'exemple' ? <Spinner /> : null}Envoyer un vrai message</button>
           </div>
         </div>
       )}

@@ -1,9 +1,11 @@
 // Règles de prospection de SK Automation : besoins détectés, score, messages types, validateur, relances, script d'appel.
 // Tout est déterministe (pas d'IA ici) : l'outil marche même sans clé IA.
 import { secteurById, OFFRES } from './sectors.js';
-import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEntreprise, RAISONS_HORS_ENTREPRISE } from './adresses.js';
+import { adresseValide, adresseGenerique, estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEntreprise, adresseRessemble, RAISONS_HORS_ENTREPRISE } from './adresses.js';
+import { adresseWeb, domainesCites, domainesEtrangers } from '../partage/liens.js';
 import { dirigeantSur } from './sirene.js';
 import { siteDouteux } from './correspondance.js';
+import { SOURCES_PUBLIQUES } from './annuaires.js';
 
 // ---------- Besoins ----------
 // poids : importance dans le score. mention : le besoin peut servir d'accroche dans le premier message.
@@ -110,6 +112,21 @@ export function signature(sender = DEFAULT_SENDER) {
 
 export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
 
+// D'où vient l'adresse, quand elle sort d'une liste publique : dit une fois, juste après la phrase de désinscription.
+// L'information est due à la personne (RGPD, article 14), et une source connue rassure.
+const MENTION_SITE = 'Votre adresse figure sur votre site internet.';
+const MENTIONS = [...new Set([...Object.values(SOURCES_PUBLIQUES).map((x) => x.mention), 'Votre adresse figure dans la liste publique des entreprises RGE.', MENTION_SITE])];
+export function mentionSource(corps, p) {
+  if (typeof corps !== 'string') return corps;
+  // Adresse au nom d'une personne, lue sur le site : on le dit aussi. Une adresse contact@ n'est pas une donnée personnelle.
+  const mention = SOURCES_PUBLIQUES[p?.sources_contact?.[String(p?.email || '').toLowerCase()]]?.mention
+    || (p?.email_source === 'site' && p.email && !adresseGenerique(p.email) ? MENTION_SITE : null);
+  let t = corps;
+  for (const m of MENTIONS) if (m !== mention) t = t.replace(` ${m}`, '');
+  if (!mention || t.includes(mention) || !t.includes(OPT_OUT)) return t;
+  return t.replace(OPT_OUT, `${OPT_OUT} ${mention}`);
+}
+
 // Message pas encore parti dont la signature n'est plus celle de Réglages (écrit avant que tu renseignes ton nom, ou
 // avant un changement de téléphone ou de site) : on remet le bloc de signature à jour, sans toucher au reste.
 // Seulement le bloc produit par le QG (« Bonne journée, » suivi de la phrase de désinscription) : une signature
@@ -122,6 +139,25 @@ export function resigner(corps, sender = DEFAULT_SENDER) {
   const bloc = `Bonne journée,\n${signature(sender)}`;
   if (paras[i] === bloc) return corps;
   paras[i] = bloc;
+  return paras.join('\n\n');
+}
+
+// Question finale d'un premier e-mail : proposer un aperçu, facile à accepter, plutôt qu'un rendez-vous téléphonique.
+// Les messages rédigés avant ce choix demandent encore « 15 minutes au téléphone » : leur question est remplacée au
+// moment de partir, sans repayer l'IA. Le reste du message (l'accroche, le constat, la solution) ne bouge pas.
+export const QUESTION_APERCU = 'Voulez-vous que je vous envoie un aperçu de ce que cela donnerait pour vous, sans engagement ?';
+const DEMANDE_APPEL = /\b(?:10|15|20|30|dix|quinze|vingt|trente) (?:petites )?min(?:utes)?\b|au t[ée]l[ée]phone|\b(?:bref|court|petit|rapide)? ?(?:[ée]change|appel|cr[ée]neau|rendez-vous)\b|en (?:parler|discuter|[ée]changer)/i;
+export function proposerApercu(corps) {
+  if (typeof corps !== 'string') return corps;
+  const paras = corps.split(/\n\s*\n/);
+  const i = paras.findIndex((x) => x.startsWith('Bonne journée,'));
+  if (i < 2) return corps;
+  const para = paras[i - 1].trim();
+  // Seule la dernière phrase change, et seulement si elle demande un appel (« Seriez-vous disponible… ? », « je vous propose… »).
+  const phrases = para.match(/[^.?!]+[.?!]+/g) || [];
+  const question = (phrases.at(-1) || '').trim();
+  if (!(question.endsWith('?') || /je vous propose/i.test(question)) || !para.endsWith(question) || /aper[çc]u|maquette/i.test(para) || !DEMANDE_APPEL.test(question)) return corps;
+  paras[i - 1] = [para.slice(0, -question.length).trim(), QUESTION_APERCU].filter(Boolean).join(' ');
   return paras.join('\n\n');
 }
 
@@ -173,9 +209,14 @@ export function buildMessage(p, sender = DEFAULT_SENDER) {
 export const RELANCE_JOURS = [4, 10]; // J+4 puis J+10 après le premier envoi
 export const STOP_APRES_JOURS = 17;
 
-export function relanceText(p, n, sender = DEFAULT_SENDER) {
-  const textes = [
-    `Je me permets de revenir vers vous au sujet de mon message de la semaine dernière. Avez-vous eu le temps d'y jeter un œil ?\n\nSi vous voulez, je vous prépare un aperçu de ce que cela donnerait pour vous : il suffit de répondre « oui » à cet e-mail.`,
+// lien : adresse de l'aperçu préparé pour cette entreprise (server/apercu.js). Sans lien, on propose de le préparer.
+export function relanceText(p, n, sender = DEFAULT_SENDER, { lien = null } = {}) {
+  const le = p.date_envoi ? ` du ${new Date(p.date_envoi).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', timeZone: 'Europe/Paris' })}` : '';
+  const textes = lien ? [
+    `Je me permets de revenir vers vous au sujet de mon message${le}.\n\nPlutôt que de longues explications, j'ai préparé une page qui montre ce que cela donnerait pour ${p.nom}. Vous pouvez la regarder et l'essayer sur votre téléphone, sans rien installer :\n${lien}\n\nDites-moi ce que vous en pensez, même en deux mots : il suffit de répondre à cet e-mail.`,
+    `Dernier petit message de ma part : si le moment n'est pas le bon, aucun souci, je ne vous relancerai plus.\n\nL'aperçu préparé pour ${p.nom} reste en ligne si vous voulez y jeter un œil :\n${lien}\n\nEt si le sujet vous intéresse plus tard, il vous suffit de répondre à cet e-mail.`,
+  ] : [
+    `Je me permets de revenir vers vous au sujet de mon message${le}. Avez-vous eu le temps d'y jeter un œil ?\n\nSi vous voulez, je vous prépare un aperçu de ce que cela donnerait pour vous : il suffit de répondre « oui » à cet e-mail.`,
     `Dernier petit message de ma part : si le moment n'est pas le bon, aucun souci, je ne vous relancerai plus.\n\nEt si le sujet vous intéresse plus tard, il vous suffit de répondre à cet e-mail.`,
   ];
   return [salutation(p), textes[Math.min(n, textes.length) - 1], `Bonne journée,\n${signature(sender)}`].join('\n\n');
@@ -187,9 +228,18 @@ function joursDepuisDerniereRelance(p, now) {
   return d ? (now - new Date(d)) / 86400000 : Infinity;
 }
 
+// Un « mon message du 22 décembre » relancé des mois plus tard n'a plus de sens : passé 30 jours sans relance (boîte
+// arrêtée, longue pause), on n'insiste pas, la conversation passe en fin de séquence. Une absence annoncée ne compte pas.
+export const RELANCE_PERIMEE_JOURS = 30;
+const dernierMessage = (p) => Math.max(new Date(p.date_envoi || 0).getTime(), ...(p.relances || []).map((r) => new Date(r.date).getTime() || 0));
+const reprise = (p) => new Date(p.pas_avant || 0).getTime();
+export function relancePerimee(p, now = new Date()) {
+  return ['envoye', 'relance'].includes(p.statut) && !!p.date_envoi && !p.a_repondu && (p.relances || []).length < RELANCE_JOURS.length
+    && now - Math.max(dernierMessage(p), reprise(p)) > RELANCE_PERIMEE_JOURS * 86400000;
+}
 export function relanceDue(p, now = new Date()) {
   // relance_suspendue : le site trouvé n'était sans doute pas celui de l'entreprise, tu dois trancher sur la fiche.
-  if (!['envoye', 'relance'].includes(p.statut) || !p.date_envoi || p.a_repondu || p.relance_suspendue) return 0;
+  if (!['envoye', 'relance'].includes(p.statut) || !p.date_envoi || p.a_repondu || p.relance_suspendue || relancePerimee(p, now)) return 0;
   const n = (p.relances || []).length;
   if (n >= RELANCE_JOURS.length) return 0;
   const jours = (now - new Date(p.date_envoi)) / 86400000;
@@ -203,6 +253,8 @@ export function relanceDue(p, now = new Date()) {
 export function doitStopper(p, now = new Date()) {
   return ['envoye', 'relance'].includes(p.statut) && !p.a_repondu && (p.relances || []).length >= RELANCE_JOURS.length
     && (now - new Date(p.date_envoi)) / 86400000 >= STOP_APRES_JOURS
+    // Absent annoncé après la dernière relance : on lui laisse le temps de répondre à son retour.
+    && (now - reprise(p)) / 86400000 >= STOP_APRES_JOURS - RELANCE_JOURS.at(-1)
     && joursDepuisDerniereRelance(p, now) >= STOP_APRES_JOURS - RELANCE_JOURS.at(-1);
 }
 
@@ -212,19 +264,27 @@ export function doitStopper(p, now = new Date()) {
 // Trois cas : déjà écrit sans réponse (fin de séquence ou autre), e-mail revenu, jamais contacté.
 const siteAffichable = (site) => (/\./.test(site || '') ? String(site).replace(/^https?:\/\//, '').replace(/\/$/, '') : '');
 
-export function callScript(p, sender = DEFAULT_SENDER) {
+// lien : son aperçu est prêt à être envoyé pendant l'appel (SMS ou e-mail).
+export function callScript(p, sender = DEFAULT_SENDER, { lien = null } = {}) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const d = dirigeantSur(p.dirigeant);
-  const qui = d ? `${d.prenom} ${d.nom}` : 'le ou la responsable';
+  const qui = p.demande_site?.nom || (d ? `${d.prenom} ${d.nom}` : 'le ou la responsable');
   const moi = (sender.appelant || sender.nom || '').trim().split(/\s+/)[0] || '[ton prénom]';
   const ou = sender.base ? `, on est basés à ${sender.base}` : '';
   const site = siteAffichable(sender.site);
   const constat = CONSTATS[b] ? CONSTATS[b](p, v).replace(/^J'ai consulté/, "J'ai regardé") : `J'ai regardé ce que ${p.nom} montre en ligne, et je pense qu'il y a des choses simples à améliorer.`;
   const revenu = !!(p.bounce || p.adresse_hors);
   const ecrit = !!(p.fin_sequence || p.date_envoi);
-  const cas = revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
+  const rappel = p.rappel_demande; const vu = p.apercu?.premiere_vue; const joint = (p.appels || []).some((a) => a.resultat === 'rappeler');
+  const site_ = p.demande_site && !(p.appels || []).some((a) => a.date > p.demande_site.date && a.resultat !== 'injoignable') ? p.demande_site : null;
+  const cas = site_ ? 'site' : rappel ? 'demande' : joint ? 'suite' : p.a_repondu ? 'repondu' : vu ? 'vu' : revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
   const ouverture = {
+    site: `« Vous nous avez laissé une demande sur notre site${site_?.besoin ? ` (« ${site_.besoin} »)` : ''}, merci. C'est un bon moment pour en parler ? »\nPuis : « Racontez-moi ce qui vous a donné envie de nous écrire. » et l'écouter jusqu'au bout.${site_?.message ? `\nSon message : « ${site_.message} »` : ''}`,
+    demande: `« Vous avez demandé à être rappelé après avoir regardé l'aperçu qu'on a préparé pour ${p.nom}. C'est un bon moment ? »\nPuis : « Qu'est-ce qui vous a plu, et qu'est-ce que vous changeriez ? »`,
+    suite: `« On s'était parlé il y a quelques jours et vous m'aviez dit de vous rappeler. C'est un bon moment ? »`,
+    repondu: `« Vous avez répondu à notre e-mail au sujet de votre site, merci. Je préférais vous appeler, c'est plus simple de vive voix : c'est un bon moment ? »`,
+    vu: `« On vous a envoyé une page qui montre ce que donnerait votre site. Vous avez eu le temps d'y jeter un œil ? »\n• Oui → « Qu'est-ce que vous en avez pensé ? » puis l'écouter jusqu'au bout.\n• Non → « Pas de souci, je vous la renvoie pendant qu'on parle, elle s'ouvre sur le téléphone. »`,
     ecrit: `« Je vous ai écrit${p.fin_sequence ? ' il y a quelques semaines' : ' récemment'}${p.objet ? ` (« ${p.objet} »)` : ''} au sujet de votre site. Je me permets d'appeler pour en parler de vive voix, ça prend deux minutes : c'est un bon moment ? »`,
     revenu: `« J'ai essayé de vous écrire au sujet de votre site, mais mon e-mail m'est revenu : l'adresse ne doit plus fonctionner. Du coup je vous appelle directement, ça prend deux minutes : c'est un bon moment ? »`,
     froid: `« On fait des sites et des outils pour les entreprises de ${v.metier} du coin. Je ne vous appelle pas pour vous vendre quelque chose au téléphone : j'ai regardé ${p.nom} en ligne et j'ai remarqué un point précis. Je peux vous le dire en deux minutes ? »`,
@@ -234,10 +294,12 @@ export function callScript(p, sender = DEFAULT_SENDER) {
     `1. Présentation (15 s)\n« Bonjour, ${moi}, de ${sender.societe}${ou}. Je souhaiterais parler à ${qui}, s'il vous plaît. »\nPuis, avec la bonne personne :\n${ouverture}`,
     `2. Ce que j'ai vu\n« ${constat} »`,
     `3. Deux questions\n• Aujourd'hui, comment vos nouveaux clients vous trouvent-ils ?\n• Qu'est-ce qui vous prend le plus de temps chaque semaine, à côté de votre métier ?`,
-    `4. Proposition\n« Je peux passer vous montrer ce que ça donnerait chez vous, 10 minutes, sans engagement. Ou je vous l'envoie par écrit avec des captures, comme vous préférez. Plutôt mardi ou jeudi ? »`,
+    lien
+      ? `4. Proposition\n« J'ai préparé une page qui montre ce que ça donnerait pour ${p.nom}. Je vous l'envoie tout de suite, par SMS ou par e-mail ? » → bouton « Envoyer l'aperçu », pendant l'appel.\n« Vous la regardez tranquillement, et on en reparle dix minutes. Plutôt mardi ou jeudi ? »`
+      : `4. Proposition\n« Je peux passer vous montrer ce que ça donnerait chez vous, 10 minutes, sans engagement. Ou je vous l'envoie par écrit avec des captures, comme vous préférez. Plutôt mardi ou jeudi ? »`,
     `5. S'il se méfie (« c'est une arnaque ? », « où avez-vous eu mon numéro ? »)\n« Je comprends, vous devez recevoir beaucoup d'appels de ce genre. Votre numéro est sur votre fiche publique. ${site ? `Vous pouvez regarder qui on est sur ${site}, ` : 'On est une vraie entreprise, immatriculée, '}et je ne vous demanderai jamais de payer quoi que ce soit au téléphone : tout passe par un devis écrit. »`,
     `6. S'il demande le prix\n« Ça dépend vraiment de ce dont vous avez besoin. Je préfère vous montrer d'abord, puis vous envoyer un devis écrit. Rien n'est à payer avant signature. »`,
-    cas === 'froid' || cas === 'revenu'
+    ['froid', 'revenu', 'vu'].includes(cas)
       ? `7. Si « pas le temps » / « pas intéressé »\n« Pas de souci. Je peux vous envoyer un message de 5 lignes, pour que vous le lisiez quand vous aurez un moment ? » → noter l'adresse e-mail (ou le portable pour un SMS).`
       : `7. Si « pas le temps » / « pas intéressé »\n« Je comprends, je ne vous relancerai pas. Si le sujet revient plus tard, il vous suffit de répondre à mon e-mail. » → « Pas intéressé ».`,
   ].join('\n\n');
@@ -263,7 +325,7 @@ const MOTS_COURANTS = new Set(('sarl sas sasu eurl sci scp selarl selas snc scop
 const motsDe = (s) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 
 // Par quels mots un message peut-il nommer l'entreprise ? Son nom d'usage, sa raison sociale ou le nom de son site
-// (« BETA » pour beta-ingenierie.fr) : on cite souvent la marque, rarement la raison sociale entière.
+// (« BETA » pour beta-ingenierie-exemple.fr) : on cite souvent la marque, rarement la raison sociale entière.
 export function motsDuNom(p) {
   let hote = p.audit?.domain || '';
   if (!hote) { try { hote = new URL(p.site).hostname; } catch { /* pas de site */ } }
@@ -271,14 +333,14 @@ export function motsDuNom(p) {
   const marque = parties.length >= 2 ? parties[parties.length - 2] : parties[0];
   const mots = [...motsDe(p.nom), ...motsDe(p.raison_sociale), ...motsDe(marque).filter((m) => m.length >= 4)];
   const utiles = [...new Set(mots.filter((m) => m.length >= 3 && !MOTS_COURANTS.has(m)))];
-  // Nom fait de mots courants ou d'un sigle (« A.n.i. ») : faute de mieux, le premier mot du nom tel quel.
+  // Nom fait de mots courants ou d'un sigle (« Q.z.i. ») : faute de mieux, le premier mot du nom tel quel.
   return utiles.length ? utiles : [norm(p.nom).trim().split(' ')[0]].filter(Boolean);
 }
 const citeMot = (texte, mot) => new RegExp(`(?<![a-z0-9])${mot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(texte);
 
 // Contrôles que tu peux lever en approuvant « quand même » : ils portent sur le style. Les autres protègent l'envoi
 // lui-même (adresse, liste d'opposition, désinscription, champ oublié, signature) et ne se lèvent jamais.
-export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'prudence', 'domaine_email']);
+export const DEROGEABLES = new Set(['objet', 'longueur', 'vouvoiement', 'nom', 'spam', 'liens', 'lien_etranger', 'prudence', 'domaine_email']);
 
 // Le détail cité vient-il vraiment du site ? (au moins 60 % de ses mots significatifs s'y retrouvent)
 export function groundedIn(detail, text) {
@@ -289,6 +351,29 @@ export function groundedIn(detail, text) {
   return toks.filter((t) => hay.includes(t)).length / toks.length >= 0.6;
 }
 
+// Adresse à laquelle on peut écrire : ni revenue en erreur, ni étrangère à l'entreprise. rdv_revenu : celle d'où est revenue
+// une confirmation de RDV (à part de « bounce », qui ne parle que des e-mails de prospection et peut arrêter l'autopilote).
+export const adresseSure = (p) => (p.email && !p.bounce && !p.adresse_hors && p.email.toLowerCase() !== p.rdv_revenu ? p.email : '');
+
+// Demande laissée sur notre site, à laquelle personne n'a encore donné suite (ni appel, ni visite, ni e-mail).
+export const demandeOuverte = (p) => {
+  const d = p?.demande_site;
+  if (!d) return false;
+  const apres = (x) => !!x && x > d.date;
+  return !apres(p.suite_le) && ![...(p.appels || []).filter((a) => a.resultat !== 'mauvais_numero'), ...(p.visites || [])].some((x) => apres(x.date));
+};
+
+// Écartées seulement parce qu'on n'a pas pu les joindre : on peut encore aller les voir.
+export const ECARTS_SANS_CONTACT = /^(Aucun e-mail ni téléphone|Mauvais numéro|Injoignable)/;
+
+export { adresseValide };
+
+// Adresses web citées qui ne sont ni à l'entreprise ni à nous. Le texte est rédigé à partir du site du prospect : une
+// adresse glissée là pour être recopiée ne doit pas partir sous notre nom. Permis : son site, son domaine e-mail, le
+// nôtre, et un nom d'entreprise qui est lui-même une adresse (« renov.fr »).
+const hoteDe = (u) => { const a = adresseWeb(u); return a ? new URL(a).hostname : ''; };
+const adressesEtrangeres = (texte, p, sender) => domainesEtrangers(texte, [p.audit?.domain, hoteDe(p.site), String(p.email || '').split('@')[1],
+  hoteDe(sender?.site), String(sender?.email || '').split('@')[1], ...domainesCites(`${p.nom || ''} ${p.raison_sociale || ''}`)]);
 export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, opposition = [] } = {}) {
   const checks = [];
   const add = (id, ok, label, severity = 'error') => checks.push({ id, ok: !!ok, label, severity });
@@ -297,6 +382,7 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   const n = words(body);
 
   add('destinataire', !!p.email, p.email ? `Destinataire : ${p.email}` : 'Aucune adresse e-mail (passer en « À appeler » ou en saisir une)');
+  if (p.email && !adresseValide(p.email)) add('adresse_forme', false, `« ${p.email} » n'est pas une adresse e-mail complète : corrige-la (exemple : contact@entreprise.fr)`);
   const domaine = (p.email || '').split('@')[1];
   add('opposition', !opposition.some((o) => o === p.email || o === domaine), "Adresse absente de la liste d'opposition");
   if (p.email) {
@@ -311,6 +397,13 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
     // Adresse trouvée sur le site mais sur un autre domaine que celui du site : souvent une autre agence du groupe, un
     // partenaire ou un tiers. Deux des quatre premiers e-mails revenus étaient dans ce cas. Bloque l'envoi tant que tu
     // n'as pas confirmé (« Approuver quand même ») ou corrigé l'adresse ; une adresse saisie à la main passe.
+    // Boîte gratuite (gmail…) sans rapport visible avec l'entreprise : relecture avant l'envoi, jamais d'approbation seule.
+    if (p.email_source === 'site' && FREE_MAIL.test(p.email) && !hors) {
+      const sienne = adresseRessemble(p.email, p);
+      add('adresse_gratuite', sienne, sienne
+        ? "Adresse de messagerie au nom de l'entreprise ou de son dirigeant"
+        : `${p.email}, trouvée sur le site, ne rappelle ni l'entreprise ni son dirigeant : vérifie que c'est bien la sienne`, 'warning');
+    }
     const siteDomaine = p.audit?.domain || (() => { try { return new URL(p.site).hostname.replace(/^www\./, ''); } catch { return null; } })();
     if (p.email_source === 'site' && siteDomaine && !FREE_MAIL.test(p.email) && !estPrestataire(p.email) && !hors) {
       add('domaine_email', memeEntreprise(p.email, siteDomaine), memeEntreprise(p.email, siteDomaine)
@@ -336,10 +429,16 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   const dir = dirigeantSur(p.dirigeant);
   add('nom', motsDuNom(p).some((m) => citeMot(texte, m)) || (dir?.nom && texte.includes(norm(dir.nom))), "Le nom de l'entreprise ou du dirigeant est cité");
   add('signature', !!sender.nom && body.includes(sender.nom), sender.nom ? `Signature (${sender.nom})` : 'Signature : renseigne ton nom dans Réglages');
+  // Refus noté au registre national : jamais de message automatique. Reste possible à la main si c'est elle qui t'a contacté.
+  if (p.opposition_prospection) add('registre', false, "Cette entreprise refuse la prospection (registre national) : n'écris que si c'est elle qui t'a contacté", 'warning');
   add('optout', /stop|ne (?:plus )?(?:vous )?(?:recevoir|écrire|écrirai)|désinscri/i.test(body), 'Possibilité de ne plus être contacté (RGPD)');
   add('spam', !SPAM_ERR.test(`${objet} ${body}`), 'Aucune formule de spam (« cliquez ici », « !! »…)');
   add('spam_doux', !SPAM_WARN.test(`${objet} ${body}`), 'Pas de mots qui déclenchent les filtres (gratuit, promo, urgent…)', 'warning');
   add('liens', (body.match(/https?:\/\//g) || []).length <= 1, 'Un lien au plus');
+  const etrangers = adressesEtrangeres(`${objet || ''}\n${body}`, p, sender);
+  add('lien_etranger', !etrangers.length, etrangers.length
+    ? `Adresse web étrangère à l'entreprise dans le message (${etrangers.slice(0, 2).join(', ')}) : à retirer`
+    : "Aucune adresse web étrangère à l'entreprise");
   add('prudence', !(AFFIRMATION_ABSENCE.test(body)), "Pas d'affirmation invérifiable (« vous n'avez pas de site » → « je n'ai pas trouvé »)");
   const chiffres = sansSignature.match(/\d+\s?%|\d{2,}\s?(?:€|euros|clients|visiteurs|demandes)/gi);
   add('chiffres', !chiffres, chiffres ? `Chiffre à vérifier : ${chiffres.slice(0, 2).join(', ')}` : 'Aucun chiffre non vérifié', 'warning');
@@ -363,24 +462,48 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
 }
 
 // ---------- Réponse à un prospect envoyée par Inès ----------
-// Ce qu'Inès peut envoyer seule (après ton délai de veto) : court, vouvoyé, signé, sans champ oublié ni lien, sans prix
-// si tu n'en as pas fixé, et sans jour ni heure précis si tu n'as pas donné tes disponibilités (Réglages).
-// Retourne la liste des problèmes ; vide : envoyable.
+// Ce qu'Inès peut envoyer seule (après ton délai de veto) : court, vouvoyé, signé, sans champ oublié ; aucun montant qui
+// ne figure pas mot pour mot dans tes prix, aucun lien, site, adresse ou numéro autre que les nôtres, aucun engagement
+// (cadeau, remise, accord, garantie, délai), et aucun jour ni heure précis si tu n'as pas donné tes disponibilités
+// (Réglages). Le texte vient d'une IA qui a lu l'e-mail du prospect : il est contrôlé comme s'il pouvait avoir été dicté
+// par lui. Retourne la liste des problèmes ; vide : envoyable.
 const JOUR_HEURE = /(?<![\p{L}])(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|demain)(?![\p{L}])|\b\d{1,2}\s?h(?:\s?\d{2})?\b|\b\d{1,2}:\d{2}\b/iu;
-const PRIX = /\d[\d\s.,]*\s?(?:€|euros?\b|eur\b|ht\b|ttc\b)|€/i;
-export function controleReponse(texte, { prix = {}, disponibilites = '', nom = '' } = {}) {
-  const t = String(texte || '');
+const GRAND_NOMBRE = /\d[\d\s.,]*\d/g;
+const ENGAGEMENT = /(?<![\p{L}])(?:offert\p{L}*|(?:vous|leur) offr\p{L}*|offrons|gratuit\p{L}*|gracieu\p{L}*|cadeau\p{L}*|sans frais|[àa] nos frais|remise|r[ée]duction|rabais|ristourne|geste commercial|promo\p{L}*|rembours\p{L}*|confirm(?:e|ons|é|ée|ées|és)|garanti\p{L}*|(?:je m['’]|nous nous )engage\p{L}*|(?<!sans )engagements?|d['’]accord|accord ferme|(?:nous )?acceptons|j['’]accepte|validons|je valide|contrat\p{L}*|bon de commande|exclusivit[ée]|p[ée]nalit[ée]\p{L}*)(?![\p{L}])/iu;
+const DELAI_PROMIS = /(?<![\p{L}])(?:en|sous|d['’]ici|dans(?: les?)?)\s+(?:moins d['’]?e?\s?)?(?:\d+|une?|deux|trois|quatre|cinq|six|sept|huit|dix|quinze)\s+(?:h|heures?|jours?|semaines?|mois)(?![\p{L}])/iu;
+const DOMAINE = /[\p{L}\d-]{2,}\.[a-z]{2,24}(?![\p{L}])|(?<![\p{L}])point (?:fr|com|net|org|eu|io|co)(?![\p{L}])/iu;
+// lien : l'aperçu de ce prospect, seul lien autorisé dans une réponse automatique. sender : ta signature et ton numéro.
+export function controleReponse(texte, { prix = {}, disponibilites = '', nom = '', lien = '', sender = null } = {}) {
+  const entier = String(texte || '');
+  // L'aperçu exact, seul dans sa phrase : « lien.exemple.com » ou « lien/autre » ne sont pas notre aperçu.
+  const sansLien = lien ? entier.replace(new RegExp(String.raw`(?<![^\s(«])${lien.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[.,;:!?)»]*(?:\s|$))`, 'g'), ' ') : entier;
+  // Ta signature exacte (numéro et site compris) ne compte pas comme un numéro ou un lien ajouté.
+  const lignes = new Set((sender ? signature(sender) : '').split('\n').map((l) => norm(l).trim()).filter(Boolean));
+  const t = sansLien.split('\n').filter((l) => !lignes.has(norm(l).trim())).join('\n');
   const pb = [];
-  const n = words(t);
+  const n = words(sansLien);
   if (n < 20 || n > 140) pb.push(`longueur (${n} mots)`);
   if (TUTOIEMENT.test(t)) pb.push('tutoiement');
   if (PLACEHOLDER.test(t) || /\[[^\]\n]{2,40}\]/.test(t)) pb.push('champ à compléter');
-  if (/https?:\/\/|www\./i.test(t)) pb.push('lien');
+  if (/https?:|www\.|:\/\//i.test(t) || DOMAINE.test(t) || /@/.test(t)) pb.push('lien');
   if (SPAM_ERR.test(t)) pb.push('formule commerciale');
-  if (PRIX.test(t) && !Object.values(prix || {}).some(Boolean)) pb.push('prix');
+  // Numéros : seulement le tien. Retirés ensuite, pour ne pas les prendre pour des montants.
+  const monNumero = String(sender?.telephone || '').replace(/\D/g, '');
+  let reste = t;
+  for (const m of t.match(/(?:\+33\s?(?:\(0\)\s?)?|0)[1-9](?:[\s.-]?\d{2}){4}(?!\d)/g) || []) {
+    if (!monNumero || m.replace(/\(0\)/, '').replace(/\D/g, '').replace(/^33/, '0') !== monNumero) pb.push('numéro de téléphone');
+    reste = reste.replace(m, ' ');
+  }
+  // Montants : seulement tes prix, recopiés mot pour mot (« à partir de », « HT », « par mois » compris) ; pas d'autre
+  // nombre à trois chiffres, pas de pourcentage, pas de prix en toutes lettres.
+  const tarifs = Object.values(prix || {}).map((v) => norm(v).replace(/\s+/g, ' ').trim()).filter((v) => /\d/.test(v)).sort((a, b) => b.length - a.length);
+  const horsTarifs = tarifs.reduce((x, v) => x.replace(new RegExp(String.raw`(?<![\d\p{L}])(?<!\d[\s.,])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\d\p{L}])(?!\s*k)`, 'gu'), ' ; '), norm(reste).replace(/\s+/g, ' '));
+  if (/%|pour cent|€|(?<![\p{L}])(?:euros?|eur|ht|ttc)(?![\p{L}])/iu.test(horsTarifs) || (horsTarifs.match(GRAND_NOMBRE) || []).some((x) => x.replace(/\D/g, '').length >= 3)) pb.push('prix');
+  if (ENGAGEMENT.test(reste)) pb.push('engagement');
+  if (DELAI_PROMIS.test(reste)) pb.push('délai promis');
   if (!String(disponibilites || '').trim() && JOUR_HEURE.test(t)) pb.push('créneau précis');
-  if (nom && !t.includes(nom.split(' ')[0])) pb.push('signature');
-  return pb;
+  if (nom && !entier.includes(nom.split(' ')[0])) pb.push('signature');
+  return [...new Set(pb)];
 }
 
 // ---------- Retours de relecture ----------
@@ -434,7 +557,7 @@ export function buildSms(p, sender = DEFAULT_SENDER) {
   return `${qui}, ${sender.nom || 'SK Automation'} de ${sender.societe} : ${constat}, ${propo}. 15 min pour en parler ? Répondez OUI et je vous appelle. STOP pour ne plus recevoir.`;
 }
 
-export function validateSms(text, p, { opposition = [] } = {}) {
+export function validateSms(text, p, { sender = DEFAULT_SENDER, opposition = [] } = {}) {
   const checks = [];
   const add = (id, ok, label, severity = 'error') => checks.push({ id, ok: !!ok, label, severity });
   const mob = mobileOf(p);
@@ -445,6 +568,7 @@ export function validateSms(text, p, { opposition = [] } = {}) {
   add('identite', /SK Automation/i.test(text || ''), "L'expéditeur est identifié (SK Automation)");
   add('vouvoiement', !TUTOIEMENT.test(text || ''), 'Vouvoiement');
   add('placeholder', !PLACEHOLDER.test(text || ''), 'Aucun champ à compléter oublié');
+  add('lien_etranger', !adressesEtrangeres(text, p, sender).length, "Aucune adresse web étrangère à l'entreprise");
   const errors = checks.filter((c) => !c.ok && c.severity === 'error');
   return { ok: errors.length === 0, checks, errors: errors.map((c) => c.label), warnings: [], fermes: errors.map((c) => c.label), derogeables: [], leves: [] };
 }

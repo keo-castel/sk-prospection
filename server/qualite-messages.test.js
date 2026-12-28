@@ -99,8 +99,8 @@ test('nom cité : dans l\'objet, sous la raison sociale ou sous la marque du sit
   const nomOk = (r) => r.checks.find((c) => c.id === 'nom').ok;
   // Formes rencontrées en production : fiches restées bloquées alors que le message nommait bien l'entreprise.
   assert.ok(nomOk(v({ nom: 'Solario Ingenierie', email: 'a@solario-exemple.fr', site: 'https://solario-exemple.fr' }, 'Prise de rendez-vous chez Solario')), 'nom cité dans l\'objet');
-  assert.ok(nomOk(v({ nom: "Societe D'Etudes De Revision Et D'Expertise Comptables", email: 'a@sorec-experts.fr', site: 'https://www.sorec-experts.fr/' }, 'Les rendez-vous chez SOREC')), 'marque = nom du site');
-  assert.ok(nomOk(v({ nom: 'Invex', raison_sociale: 'LE CERCLE EXPERTS', email: 'a@le-cercle-experts.fr', site: 'https://le-cercle-experts.fr' }, 'Prise de rendez-vous au Cercle Experts')), 'raison sociale');
+  assert.ok(nomOk(v({ nom: "Societe De Conseil Et D'Expertise Comptables", email: 'a@sivrec-experts.example', site: 'https://www.sivrec-experts.example/' }, 'Les rendez-vous chez SIVREC')), 'marque = nom du site');
+  assert.ok(nomOk(v({ nom: 'Ulvex', raison_sociale: 'LE CADRAN EXPERTS', email: 'a@le-cadran-experts.example', site: 'https://le-cadran-experts.example' }, 'Prise de rendez-vous au Cadran Experts')), 'raison sociale');
   assert.ok(nomOk(v({ nom: 'Immobilier Neuf-Valoris Investissement Immobilier', email: 'a@valoris-exemple.fr', site: 'https://valoris-exemple.fr' }, 'Estimation en ligne pour Valoris Patrimoine')), 'mot distinctif au milieu du nom');
   assert.ok(nomOk(v({ nom: 'Kinagest', email: 'a@kinagest-exemple.fr' }, 'Un sujet', `${MILIEU} Chez Kinagest, ce serait utile.`)), 'cité dans le corps');
   // Toujours refusé quand rien ne nomme l'entreprise : un mot courant (« cabinet ») ne suffit pas.
@@ -108,7 +108,7 @@ test('nom cité : dans l\'objet, sous la raison sociale ou sous la marque du sit
   assert.equal(nomOk(r), false);
   assert.deepEqual(r.derogeables, ['nom']);
   assert.deepEqual(r.fermes, []);
-  assert.deepEqual(rules.motsDuNom({ nom: 'A.n.i.', site: 'https://ani.fr' }), ['a.n.i.'], 'sigle : le nom tel quel');
+  assert.deepEqual(rules.motsDuNom({ nom: 'Q.z.i.', site: 'https://qzi.example' }), ['q.z.i.'], 'sigle : le nom tel quel');
 });
 
 test('vouvoiement : « vous êtes » ou « boîtes » ne sont pas du tutoiement', () => {

@@ -1,7 +1,7 @@
 [build]
   command = "npm run build"
   publish = "dist"
-  # Pas de mise en ligne (15 crédits Netlify) quand seuls la documentation, les tests ou le SQL changent.
+  # Pas de mise en ligne quand seuls la documentation, les tests ou le SQL changent.
   ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)README.md' ':(exclude)supabase' ':(exclude)server/*.test.js' ':(exclude)scripts' ':(exclude)Lancer.bat' ':(exclude).env.example' ':(exclude).github' ':(exclude).claude' ':(exclude)CLAUDE.md'"
 
 [build.environment]
@@ -11,10 +11,27 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
   # Modules livrés tels quels (chargements dynamiques que l'empaqueteur ne suit pas toujours).
-  external_node_modules = ["@anthropic-ai/sdk", "@google/genai", "@supabase/supabase-js", "cheerio", "imapflow", "nodemailer"]
+  external_node_modules = ["@anthropic-ai/sdk", "@google/genai", "@supabase/supabase-js", "cheerio", "parse5-htmlparser2-tree-adapter", "imapflow", "nodemailer"]
 
 # Application d'une seule page : toutes les adresses servent index.html (l'API /api/* est prise par la fonction).
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
+
+# En-têtes des pages et fichiers de l'interface (les réponses des fonctions, dont les aperçus, portent les leurs : voir
+# netlify/lib/passerelle.mjs et server/apercu.js).
+# - Content-Security-Policy : seuls nos scripts s'exécutent ; données échangées avec nous et Supabase seulement ; polices
+#   de Google ; images de nos fichiers, signatures (data:) et dessins de la scène (blob:). Nouvelle ressource extérieure
+#   dans l'interface, ou adresse Supabase personnalisée : l'ajouter ici, sinon le navigateur la bloque.
+# - Outil privé et liens personnels (/signer, /doc) : jamais dans un moteur de recherche, jamais dans une autre page.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    Cross-Origin-Opener-Policy = "same-origin"
+    X-Robots-Tag = "noindex, nofollow"

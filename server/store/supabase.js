@@ -34,12 +34,16 @@ function fromRow(r) {
 
 function check({ data, error, count }) {
   if (error) {
-    if (error.code === '23505') throw Object.assign(new Error('Déjà dans la base (même SIREN)'), { status: 409 });
+    if (error.code === '23505') throw Object.assign(new Error(/documents_/.test(error.message || '') ? 'Ce numéro de document existe déjà : réessaie' : 'Déjà dans la base (même SIREN)'), { status: 409 });
     if (/relation .* does not exist|schema cache/i.test(error.message)) throw new Error("Tables absentes : exécute supabase/schema.sql dans l'éditeur SQL de Supabase");
     throw new Error(`Base de données : ${error.message}`);
   }
   return count ?? data;
 }
+
+// Écriture « seulement si rien n'a changé depuis ma lecture » : nombre d'essais, et repère toujours plus récent que le précédent.
+const ESSAIS = 10;
+const apresCelle = (avant) => new Date(Math.max(Date.now(), (avant ? new Date(avant).getTime() : 0) + 1)).toISOString();
 
 const clean = (q) => String(q).replace(/[%*,()\\]/g, ' ').trim();
 
@@ -57,6 +61,7 @@ export function createSupabaseStore({ url, key }) {
     if (f.envoye === false) query = query.is('date_envoi', null);
     if (f.envoye_avant) query = query.lte('date_envoi', f.envoye_avant);
     if (f.envoye_apres) query = query.gte('date_envoi', f.envoye_apres);
+    if (f.ecrit_apres) query = query.gte('data->>ecrit_le', f.ecrit_apres); // confirmation de RDV, accusé de réception
     if (f.siren) query = query.in('siren', arr(f.siren));
     if (f.email) query = query.eq('email', f.email.toLowerCase());
     if (f.email_domain) query = query.ilike('email', `%@${clean(f.email_domain)}`);
@@ -100,13 +105,33 @@ export function createSupabaseStore({ url, key }) {
     async pInsert(p) {
       return fromRow(check(await sb.from('prospects').insert(toRow(p)).select('*').single()));
     },
-    async pUpdate(id, patch) {
-      const cur = await this.pGet(id);
-      if (!cur) return null;
-      const row = toRow({ ...cur, ...patch });
-      delete row.id;
-      row.updated_at = new Date().toISOString();
-      return fromRow(check(await sb.from('prospects').update(row).eq('id', id).select('*').single()));
+    // Seuls les champs modifiés sont écrits. Les colonnes partent directement ; le reste de la fiche (`data`) et
+    // l'historique sont relus juste avant, puis écrits seulement si personne n'a touché la fiche entre-temps (repère :
+    // updated_at). Sinon on relit et on recommence : deux écritures au même instant (autopilote, écran, page d'aperçu)
+    // gardent chacune leur changement, au lieu que la seconde remette l'ancienne version de toute la fiche.
+    // patch : objet, ou fonction qui reçoit la fiche fraîche (null : rien à changer). action : ligne d'historique.
+    async pUpdate(id, patch, { action = null } = {}) {
+      if (!UUID.test(id || '')) return null;
+      const calcule = typeof patch === 'function';
+      for (let essai = 0; essai < ESSAIS; essai += 1) {
+        const row = calcule ? null : toRow(patch);
+        const lire = calcule || action || Object.keys(row.data).length;
+        const cur = lire ? check(await sb.from('prospects').select(calcule ? '*' : 'data,historique,updated_at').eq('id', id).maybeSingle()) : null;
+        if (lire && !cur) return null;
+        const voulu = calcule ? patch(fromRow(cur)) : patch;
+        if (!voulu) return fromRow(cur);
+        const { data, ...ecrit } = calcule ? toRow(voulu) : row;
+        if (Object.keys(data).length) ecrit.data = { ...cur.data, ...data };
+        if (action) ecrit.historique = [...(ecrit.historique || cur.historique || []), { date: new Date().toISOString(), action }].slice(-50);
+        delete ecrit.id;
+        ecrit.updated_at = apresCelle(cur?.updated_at);
+        let q = sb.from('prospects').update(ecrit).eq('id', id);
+        if (cur) q = q.eq('updated_at', cur.updated_at);
+        const fait = check(await q.select('*').maybeSingle());
+        if (fait || !cur) return fromRow(fait);
+        await new Promise((r) => { setTimeout(r, 10 + Math.random() * 60 * (essai + 1)); });
+      }
+      throw new Error("Base de données : fiche modifiée par ailleurs plusieurs fois de suite, réessaie");
     },
     async pDelete(id) {
       if (UUID.test(id || '')) check(await sb.from('prospects').delete().eq('id', id));
@@ -115,6 +140,21 @@ export function createSupabaseStore({ url, key }) {
 
     async kvGet(key) { return check(await sb.from('kv').select('value').eq('key', key).maybeSingle())?.value ?? null; },
     async kvSet(key, value) { check(await sb.from('kv').upsert({ key, value, updated_at: new Date().toISOString() })); },
+    // Modifie une valeur à partir de sa version fraîche, sans perdre ce qu'une autre fonction écrit au même moment.
+    async kvPatch(key, fn) {
+      for (let essai = 0; essai < ESSAIS; essai += 1) {
+        const cur = check(await sb.from('kv').select('value,updated_at').eq('key', key).maybeSingle());
+        const value = fn(cur?.value ?? null);
+        if (value == null) return cur?.value ?? null;
+        const ligne = { value, updated_at: apresCelle(cur?.updated_at) };
+        const fait = cur
+          ? check(await sb.from('kv').update(ligne).eq('key', key).eq('updated_at', cur.updated_at).select('key'))
+          : check(await sb.from('kv').upsert({ key, ...ligne }, { ignoreDuplicates: true }).select('key'));
+        if (fait?.length) return value;
+        await new Promise((r) => { setTimeout(r, 10 + Math.random() * 60 * (essai + 1)); });
+      }
+      throw new Error(`Base de données : « ${key} » modifié par ailleurs plusieurs fois de suite, réessaie`);
+    },
 
     // Paginée : au-delà de 1 000 adresses, la base ne renverrait que les 1 000 premières (les plus anciennes).
     async oppList() {
@@ -187,12 +227,18 @@ export function createSupabaseStore({ url, key }) {
       return cliFrom(check(await sb.from('clients').update({ ...row, updated_at: new Date().toISOString() }).eq('id', id).select('*').single()));
     },
     async docList(f = {}) {
-      let q = sb.from('documents').select('*').order('created_at', { ascending: false }).limit(1000);
-      if (f.type) q = q.eq('type', f.type);
-      if (f.client_id) q = q.eq('client_id', f.client_id);
-      if (f.devis_id) q = q.eq('devis_id', f.devis_id);
-      if (f.statut) q = Array.isArray(f.statut) ? q.in('statut', f.statut) : q.eq('statut', f.statut);
-      return check(await q).map(docFrom);
+      // Par pages : la base rend 1 000 lignes au plus par lecture, et un total calculé sur une partie serait faux.
+      const out = [];
+      for (let de = 0; ; de += PAGE) {
+        let q = sb.from('documents').select('*').order('created_at', { ascending: false }).order('id').range(de, de + PAGE - 1);
+        if (f.type) q = q.eq('type', f.type);
+        if (f.client_id) q = q.eq('client_id', f.client_id);
+        if (f.devis_id) q = q.eq('devis_id', f.devis_id);
+        if (f.statut) q = Array.isArray(f.statut) ? q.in('statut', f.statut) : q.eq('statut', f.statut);
+        const page = check(await q).map(docFrom);
+        out.push(...page);
+        if (page.length < PAGE) return out;
+      }
     },
     async docGet(id) { return UUID.test(id || '') ? docFrom(check(await sb.from('documents').select('*').eq('id', id).maybeSingle())) : null; },
     async docByToken(token) { return /^[A-Za-z0-9_-]{20,}$/.test(token || '') ? docFrom(check(await sb.from('documents').select('*').eq('token', token).maybeSingle())) : null; },

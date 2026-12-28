@@ -17,7 +17,7 @@ Le QG : l'assistant de prospection B2B de SK Automation, inspiré de sm-agency-a
 - **Clients** créés en un clic depuis un prospect intéressé (SIREN, adresse, dirigeant déjà connus).
 - **Devis** avec ton catalogue (lignes « une fois » et « par mois », acompte), envoyés par un **lien privé** : le client lit le devis et le contrat de prestation, coche « bon pour accord » et signe au doigt ou à la souris, sans compte.
 - À la signature : **contrat** figé et signé, **facture d'acompte** préparée, prospect passé en « Signé ».
-- **Factures** à la norme d'une micro-entreprise (EI, SIRET, « TVA non applicable, art. 293 B du CGI », échéance, pénalités, indemnité de 40 €), numérotation continue, solde à la livraison, **abonnements facturés seuls le 1er du mois**, suivi des paiements et des retards. Sans SIRET, l'émission des factures est bloquée (devis et contrats indiquent « SIRET en cours d'attribution »).
+- **Factures** à la norme d'une micro-entreprise (EI, SIRET, mention « TVA non applicable » avec l'article en vigueur à la date de la facture, échéance, pénalités, indemnité de 40 €), numérotation continue, solde à la livraison, **abonnements facturés seuls le 1er du mois**, suivi des paiements et des retards. Sans SIRET, l'émission des factures est bloquée (devis et contrats indiquent « SIRET en cours d'attribution »).
 - Impression ou PDF depuis le navigateur. Modèles à faire relire une fois par un juriste ou ton expert-comptable.
 
 ## Marché (Malik) et supervision (Inès)
@@ -65,6 +65,17 @@ Ensuite, « Lancer Karim » (ou Inès, si tu l'y autorises dans ses réglages et
   Elle peut préparer le devis en brouillon.
 - **Zoé, communication** (onglet **Com**). Chaque semaine, elle propose des posts LinkedIn, Instagram et Facebook tirés du vrai travail de l'équipe : constats des audits, projets livrés (anonymes), prix du marché. Tu relis, tu copies et tu publies toi-même : Zoé ne publie rien seule.
 
+## Appeler, visiter, confirmer
+
+- **À appeler** (Prospection). La liste du jour est triée : demandes laissées sur notre site, rappels promis, aperçus ouverts, puis le reste. Sur téléphone, un écran par entreprise : bouton Appeler, script au prénom de la personne qui appelle, réponses aux objections, compte rendu en un geste. Sans réseau, le compte rendu attend et repart tout seul.
+- **Rendez-vous.** « RDV pris » demande la date, le lieu et propose de **confirmer par e-mail**. La confirmation part cinq minutes plus tard (le temps d'annuler une erreur) avec l'événement d'agenda, puis un rappel la veille ouvrée, week-end compris. Un RDV annulé après confirmation : le QG propose de prévenir la personne.
+- **À visiter.** Les entreprises proches, ville par ville, avec l'itinéraire, surtout celles qu'on ne joint ni par e-mail ni par téléphone. Celles qui refusent la prospection au registre national n'y figurent pas.
+- **Demandes du site.** Le formulaire de skautomation.fr crée ou complète la fiche, prévient l'équipe tout de suite et envoie un accusé de réception. Pour le brancher : une notification « HTTP POST request » du formulaire dans Netlify vers `https://<le QG>/hooks/demande-site`, avec la même clé secrète (JWS) que la variable `DEMANDE_SECRET` du QG. Sans cette variable, l'adresse refuse tout.
+- **Résultats.** Ce qui marche vraiment, par secteur, message, type d'adresse et moyen de contact. Une différence n'est annoncée que si le hasard ne l'explique pas.
+- **Qui reçoit quoi.** Réglages → Alertes : la liste d'appels du matin à la personne qui appelle, le bilan du lundi et les alertes à l'équipe. Une alerte qui n'a pas pu partir est refaite au passage suivant.
+
+Fonctions planifiées : `tick` (toutes les 5 minutes en semaine : envois, réponses, relances, entretien du matin) et `weekend` (tous les quarts d'heure le samedi et le dimanche : alertes en attente et rendez-vous seulement, aucune prospection).
+
 ## Le bon canal pour chaque entreprise
 
 | Canal | Pour qui | Automatique ? |
@@ -81,14 +92,15 @@ Ensuite, « Lancer Karim » (ou Inès, si tu l'y autorises dans ses réglages et
 L'outil tourne alors sans ordinateur allumé : interface et API sur Netlify, base de données et connexion sur Supabase.
 Une tâche planifiée réveille l'autopilote toutes les 5 minutes : envois, relances, lecture des réponses, chasse du jour.
 Les chasses s'exécutent en arrière-plan (fonction Netlify de 15 minutes, relancée tant qu'il reste des entreprises à analyser).
-Les offres gratuites de Netlify et de Supabase suffisent. Sur Netlify (300 crédits par mois, plafond strict : le site se met en pause s'il est atteint), chaque mise en ligne coûte 15 crédits et le calcul des fonctions 10 crédits par Go-heure. Pour rester bas : la tâche planifiée ne tourne que les jours ouvrés de 6 h à 20 h UTC, elle ne réveille le worker que s'il y a du travail, et les changements de documentation ou de tests ne redéploient pas le site. Compter environ 100 crédits par mois en régime normal ; regrouper les mises à jour du code.
+Les offres gratuites de Netlify et de Supabase suffisent. Pour rester léger : la tâche planifiée ne tourne que les jours ouvrés en journée, elle ne réveille le worker que s'il y a du travail, et les changements de documentation ou de tests ne redéploient pas le site. Regroupe les mises à jour du code, et suis l'usage du mois dans le tableau de bord Netlify.
 
 ### 1. Supabase (5 minutes)
 
 1. Crée un projet gratuit sur https://supabase.com (région Europe, par ex. Paris ou Francfort).
 2. **SQL Editor → New query** : colle tout le fichier `supabase/schema.sql`, puis **Run**.
 3. **Authentication → URL Configuration** : mets l'adresse Netlify du site (par ex. `https://sk-prospection.netlify.app`) dans **Site URL** et dans **Redirect URLs**.
-4. **Project Settings → API** : note la **Project URL**, la clé **anon public** et la clé **service_role** (secrète).
+4. **Authentication → Sign In / Providers → Email** : garde **Confirm email** activé et mets **Minimum password length** à 12. Une fois les comptes de l'équipe créés, désactive **Allow new users to sign up**.
+5. **Project Settings → API** : note la **Project URL**, la clé **anon public** et la clé **service_role** (secrète).
 
 ### 2. Netlify (5 minutes)
 
@@ -105,6 +117,8 @@ Les offres gratuites de Netlify et de Supabase suffisent. Sur Netlify (300 créd
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `IMAP_HOST` | la boîte mail |
 | `SK_SMTP_USER`, `SK_SMTP_PASS` (facultatif) | la boîte de l'entreprise pendant un changement d'adresse : nouvelles conversations, la boîte de départ finit les siennes |
 | `TAVILY_API_KEY` | recherche des sites et des profils LinkedIn |
+| `DEMANDE_SECRET` (facultatif) | clé partagée avec le formulaire de notre site (voir « Demandes du site ») |
+| `HUNTER_API_KEY`, `ZEROBOUNCE_API_KEY` (facultatif) | vérification gratuite des adresses douteuses |
 
 3. **Deploys → Trigger deploy**. Ouvre le site, **Créer le compte** avec une adresse de `ALLOWED_EMAILS`, confirme l'e-mail, connecte-toi.
 
@@ -198,6 +212,9 @@ La prospection (des centaines d'appels par mois) passe ainsi sur Haiku et Sonnet
 server/sectors.js     secteurs (codes NAF), tranches d'effectif, offres
 server/sirene.js      annuaire officiel des entreprises
 server/site.js        lecture et audit d'un site, coordonnées
+server/reseau.js      lecture d'une adresse inconnue : taille, durée, réseau interne interdit
+server/html.js        analyse bornée d'une page inconnue
+partage/liens.js      adresses affichables en lien (écran et serveur)
 server/websearch.js   recherche du site officiel et du profil LinkedIn (Tavily)
 server/rules.js       besoins, score, messages types, validateur, relances, SMS, LinkedIn, script d'appel
 server/ai/            IA (Claude, Gemini, Ollama) et prompts
@@ -208,7 +225,7 @@ server/db.js          accès aux données : Supabase (store/supabase.js) ou fich
 server/mailer.js      SMTP et IMAP
 server/sms.js         SMS Brevo
 server/index.js       serveur local (Lancer.bat, npm start)
-netlify/functions/    api (routes), worker (arrière-plan, 15 min), tick (toutes les 5 min)
+netlify/functions/    api (routes de l'équipe), public (liens sans compte), worker (arrière-plan, 15 min), tick (toutes les 5 min)
 supabase/schema.sql   tables et fonctions de la base en ligne
 client/               interface (React), connexion Supabase en ligne
 data/db.json          la base en mode local (jamais dans git)

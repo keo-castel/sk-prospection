@@ -9,6 +9,8 @@ import { NIVEAUX, modeleDe, TACHES } from './ai/routage.js';
 import { resumeCouts } from './ai/couts.js';
 import { suggestReply } from './ai/tasks.js';
 import * as gestion from './gestion.js';
+import * as compta from './compta.js';
+import { mentionTva } from './fiscal.js';
 import * as marche from './marche.js';
 import * as ines from './ines.js';
 import * as projets from './projets.js';
@@ -17,12 +19,19 @@ import * as appels from './appels.js';
 import * as comptes from './comptes.js';
 import * as communication from './communication.js';
 import * as linkedin from './linkedin.js';
+import * as apercu from './apercu.js';
+import * as telephone from './telephone.js';
+import * as accueil from './accueil.js';
+import { envoyerReponse, questionDe } from './reponse.js';
+import * as visites from './visites.js';
+import * as rdv from './rdv.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
 import { SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES } from './sectors.js';
 import { siteDouteux } from './correspondance.js';
-import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX, buildLinkedInNote } from './rules.js';
+import { adresseWeb, lienLinkedin } from '../partage/liens.js';
+import { BESOINS, RAISONS_ECART, RAISONS_MODIF, relanceDue, RELANCE_JOURS, callScript, resigner, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX, buildLinkedInNote, adresseValide } from './rules.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -43,20 +52,28 @@ export async function handle({ method, path, query = {}, body = {}, meta = {} })
     if (r.method !== method) continue;
     const m = path.match(r.re);
     if (!m) continue;
-    const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+    let params;
+    // « % » isolé dans une adresse : la faute vient de la demande, pas du QG (sans ce filet, le serveur local s'arrêtait).
+    try { params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])])); } catch { return { status: 400, json: { error: 'Adresse invalide' } }; }
     try {
       const out = await r.handler({ params, query, body: body || {}, meta });
+      // Page publique (aperçu d'un prospect) : du HTML avec ses propres en-têtes.
+      if (out?.html != null) return { status: out.status || 200, text: out.html, headers: out.headers };
       if (out?.csv != null) return { status: 200, text: out.csv, headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${out.filename}"` } };
+      if (out?.entetes) return { status: 200, json: out.json, headers: out.entetes };
       return { status: 200, json: out ?? { ok: true } };
     } catch (err) {
       if (!err.status) console.error(err);
+      // Erreur imprévue sur une page publique : le détail (nom de table, réponse d'un service) reste dans les journaux.
+      if (!err.status && path.startsWith('/public/')) return { status: 500, json: { error: 'Une erreur est survenue. Réessayez dans un instant.' } };
       return { status: err.status || 500, json: { error: err.message, ...(err.extra || {}) } };
     }
   }
   return { status: 404, json: { error: 'Route inconnue' } };
 }
 
-const light = ({ audit, historique, message_ia, ...p }) => ({ ...p, relance_due: relanceDue(p) });
+// Listes : sans l'audit, l'historique ni le contenu de l'aperçu (seulement s'il a été vu).
+const light = ({ audit, historique, message_ia, apercu: ap, ...p }) => ({ ...p, ...(ap ? { apercu: { vues: ap.vues || 0, premiere_vue: ap.premiere_vue || null, derniere_vue: ap.derniere_vue || null, essaye: !!ap.essaye } } : {}), relance_due: relanceDue(p), a_traiter: accueil.aTraiter(p) });
 const mustGet = async (id) => {
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
@@ -67,11 +84,15 @@ const mustGet = async (id) => {
 route('GET', '/rules', () => ({ SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES, BESOINS, RAISONS_ECART, RAISONS_MODIF, STATUTS: db.STATUTS, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX }));
 
 route('GET', '/status', async () => {
-  const [stats, ap, hunt, s] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState(), db.settings()]);
+  const [stats, ap, hunt, s, reponses] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState(), db.settings(), accueil.reponsesATraiter()]);
+  stats.aTraiter = reponses.length; // pastille de Suivi : les réponses qui attendent, pas le total depuis le début
   // Coût de l'IA du mois, pour la pastille de l'en-tête (null si la table ne répond pas : l'en-tête n'en souffre pas).
   const coutMois = await db.coutsIA(32).then((rows) => resumeCouts(rows, db.jourIA()).mois).catch(() => null);
   return { ai: aiInfo(), coutIA: coutMois === null ? null : { mois: coutMois, budget: +s.budgetIA || 0 }, search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length }, projets: await projets.resume(), appels: await appels.resume(), communication: await communication.resume() };
 });
+
+// Accueil : tout ce qu'il y a à faire maintenant, en un seul appel.
+route('GET', '/accueil', () => accueil.vue());
 
 // Coût de l'IA calculé par le QG (jetons × grille officielle) ; la facture qui fait foi est dans la console Anthropic.
 route('GET', '/ia/couts', async () => {
@@ -101,11 +122,18 @@ route('GET', '/linkedin', async () => {
   };
 });
 
+// Adresse collée à la main : une vraie page LinkedIn, ou rien.
+const lienAttendu = (url) => {
+  if (!url) return null;
+  const lien = lienLinkedin(url);
+  if (!lien) throw fail(400, 'Adresse LinkedIn attendue, par exemple https://www.linkedin.com/in/prenom-nom');
+  return lien;
+};
 route('POST', '/prospects/:id/linkedin', async ({ params, body }) => {
   const { statut, url } = body;
   const p = await mustGet(params.id);
   const patch = {};
-  if (url !== undefined) Object.assign(patch, { linkedin_url: url || null, linkedin_statut: url ? 'a_inviter' : p.linkedin_statut });
+  if (url !== undefined) { const lien = lienAttendu(url); Object.assign(patch, { linkedin_url: lien, linkedin_statut: lien ? 'a_inviter' : p.linkedin_statut }); }
   if (statut) patch.linkedin_statut = statut;
   if (statut === 'invite') patch.linkedin_invite_at = new Date().toISOString();
   if (statut === 'repondu' && ['envoye', 'relance', 'a_valider', 'approuve', 'a_appeler'].includes(p.statut)) Object.assign(patch, { statut: 'repondu', a_repondu: true });
@@ -124,20 +152,30 @@ route('GET', '/prospects', async ({ query }) => {
       .filter((p) => relanceDue(p) > 0).map(light);
   }
   if (statut === 'en_cours') f.statut = ['envoye', 'relance'];
-  else if (statut === 'chauds') f.statut = ['repondu', 'rdv', 'devis'];
+  else if (statut === 'chauds') {
+    // Conversations : ce qui attend une réponse d'abord, puis la dernière nouvelle (la base ne sait trier que par envoi).
+    const list = await db.listProspects({ ...f, offset: 0, limit: 5000, statut: ['repondu', 'rdv', 'devis'] });
+    return list.sort(accueil.parUrgence).slice(f.offset, f.offset + limit).map(light);
+  }
   else if (statut) f.statut = statut;
   return (await db.listProspects(f)).map(light);
 });
 
 route('GET', '/prospects/:id', async ({ params }) => {
   const p = await mustGet(params.id);
-  return fiche(p);
+  return { ...(await avecApercu(p)), ...(p.statut === 'repondu' ? { question: await questionDe(p.id) } : {}) };
 });
 
 route('POST', '/prospects', ({ body }) => pipeline.addManual(body));
 
 const memeSite = (u) => String(u || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
-const fiche = (p) => ({ ...p, relance_due: relanceDue(p), site_douteux: siteDouteux(p) });
+const fiche = (p) => ({ ...p, relance_due: relanceDue(p), site_douteux: siteDouteux(p), a_traiter: accueil.aTraiter(p) });
+// Avec le lien privé de l'aperçu, et de quoi l'envoyer par SMS (seulement une fois l'adresse publique réglée).
+const avecApercu = async (p) => {
+  if (!p.apercu) return fiche(p);
+  const s = await db.settings();
+  return { ...fiche(p), apercu_lien: apercu.lienApercu(p, s), apercu_public: !!apercu.baseApercu(s), ...(await telephone.smsApercu(p, s)) };
+};
 
 // « C'est bien son site » : tu as vérifié, le doute est levé pour de bon (message, relances, script d'appel).
 route('POST', '/prospects/:id/site-ok', async ({ params }) => {
@@ -153,14 +191,20 @@ route('PATCH', '/prospects/:id', async ({ params, body }) => {
   const p = await mustGet(params.id);
   if (statut === 'approuve') throw fail(400, 'Pour approuver, utilise le bouton « Approuver » (le validateur vérifie le message).');
   if (statut) patch.statut = statut;
+  // Une date de RDV passe toujours par les mêmes règles (date plausible, confirmation déjà partie remplacée).
+  if (patch.rdv_le) Object.assign(patch, telephone.champsRdv(p, { rdv_mode: p.rdv_mode, rdv_le: patch.rdv_le, origine: p.rdv_origine || 'suivi' }, new Date()), statut ? { statut } : {});
   if (['repondu', 'rdv', 'devis', 'signe'].includes(statut)) patch.a_repondu = true;
   let oppositionAjoutee = false;
   if (statut === 'stop' && p.email && !(await db.isOpposed(p.email))) { await db.addOpposition(p.email); oppositionAjoutee = true; }
+  if (patch.email && !adresseValide(patch.email)) throw fail(400, `« ${patch.email} » n'est pas une adresse e-mail complète (exemple : contact@entreprise.fr)`);
   if ('email' in patch) patch.email_source = patch.email ? 'manuel' : null;
+  if (patch.telephone && patch.telephone !== p.telephone) patch.telephone_dit = { numero: patch.telephone, date: new Date().toISOString() };
+  if ('linkedin_url' in patch) patch.linkedin_url = lienAttendu(patch.linkedin_url);
+  if (patch.site) { patch.site = adresseWeb(patch.site); if (!patch.site) throw fail(400, 'Adresse de site invalide, par exemple https://www.exemple.fr'); }
   // Site tapé ou corrigé à la main : c'est toi qui l'as choisi, il n'est plus « trouvé par la recherche ».
   if ('site' in patch && memeSite(patch.site) !== memeSite(p.site)) Object.assign(patch, { site_source: patch.site ? 'manuel' : null, relance_suspendue: null });
   // Nouvelle adresse après un rebond : le premier e-mail n'est jamais arrivé, il pourra repartir (« Remettre en file »).
-  if ('email' in patch && (patch.email || '').toLowerCase() !== (p.email || '').toLowerCase()) Object.assign(patch, { bounce: false, adresse_hors: null, ...(p.bounce || p.adresse_hors ? { rebond_corrige: true } : {}) });
+  if ('email' in patch && (patch.email || '').toLowerCase() !== (p.email || '').toLowerCase()) Object.assign(patch, { bounce: false, adresse_hors: null, rdv_revenu: null, ...(p.bounce || p.adresse_hors ? { rebond_corrige: true } : {}) });
   const touched = ['email', 'site', 'objet', 'message', 'sms', 'canal', 'telephone', 'linkedin_url'].some((k) => k in patch);
   await db.updateProspect(p.id, patch, statut ? `Statut → ${statut}` : touched ? 'Fiche modifiée' : null);
   const apres = touched ? await pipeline.refresh(p.id, { reaudit: 'site' in patch }) : await db.getProspect(p.id);
@@ -250,9 +294,10 @@ route('POST', '/prospects/:id/relance', async ({ params }) => {
   if (!['envoye', 'relance'].includes(p.statut) || p.a_repondu) throw fail(409, 'Cette conversation est terminée ou a reçu une réponse : pas de relance');
   const dernier = Math.max(new Date(p.date_envoi).getTime(), ...(p.relances || []).map((r) => new Date(r.date).getTime()));
   if (Date.now() - dernier < 24 * 3600_000) throw fail(409, 'Un message est déjà parti il y a moins de 24 heures');
-  const r = await autopilot.sendRelance(p);
+  const r = await autopilot.sendRelance(p, { force: true });
   const apres = await db.getProspect(p.id);
   if (!r && apres.relance_suspendue) throw fail(409, "Relance non envoyée : le site trouvé n'est sans doute pas celui de cette entreprise. Sur la fiche, confirme « C'est bien son site » ou écarte-la.");
+  if (!r) throw fail(409, `Relance non envoyée : ${apres.adresse_hors ? "l'adresse n'est pas celle de l'entreprise" : apres.statut !== p.statut ? apres.raison_ecart || 'la fiche a changé de statut' : 'la fiche vient de changer, réessaie dans un instant'}`);
   return fiche(apres);
 });
 
@@ -263,32 +308,42 @@ route('POST', '/prospects/:id/suggest', async ({ params, body }) => {
   if (body.reponse) {
     await db.updateProspect(p.id, { reponse_extrait: body.reponse, a_repondu: true, statut: ['envoye', 'relance', 'a_valider', 'approuve'].includes(p.statut) ? 'repondu' : p.statut }, 'Réponse enregistrée');
   }
-  return suggestReply(await db.getProspect(p.id), texte);
+  const frais = await db.getProspect(p.id);
+  return suggestReply(frais, texte, { lien: await apercu.lienPourEmail(frais, await db.settings()) });
 });
 
-route('POST', '/prospects/:id/appel', async ({ params, body }) => {
-  const p = await mustGet(params.id);
-  const { resultat, notes = '', email = '' } = body;
-  const statut = { rdv: 'rdv', rappeler: 'a_appeler', pas_interesse: 'refuse', email: 'a_valider', injoignable: 'a_appeler' }[resultat] || p.statut;
-  const appels = [...(p.appels || []), { date: new Date().toISOString(), resultat, notes }];
-  await db.updateProspect(p.id, { statut, appels, ...(resultat === 'rdv' ? { a_repondu: true } : {}) }, `Appel : ${resultat}`);
-  // « Envoyez-moi un mail » : on récupère l'adresse et on prépare l'e-mail.
-  if (resultat === 'email' && email) {
-    // Premier e-mail perdu (revenu, ou parti à une adresse qui n'était pas la sienne) : on repart de zéro avec la bonne
-    // adresse, sinon l'envoi serait refusé comme « déjà envoyé ».
-    // Même chose après trois e-mails restés sans réponse : la personne a demandé un e-mail, c'est un nouveau départ.
-    const reprise = p.bounce || p.adresse_hors || p.fin_sequence ? { date_envoi: null, relances: [], bounce: false, adresse_hors: null, rebond_corrige: false, erreur: null, fin_sequence: false } : {};
-    await db.updateProspect(p.id, { email, email_source: 'appel', emails: [email, ...(p.emails || [])], canal: 'email', ...reprise });
-    return pipeline.refresh(p.id, { rewrite: true });
-  }
-  return db.getProspect(p.id);
+// Aperçu préparé pour ce prospect (page privée) : créé au premier clic, refait à la demande, même lien.
+route('POST', '/prospects/:id/apercu', async ({ params, body }) => {
+  const p = await apercu.preparerApercu(params.id, { refaire: !!body.refaire });
+  return avecApercu(p);
 });
 
-route('GET', '/prospects/:id/script', async ({ params }) => ({ script: callScript(await mustGet(params.id), (await db.settings()).sender) }));
+// Répondre à un prospect depuis sa fiche (referme la question d'Inès s'il y en a une).
+route('POST', '/prospects/:id/repondre', async ({ params, body }) => fiche(await envoyerReponse(params.id, body)));
+
+// ---------- Mode appel ----------
+route('GET', '/visites', ({ query }) => visites.vue({ depart: query.depart, rayon: query.rayon }));
+route('POST', '/prospects/:id/visite', async ({ params, body }) => fiche(await visites.noter(params.id, body)));
+route('POST', '/prospects/:id/visite/annuler', async ({ params }) => fiche(await visites.annuler(params.id)));
+route('GET', '/resultats', async () => (await import('./resultats.js')).resultats());
+route('POST', '/file/raccourcir', async () => { const r = await (await import('./raccourcir.js')).lancer(); await kick(); return r; });
+route('GET', '/telephone', () => telephone.vue());
+route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
+route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));
+route('POST', '/prospects/:id/rdv', async ({ params, body }) => fiche(await telephone.poserRdv(params.id, body)));
+route('POST', '/prospects/:id/rdv/decommander', async ({ params, body }) => fiche(await (body.ignorer ? rdv.oublierDecommande(params.id) : rdv.decommander(params.id))));
+route('POST', '/prospects/:id/appel/annuler', async ({ params, body }) => fiche(await telephone.annulerAppel(params.id, body)));
+// « Envoyez-moi ça par e-mail » : le message relu à l'écran part tout de suite.
+route('POST', '/prospects/:id/appel/email', async ({ params, body }) => fiche(await telephone.envoyerSuivi(params.id, body)));
+
+route('GET', '/prospects/:id/script', async ({ params }) => { const s = await db.settings(); const p = await mustGet(params.id); return { script: callScript(p, s.sender, { lien: apercu.baseApercu(s) ? apercu.lienApercu(p, s) : null }) }; });
 
 route('GET', '/export.csv', async () => {
   const cols = ['nom', 'siren', 'secteur', 'ville', 'code_postal', 'effectif_label', 'dirigeant', 'site', 'email', 'telephone', 'canal', 'score', 'statut', 'besoin_principal', 'date_envoi', 'relances', 'a_repondu', 'notes'];
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  // Un texte lu sur un site inconnu peut commencer par « = » : Excel l'exécuterait comme une formule. L'apostrophe en
+  // fait un simple texte (les nombres restent des nombres).
+  const texte = (v) => (/^\s*[=+\-@\t\r]/.test(v) && !/^-?\d+(?:[.,]\d+)?$/.test(v) ? `'${v}` : v);
+  const esc = (v) => `"${texte(String(v ?? '')).replace(/"/g, '""')}"`;
   const rows = (await db.listProspects({ light: true, limit: 50000 })).map((p) => cols.map((c) => esc(
     c === 'dirigeant' ? (p.dirigeant ? `${p.dirigeant.prenom} ${p.dirigeant.nom}` : '') : c === 'relances' ? (p.relances || []).length : p[c],
   )).join(';'));
@@ -349,6 +404,7 @@ route('POST', '/check', async () => {
     // Une ligne par boîte branchée (deux pendant un changement d'adresse).
     ...(smtpConfigured() ? boitesEnvoi().map((b) => run(`Envoi des e-mails (${fromAddress(b)})`, true, async () => { await verifySmtp(b); return 'connexion acceptée'; }))
       : [run('Envoi des e-mails (SMTP)', false, async () => '')]),
+    run('Lien des aperçus', !!apercu.baseApercu(await db.settings()), async () => apercu.testerLien(await db.settings())),
     ...servicesVerification().map((v) => run(`Vérification des adresses (${v.label}, gratuit)`, true, () => soldeVerification(v.id))),
     ...(imapConfigured() ? boitesLecture().map((b) => run(`Lecture des réponses (${fromAddress(b) || 'IMAP'})`, true, async () => { await verifyImap(b); return 'connexion acceptée'; }))
       : [run('Lecture des réponses (IMAP)', false, async () => '')]),
@@ -377,11 +433,10 @@ route('POST', '/opposition', async ({ body }) => {
 route('DELETE', '/opposition/:value', async ({ params }) => { await db.removeOpposition(params.value); return db.opposition(); });
 
 // ---------- Gestion : clients, devis, contrats, factures ----------
-const withClient = async (d) => ({ ...d, statut_affiche: gestion.statutAffiche(d), client: await gestion.getClient(d.client_id).catch(() => null) });
-
-route('GET', '/gestion/settings', async () => ({ ...(await gestion.gestionSettings()), manques: gestion.manquesFacture(await gestion.gestionSettings()) }));
-route('PATCH', '/gestion/settings', async ({ body }) => { const g = await gestion.updateGestion(body); return { ...g, manques: gestion.manquesFacture(g) }; });
-route('GET', '/gestion/dashboard', () => gestion.tableauDeBord());
+const reglagesGestion = (g) => ({ ...g, manques: gestion.manquesFacture(g), mention_tva: mentionTva(gestion.aujourdhui(), g.tva) });
+route('GET', '/gestion/settings', async () => reglagesGestion(await gestion.gestionSettings()));
+route('PATCH', '/gestion/settings', async ({ body }) => reglagesGestion(await gestion.updateGestion(body)));
+route('GET', '/gestion/dashboard', async () => ({ ...(await gestion.tableauDeBord()), personnes: await compta.suivi() }));
 
 route('GET', '/gestion/clients', () => gestion.listClients());
 route('POST', '/gestion/clients', ({ body }) => gestion.saveClient(body));
@@ -391,14 +446,20 @@ route('POST', '/gestion/clients/from-prospect/:id', ({ params }) => gestion.clie
 route('GET', '/gestion/documents', async ({ query }) => {
   const docs = await gestion.listDocuments({ type: query.type || undefined, client_id: query.client_id || undefined });
   const clients = Object.fromEntries((await gestion.listClients()).map((c) => [c.id, c]));
-  return docs.filter((d) => d.statut !== 'annulee').map(({ signe_client, signe_prestataire, signe_prestataires, articles, ...d }) => ({ ...d, signe: !!signe_client, statut_affiche: gestion.statutAffiche(d), client: clients[d.client_id] || null }));
+  return docs.filter((d) => !gestion.estSupprime(d)).map(({ signe_client, signe_prestataire, signe_prestataires, articles, emetteur, client_fige, ...d }) => ({ ...d, signe: !!signe_client, statut_affiche: gestion.statutAffiche(d), client: gestion.clientDuDocument({ client_fige }, clients[d.client_id] || null) }));
 });
 route('GET', '/gestion/documents/:id', async ({ params }) => {
-  const d = await withClient(await gestion.getDocument(params.id));
+  const d = await gestion.getDocument(params.id);
   const g = await gestion.gestionSettings();
-  const extra = d.type === 'devis' ? { articles: gestion.articlesContrat(d, g) } : {};
-  const liees = d.type === 'devis' ? await gestion.listDocuments({ devis_id: d.id }) : [];
-  return { ...d, ...extra, ...gestion.infosDocument(d, g), liees: liees.filter((x) => x.statut !== 'annulee').map(({ id, type, numero, statut, montant, kind, periode, echeance, prestataire }) => ({ id, type, numero, statut, montant, kind, periode, echeance, prestataire, statut_affiche: gestion.statutAffiche({ type, statut, echeance }) })) };
+  const client = await gestion.getClient(d.client_id).catch(() => null);
+  const liees = (d.type === 'devis' ? await gestion.listDocuments({ devis_id: d.id }) : []).filter((x) => !gestion.estSupprime(x));
+  return {
+    ...d, statut_affiche: gestion.statutAffiche(d), client: gestion.clientDuDocument(d, client),
+    ...(d.type === 'devis' ? { articles: d.articles?.length ? d.articles : gestion.articlesContrat(d, g), acompte_montant: gestion.totalAcomptes(d) } : {}),
+    ...gestion.infosDocument(d, g),
+    ...(d.type === 'facture' && d.statut === 'brouillon' ? { controle: await gestion.controleFacture(d, { g, client }) } : {}),
+    liees: liees.map((x) => ({ id: x.id, type: x.type, numero: x.numero, statut: x.statut, montant: x.montant, kind: x.kind, periode: x.periode, echeance: x.echeance, prestataire: x.prestataire, statut_affiche: gestion.statutAffiche(x) })),
+  };
 });
 route('DELETE', '/gestion/documents/:id', ({ params }) => gestion.deleteBrouillon(params.id));
 
@@ -407,15 +468,41 @@ route('PATCH', '/gestion/devis/:id', ({ params, body }) => gestion.saveDevis(bod
 route('POST', '/gestion/devis/:id/send', ({ params, body }) => gestion.sendDevis(params.id, { baseUrl: body.baseUrl, email: body.email !== false }));
 route('POST', '/gestion/devis/:id/duplicate', ({ params }) => gestion.duplicateDevis(params.id));
 route('POST', '/gestion/devis/:id/refuse', ({ params }) => gestion.refuserDevis(params.id));
-route('POST', '/gestion/devis/:id/solde', ({ params }) => gestion.factureSolde(params.id));
+route('POST', '/gestion/devis/:id/solde', ({ params, body }) => gestion.factureSolde(params.id, { acheveeLe: body.acheveeLe }));
 route('POST', '/gestion/devis/:id/abonnement', ({ params, body }) => gestion.setAbonnement(params.id, body));
 
-route('POST', '/gestion/factures', ({ body }) => gestion.createFacture({ client_id: body.client_id, lignes: body.lignes, kind: 'libre' }));
+route('POST', '/gestion/factures', ({ body }) => gestion.factureLibre(body));
+route('PATCH', '/gestion/factures/:id', ({ params, body }) => gestion.completerFacture(params.id, body));
 route('POST', '/gestion/factures/:id/emit', ({ params, body }) => gestion.emitFacture(params.id, { baseUrl: body.baseUrl, email: body.email !== false }));
-route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPaid(params.id, body.date));
+route('POST', '/gestion/factures/:id/renvoyer', ({ params, body }) => gestion.renvoyerFacture(params.id, { baseUrl: body.baseUrl }));
+route('POST', '/gestion/factures/:id/paid', ({ params, body }) => gestion.markPaid(params.id, { date: body.date, mode: body.mode }));
+route('POST', '/gestion/factures/:id/impayee', ({ params }) => gestion.annulerPaiement(params.id));
+route('POST', '/gestion/factures/:id/avoir', ({ params, body }) => gestion.creerAvoir(params.id, { motif: body.motif, baseUrl: body.baseUrl, email: body.email !== false }));
+route('POST', '/gestion/factures/:id/refaire', ({ params }) => gestion.refaireFacture(params.id));
+route('GET', '/gestion/factures/:id/relance', ({ params, query }) => gestion.proposerRelance(params.id, { baseUrl: query.baseUrl }));
+route('POST', '/gestion/factures/:id/relancer', ({ params, body }) => gestion.relancePaiement(params.id, { baseUrl: body.baseUrl, objet: body.objet, texte: body.texte }));
+
+// Livre des recettes, seuils et Urssaf, par personne.
+route('GET', '/gestion/recettes', ({ query }) => compta.livreRecettes(query));
+route('GET', '/gestion/recettes.csv', ({ query }) => compta.fichierRecettes(query));
+route('POST', '/gestion/urssaf', ({ body }) => compta.declarer(body.cle, body.fait !== false));
 
 // ---------- Pages publiques du client (lien privé, sans connexion) ----------
-route('GET', '/public/sante', () => autopilot.sante().catch(() => ({ ok: false })));
+// Lue par le veilleur toutes les demi-heures : une réponse sert une minute (réseau de Netlify), une lecture de la base
+// trente secondes au plus, même si quelqu'un l'appelle en boucle.
+const santeRecente = { le: 0, valeur: null };
+route('GET', '/public/sante', async () => {
+  if (!santeRecente.valeur || Date.now() - santeRecente.le > 30_000) Object.assign(santeRecente, { le: Date.now(), valeur: autopilot.sante().catch(() => null) });
+  const etat = await santeRecente.valeur;
+  // Lecture ratée : rien n'est gardé, le prochain essai du veilleur relit vraiment.
+  if (!etat) { santeRecente.valeur = null; return { ok: false }; }
+  return { json: etat, entetes: { 'Cache-Control': 'no-store', 'Netlify-CDN-Cache-Control': 'public, durable, max-age=60', 'Netlify-Vary': 'query=v' } };
+});
+// Aperçu d'un prospect : la page, la visite, « rappelez-moi », « ne plus me contacter ».
+route('GET', '/public/apercu/:cle', ({ params }) => apercu.afficher(params.cle));
+route('POST', '/public/apercu/:cle/vu', ({ params, body }) => apercu.noterVue(params.cle, { essai: !!body.essai }));
+route('POST', '/public/apercu/:cle/rappel', ({ params, body }) => apercu.demanderRappel(params.cle, body));
+route('POST', '/public/apercu/:cle/stop', ({ params }) => apercu.refuserApercu(params.cle));
 route('GET', '/public/doc/:token', ({ params }) => gestion.publicDocument(params.token));
 route('POST', '/public/doc/:token/sign', async ({ params, body, meta }) => {
   const out = await gestion.signDevis(params.token, { ...body, ip: meta.ip, userAgent: meta.userAgent });

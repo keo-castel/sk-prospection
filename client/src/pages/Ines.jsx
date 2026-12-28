@@ -6,9 +6,12 @@ import { Spinner, Empty, Pill } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 
-const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
+const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', envoi: 'Envoi à vérifier', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', facture: 'Facture à envoyer', seuil: 'Seuil à surveiller', urssaf: 'Déclaration Urssaf', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
 
-function Question({ q, notify, onDone }) {
+// Questions qui parlent d'une entreprise : sa fiche s'ouvre à côté, pour décider en connaissance de cause.
+const AVEC_FICHE = ['message', 'reponse', 'envoi'];
+
+function Question({ q, notify, onDone, go }) {
   const [texte, setTexte] = useState(q.texte || '');
   const [objet, setObjet] = useState(q.objet || '');
   const [busy, setBusy] = useState(null);
@@ -20,7 +23,9 @@ function Question({ q, notify, onDone }) {
       onDone();
     } catch (e) { notify(e.message, true); } finally { setBusy(null); }
   };
-  const editable = q.type === 'message' || q.type === 'reponse' || q.type === 'projet_relu';
+  // Relance d'impayé : le texte est proposé, à relire (rien ne part au client sans un clic après le premier rappel).
+  const relance = q.type === 'retard' && !!q.texte;
+  const editable = relance || q.type === 'message' || q.type === 'reponse' || q.type === 'projet_relu';
   return (
     <div className={`card ines-q ${q.urgence === 'haute' ? 'urgent' : ''}`}>
       <div className="row between">
@@ -31,17 +36,18 @@ function Question({ q, notify, onDone }) {
       {editable && (
         <div className="stack" style={{ gap: 8 }}>
           {objet && <input value={objet} onChange={(e) => setObjet(e.target.value)} />}
-          <textarea rows={q.type === 'reponse' ? 6 : q.type === 'projet_relu' ? 4 : 10} value={texte} onChange={(e) => setTexte(e.target.value)} placeholder={q.type === 'reponse' ? 'Écris ta réponse (Inès n\'a pas pu en proposer une)' : q.type === 'projet_relu' ? 'Corrections à demander à Karim (seulement si tu choisis « corriger »)' : ''} />
+          <textarea rows={q.type === 'reponse' ? 6 : q.type === 'projet_relu' ? 4 : relance ? 12 : 10} value={texte} onChange={(e) => setTexte(e.target.value)} placeholder={q.type === 'reponse' ? 'Écris ta réponse (Inès n\'a pas pu en proposer une)' : q.type === 'projet_relu' ? 'Corrections à demander à Karim (seulement si tu choisis « corriger »)' : ''} />
         </div>
       )}
       <div className="row" style={{ marginTop: 12 }}>
         {q.options.map((o) => <button key={o.id} className={`btn ${o.tone || ''}`} disabled={!!busy} onClick={() => answer(o.id)}>{busy === o.id ? <Spinner /> : null}{o.label}</button>)}
+        {AVEC_FICHE.includes(q.type) && q.ref && <button className="btn ghost" onClick={() => go('tracker', q.ref)}>Voir la fiche</button>}
       </div>
     </div>
   );
 }
 
-export default function Ines({ notify, refresh }) {
+export default function Ines({ notify, refresh, go }) {
   const [v, setV] = useState(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => api.get('/ines').then(setV).catch((e) => notify(e.message, true)), [notify]);
@@ -71,7 +77,7 @@ export default function Ines({ notify, refresh }) {
       <div className="stack">
         <p className="eyebrow" style={{ margin: 0 }}>Ses questions ({v.questions.length})</p>
         {!v.questions.length ? <Empty>Rien à te demander pour l'instant. Inès fait une ronde toutes les heures en journée.</Empty>
-          : v.questions.map((q) => <Question key={q.id} q={q} notify={notify} onDone={() => { load(); refresh?.(); }} />)}
+          : v.questions.map((q) => <Question go={go} key={q.id} q={q} notify={notify} onDone={() => { load(); refresh?.(); }} />)}
       </div>
 
       <div className="split">

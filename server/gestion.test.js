@@ -110,7 +110,7 @@ test('solde : total moins l\'acompte, une seule fois', async () => {
 });
 
 test('abonnement : une facture par mois, émise automatiquement', async () => {
-  await call('POST', `/gestion/devis/${devis.id}/abonnement`, { actif: true, debut: '2026-10-15' });
+  await call('POST', `/gestion/devis/${devis.id}/abonnement`, { actif: true, debut: '2026-11-15' });
   const now = new Date('2026-12-01T09:00:00Z');
   const a = await gestion.facturationMensuelle({ baseUrl: 'https://le-qg.test', now });
   assert.equal(a.length, 1);

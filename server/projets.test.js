@@ -135,6 +135,8 @@ test('corrections : renvoyées à Karim dans une nouvelle session', async () => 
 });
 
 test('livraison : facture de solde préparée (Inès demande avant de l\'émettre) et abonnement démarré', async () => {
+  const acompte = (await gestion.listDocuments({ type: 'facture' })).find((f) => f.kind === 'acompte');
+  await gestion.emitFacture(acompte.id, { baseUrl: 'https://le-qg.test' });
   const q = (await call('GET', '/ines')).questions.find((x) => x.type === 'projet_relu');
   const r = await call('POST', `/ines/questions/${q.id}`, { choix: 'livrer' });
   assert.match(r.resultat, /solde/);
@@ -151,9 +153,9 @@ test('livraison : facture de solde préparée (Inès demande avant de l\'émettr
 });
 
 test('maquette sans devis : créée depuis une analyse de compte, numérotée D-, jamais lancée d\'office', async () => {
-  await db.setState('comptes', { list: [{ id: 'cpt1', nom: "À l'Africaine", statut: 'pret', prospect_id: null, client_id: null, liens: ['https://www.instagram.com/alafricaine'], notes: 'Traiteur, groupes et événements', analyse: { resume: 'Traiteur africain au Havre, actif sur Instagram.', forces: ['Photos des plats soignées'], manques: ['Pas de site', 'Pas de formulaire pour les groupes'], pistes: [] } }] });
+  await db.setState('comptes', { list: [{ id: 'cpt1', nom: "À l'Escargotine", statut: 'pret', prospect_id: null, client_id: null, liens: ['https://www.instagram.com/alescargotine-exemple'], notes: 'Traiteur, groupes et événements', analyse: { resume: 'Traiteur bourguignon à Rouen, actif sur Instagram.', forces: ['Photos des plats soignées'], manques: ['Pas de site', 'Pas de formulaire pour les groupes'], pistes: [] } }] });
   const c = await call('GET', '/projets/cibles');
-  assert.deepEqual(c.comptes, [{ id: 'cpt1', nom: "À l'Africaine" }]);
+  assert.deepEqual(c.comptes, [{ id: 'cpt1', nom: "À l'Escargotine" }]);
   assert.ok(c.clients.some((x) => x.nom === 'Martin Électricité'));
   const demande = "Une page d'accueil pour téléphone et un formulaire de demande pour les groupes et les événements.";
   await assert.rejects(call('POST', '/projets/libre', { compte_id: 'cpt1', demande: 'Un site' }), /au moins/);
@@ -162,7 +164,7 @@ test('maquette sans devis : créée depuis une analyse de compte, numérotée D-
   await assert.rejects(call('POST', '/projets/libre', { compte_id: 'inconnu', demande }), /introuvable/);
   const d = await call('POST', '/projets/libre', { compte_id: 'cpt1', demande, type: 'demo' });
   assert.match(d.ref, /^D-\d{4}-0001$/);
-  assert.equal(d.slug, 'a-l-africaine');
+  assert.equal(d.slug, 'a-l-escargotine');
   assert.equal(d.devis_id, null);
   assert.equal(d.statut, 'brief');
   assert.ok(await db.jobsPending('brief-projet'));
@@ -171,11 +173,11 @@ test('maquette sans devis : créée depuis une analyse de compte, numérotée D-
   assert.equal(p.statut, 'pret');
   assert.ok(p.brief.livrables.some((l) => l.type === 'site'));
   assert.deepEqual(p.brief.acces_a_demander, []);
-  assert.match(p.texte, /PROJET D-\d{4}-0001 · dossier clients\/a-l-africaine · branche projet\/a-l-africaine/);
+  assert.match(p.texte, /PROJET D-\d{4}-0001 · dossier clients\/a-l-escargotine · branche projet\/a-l-escargotine/);
   assert.match(p.texte, /Pas de devis : maquette de démonstration/);
   assert.match(p.texte, /groupes et les événements/);
-  assert.match(p.texte, /Traiteur africain au Havre/);
-  assert.match(p.texte, /instagram\.com\/alafricaine/);
+  assert.match(p.texte, /Traiteur bourguignon à Rouen/);
+  assert.match(p.texte, /instagram\.com\/alescargotine-exemple/);
   assert.match(p.texte, /Règles de la maquette[\s\S]*noindex/);
 
   // Même avec le lancement automatique, Inès demande : pas de devis, pas d'acompte.
@@ -203,38 +205,38 @@ test('maquette sans devis : créée depuis une analyse de compte, numérotée D-
 
   // Retouches après coup, avec le site actuel comme source d'inspiration.
   await assert.rejects(projets.lancer(d.id, { fetchImpl }), /retouches/);
-  const r = await projets.lancer(d.id, { fetchImpl, baseUrl: 'https://le-qg.test', corrections: 'Reprendre la carte et les prix du site actuel.', sources: ['lafricaine.fr', 'https://www.lafricaine.fr/mobile/index.php', 'http://127.0.0.1/admin'] });
+  const r = await projets.lancer(d.id, { fetchImpl, baseUrl: 'https://le-qg.test', corrections: 'Reprendre la carte et les prix du site actuel.', sources: ['lescargotine-exemple.fr', 'https://www.lescargotine-exemple.fr/mobile/index.php', 'http://127.0.0.1/admin'] });
   assert.equal(r.statut, 'lance');
-  assert.deepEqual(r.sources, ['https://lafricaine.fr/', 'https://www.lafricaine.fr/mobile/index.php']);
+  assert.deepEqual(r.sources, ['https://lescargotine-exemple.fr/', 'https://www.lescargotine-exemple.fr/mobile/index.php']);
   assert.match(body.text, /Retouches demandées[\s\S]*carte et les prix/);
-  assert.match(body.text, /- https:\/\/www\.lafricaine\.fr\/mobile\/index\.php/);
+  assert.match(body.text, /- https:\/\/www\.lescargotine-exemple\.fr\/mobile\/index\.php/);
 });
 
 test('lecture du site actuel à travers Le QG : jeton du projet, sites du projet seulement', async () => {
   const d = (await db.getState('projets')).list.find((x) => x.ref.startsWith('D-'));
   const pages = {
-    'https://www.lafricaine.fr/mobile/index.php': { status: 200, type: 'text/html; charset=utf-8', body: '<h1>Notre carte</h1><p>Mafé 12 €</p>' },
-    'https://lafricaine.fr/': { status: 301, location: 'https://www.lafricaine.fr/mobile/index.php' },
-    'https://lafricaine.fr/fuite': { status: 302, location: 'https://autre-site.example/' },
-    'https://img.lafricaine.fr/logo.png': { status: 200, type: 'image/png', body: Buffer.from([137, 80, 78, 71]) },
+    'https://www.lescargotine-exemple.fr/mobile/index.php': { status: 200, type: 'text/html; charset=utf-8', body: '<h1>Notre carte</h1><p>Gougères 12 €</p>' },
+    'https://lescargotine-exemple.fr/': { status: 301, location: 'https://www.lescargotine-exemple.fr/mobile/index.php' },
+    'https://lescargotine-exemple.fr/fuite': { status: 302, location: 'https://autre-site.example/' },
+    'https://img.lescargotine-exemple.fr/logo.png': { status: 200, type: 'image/png', body: Buffer.from([137, 80, 78, 71]) },
   };
   const vus = [];
   const fetchImpl = async (url, init) => {
     vus.push(url);
     assert.equal(init.redirect, 'manual');
     const x = pages[url];
-    if (!x) return { status: 404, headers: new Headers({ 'content-type': 'text/plain' }), text: async () => 'introuvable' };
-    return { status: x.status, headers: new Headers({ ...(x.type ? { 'content-type': x.type } : {}), ...(x.location ? { location: x.location } : {}) }), text: async () => String(x.body), arrayBuffer: async () => x.body };
+    if (!x) return new Response('introuvable', { status: 404, headers: { 'content-type': 'text/plain' } });
+    return new Response(x.body ?? null, { status: x.status, headers: { ...(x.type ? { 'content-type': x.type } : {}), ...(x.location ? { location: x.location } : {}) } });
   };
-  await assert.rejects(projets.lireSite('jeton-inconnu', 'https://lafricaine.fr/', { fetchImpl }), /introuvable/);
+  await assert.rejects(projets.lireSite('jeton-inconnu', 'https://lescargotine-exemple.fr/', { fetchImpl }), /introuvable/);
   await assert.rejects(projets.lireSite(d.token, 'https://autre-site.example/', { fetchImpl }), /hors des sites du projet/);
-  await assert.rejects(projets.lireSite(d.token, 'https://lafricaine.fr:8443/', { fetchImpl }), /hors des sites/);
-  const page = await projets.lireSite(d.token, 'https://lafricaine.fr/', { fetchImpl });
-  assert.equal(page.url, 'https://www.lafricaine.fr/mobile/index.php', 'redirection suivie dans le même site');
-  assert.match(page.texte, /Mafé 12 €/);
-  await assert.rejects(projets.lireSite(d.token, 'https://lafricaine.fr/fuite', { fetchImpl }), /Redirection hors des sites/);
+  await assert.rejects(projets.lireSite(d.token, 'https://lescargotine-exemple.fr:8443/', { fetchImpl }), /hors des sites/);
+  const page = await projets.lireSite(d.token, 'https://lescargotine-exemple.fr/', { fetchImpl });
+  assert.equal(page.url, 'https://www.lescargotine-exemple.fr/mobile/index.php', 'redirection suivie dans le même site');
+  assert.match(page.texte, /Gougères 12 €/);
+  await assert.rejects(projets.lireSite(d.token, 'https://lescargotine-exemple.fr/fuite', { fetchImpl }), /Redirection hors des sites/);
   assert.ok(!vus.includes('https://autre-site.example/'), "la redirection vers un autre site n'est pas suivie");
-  const img = await projets.lireSite(d.token, 'https://img.lafricaine.fr/logo.png', { fetchImpl });
+  const img = await projets.lireSite(d.token, 'https://img.lescargotine-exemple.fr/logo.png', { fetchImpl });
   assert.equal(img.type, 'image/png');
   assert.equal(img.base64, Buffer.from([137, 80, 78, 71]).toString('base64'));
   // Par la route publique (sans compte) : même contrôle.

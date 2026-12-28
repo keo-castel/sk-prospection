@@ -24,6 +24,6 @@ jobs:
           if [ -z "$r" ]; then echo "::error::Le QG ne répond pas (site ou fonctions Netlify en panne ?)"; exit 1; fi
           echo "$r"
           if ! echo "$r" | grep -q '"ok":true'; then
-            echo "::error::La tâche planifiée du QG ne tourne plus : $r (crédits Netlify épuisés ? fonction en erreur ?)"
+            echo "::error::La tâche planifiée du QG ne tourne plus : $r (à vérifier dans le tableau de bord Netlify)"
             exit 1
           fi

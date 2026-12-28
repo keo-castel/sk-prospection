@@ -3,7 +3,8 @@
 // (créateur du site, hébergeur, plateforme) fait écrire à la mauvaise entreprise.
 import { promises as dnsPromises } from 'node:dns';
 
-export const FREE_MAIL = /@(gmail|googlemail|hotmail|outlook|live|msn|yahoo|orange|wanadoo|free|sfr|laposte|neuf|icloud|me|aol|bbox|numericable|proton|protonmail)\./i;
+// Messageries grand public : le domaine ne dit rien de l'entreprise.
+export const FREE_MAIL = /@(gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|orange|wanadoo|free|sfr|laposte|neuf|cegetel|club-internet|icloud|me|mac|aol|bbox|numericable|noos|libertysurf|aliceadsl|gmx|proton|protonmail|mailo)\.[a-z.]{2,6}$/i;
 
 // Créateurs de sites, hébergeurs, plateformes et logiciels métier dont l'adresse apparaît souvent dans le pied de page
 // ou les mentions légales du site d'un client. On ne leur écrit jamais.
@@ -15,6 +16,16 @@ const PRESTATAIRES = [
   'hubspot.com', 'brevo.com', 'sendinblue.com', 'mailchimp.com',
   'apimo.net', 'ubiflow.net', 'adaptimmo.com', 'netty.fr',
 ];
+
+// Une adresse e-mail complète : quelque chose, @, un domaine et sa fin (.fr, .com…). « contact@entreprise » ou
+// « contact entreprise.fr » ne partiraient jamais : on le dit à la saisie plutôt qu'au retour en erreur.
+export const adresseValide = (e) => /^[^\s@,;:<>()"']+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[a-z]{2,}$/iu.test(String(e || '')) && !/\.\.|\.@|^\./.test(e);
+// Les adresses d'une ligne « Paul <paul@exemple.fr>, autre@exemple.fr », sans leur décor.
+export const adressesNues = (ligne) => (String(ligne || '').match(/[^\s<>,;:()"']+@[^\s<>,;:()"']+/g) || []).map((x) => x.toLowerCase().replace(/^mailto:/, ''));
+// Boîte de l'entreprise (contact@…) ou adresse d'une personne ?
+export const adresseGenerique = (e) => /^(contact|info|infos|accueil|bonjour|hello|commercial|secretariat|administration|administratif|admin|agence|direction|devis|sav|service|gestion|compta|mairie|office|bureau)\b/i.test(String(e || ''));
+// Pages hébergées chez quelqu'un d'autre : deux entreprises avec une page Facebook n'ont pas « le même site ».
+export const domainePartage = (host) => /^(?:[\w-]+\.)?(?:facebook|fb|instagram|linkedin|tiktok|youtube|youtu|twitter|x|pinterest|google|goo|g|linktr|wa|whatsapp|pagesjaunes|solocal|leboncoin|societe|pappers|houzz|travaux|habitatpresto|planity|treatwell|doctolib|tripadvisor|thefork|lafourchette)\.[a-z]{2,4}$/i.test(String(host || ''));
 
 export const domaineEmail = (email) => (String(email || '').split('@')[1] || '').toLowerCase().trim() || null;
 const sousDomaineDe = (host, d) => host === d || host.endsWith(`.${d}`);
@@ -75,8 +86,28 @@ export const RAISONS_HORS_ENTREPRISE = {
   faute: 'faute de frappe probable dans l\'adresse',
 };
 
-// Même entreprise ? Même domaine, sous-domaine, ou même nom de marque (francedebosselage.fr / .com,
-// fev-pointclim.fr / pointclim.fr, groupeericmey.com / eric-mey.com).
+// Boîte gratuite (gmail, orange…) trouvée sur un site : est-elle au nom de l'entreprise ou de son dirigeant ? N'importe
+// quel site peut afficher l'adresse d'un tiers ; sans ce lien, le message n'est pas approuvé tout seul.
+const NOM_VIDE = new Set(['sarl', 'sasu', 'eurl', 'selarl', 'societe', 'entreprise', 'etablissement', 'etablissements', 'groupe', 'france', 'monsieur', 'madame', 'contact', 'chez', 'pour', 'dans', 'avec']);
+export function adresseRessemble(email, { nom = '', raison_sociale: raison = '', dirigeant = null, site = '', audit = null } = {}) {
+  const simple = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+  const lettres = (t) => simple(t).replace(/[^a-z]/g, '');
+  const brut = simple(String(email || '').split('@')[0]);
+  const local = lettres(brut);
+  if (local.length < 3) return false;
+  const hote = audit?.domain || (() => { try { return new URL(site).hostname; } catch { return ''; } })();
+  const marque = String(hote).replace(/^www\./, '').split('.').slice(0, -1).join('-');
+  const mots = [nom, raison, marque, dirigeant?.prenom].flatMap((t) => simple(t).split(/[^a-z]+/)).filter((m) => m.length >= 4 && !NOM_VIDE.has(m));
+  const famille = simple(dirigeant?.nom).split(/[^a-z]+/).filter((m) => m.length >= 3);
+  if ([...mots, ...famille].some((m) => local.includes(m))) return true;
+  // Nom écrit d'un bloc (« A.B.C. Elec » et abcelec@…), ou sigle (« Durand Rénovation Toiture » et drt76@…).
+  if (local.length >= 4 && [nom, raison, marque].map(lettres).some((x) => x.length >= 4 && (x.includes(local) || local.includes(x)))) return true;
+  const sigles = [nom, raison].map((t) => simple(t).split(/[^a-z]+/).filter((m) => m && !NOM_VIDE.has(m)).map((m) => m[0]).join('')).filter((x) => x.length >= 3);
+  return brut.split(/[^a-z]+/).some((m) => sigles.includes(m));
+}
+
+// Même entreprise ? Même domaine, sous-domaine, ou même nom de marque (toutdebosselage.fr / .com,
+// lmv-froidzen.fr / froidzen.fr, groupelucorvan.com / luc-orvan.com).
 export function memeEntreprise(email, siteDomaine) {
   const host = domaineEmail(email);
   const d = String(siteDomaine || '').toLowerCase().replace(/^www\./, '');
@@ -86,8 +117,8 @@ export function memeEntreprise(email, siteDomaine) {
   const a = marque(host);
   const b = marque(d);
   if (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a))) return true;
-  // Un mot distinctif en commun (costard-btp.fr / costard-etancheite.fr, axiom-immobilier.com / axiom-developpement.com,
-  // century21france.fr / century21-osmose.com) : même entreprise ou même réseau. Les mots du métier ne comptent pas.
+  // Un mot distinctif en commun (valbrune-btp.fr / valbrune-etancheite.fr, kinagest-immobilier.com /
+  // kinagest-developpement.com, renovim21france.fr / renovim21-pontoise.com) : même entreprise ou même réseau. Les mots du métier ne comptent pas.
   const mots = (x) => x.split('.').slice(0, -1).join('-').split(/[^a-z]+/).filter((m) => m.length >= 5 && !MOTS_COMMUNS.has(m));
   const ma = mots(host);
   const mb = mots(d);

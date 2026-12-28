@@ -108,11 +108,13 @@ test('fin de séquence : avec un téléphone, la fiche passe dans « À appeler 
   await autopilot.syncInbox({ client });
   assert.equal((await db.getProspect(avec.id)).statut, 'repondu');
 
-  // Au téléphone, une entreprise restée sans réponse demande un e-mail : nouveau départ, le premier message repartira.
+  // Au téléphone, une entreprise restée sans réponse demande un e-mail : il part tout de suite, nouveau départ.
   const c = await db.addProspect({ ...base, nom: 'Bativo', email: 'contact@bativo-exemple.fr', telephone: '02 35 00 00 03' });
   await autopilot.finDeSequence(c, s);
-  const apres = await call('POST', `/prospects/${c.id}/appel`, { resultat: 'email', email: 'direction@bativo-exemple.fr', notes: '' });
-  assert.ok(!apres.date_envoi);
+  const { suivi } = await call('GET', `/telephone/${c.id}`);
+  const apres = await call('POST', `/prospects/${c.id}/appel/email`, { email: 'direction@bativo-exemple.fr', ...suivi });
+  assert.equal(apres.statut, 'envoye');
+  assert.deepEqual(apres.relances, []);
   assert.ok(!apres.fin_sequence);
   assert.equal(apres.email, 'direction@bativo-exemple.fr');
   for (const p of [avec, sans, coupe, c]) await db.deleteProspect(p.id);
@@ -126,7 +128,7 @@ test('contrôle des réponses : vouvoiement, signature, ni prix ni créneau inve
   assert.ok(rules.controleReponse(creneau, { nom: 'Kéo Castel' }).includes('créneau précis'));
   assert.deepEqual(rules.controleReponse(creneau, { nom: 'Kéo Castel', disponibilites: 'mardi et jeudi, 14 h–17 h' }), [], 'créneau pris dans tes disponibilités');
   assert.ok(rules.controleReponse(`${ok}\nComptez 900 € HT.`, { nom: 'Kéo Castel' }).includes('prix'));
-  assert.deepEqual(rules.controleReponse(`${ok}\nComptez 900 € HT.`, { nom: 'Kéo Castel', prix: { site: 'à partir de 900 € HT' } }), []);
+  assert.deepEqual(rules.controleReponse(`${ok}\nComptez à partir de 900 € HT.`, { nom: 'Kéo Castel', prix: { site: 'à partir de 900 € HT' } }), [], 'ton prix, recopié mot pour mot');
   assert.ok(rules.controleReponse(ok.replace('votre site', 'ton site'), { nom: 'Kéo Castel' }).includes('tutoiement'));
   assert.ok(rules.controleReponse(ok.replace('Kéo Castel', ''), { nom: 'Kéo Castel' }).includes('signature'));
   assert.ok(rules.controleReponse('Bonjour, oui. Kéo', { nom: 'Kéo Castel' }).some((x) => /longueur/.test(x)));
@@ -288,7 +290,7 @@ test('LinkedIn : cibles utiles d\'abord (déjà écrits, à appeler, en file, Li
   const q = await li('Cerval', { statut: 'approuve', dirigeant: { prenom: 'Inès', nom: 'Darnal' }, linkedin_url: 'https://www.linkedin.com/in/idarnal', score: 90 });
   const seul = await li('Dolmen BTP', { statut: 'ecarte', raison_ecart: 'Aucun e-mail ni téléphone (LinkedIn seulement)', dirigeant: { prenom: 'Paul', nom: 'Kervella' }, linkedin_url: 'https://www.linkedin.com/in/paul-kervella' });
   const ecarte = await li('Erlan', { statut: 'ecarte', raison_ecart: 'Autre', dirigeant: { prenom: 'Léa', nom: 'Sorin' }, linkedin_url: 'https://www.linkedin.com/in/lea-sorin' });
-  const douteux = await li('Fenwa', { statut: 'approuve', dirigeant: { prenom: 'Marc', nom: 'Lavoine' }, linkedin_url: 'https://www.linkedin.com/in/htut', score: 95 });
+  const douteux = await li('Fenwa', { statut: 'approuve', dirigeant: { prenom: 'Marc', nom: 'Lavernay' }, linkedin_url: 'https://www.linkedin.com/in/xk42', score: 95 });
   const r = await call('GET', '/linkedin');
   const ordre = r.aInviter.map((p) => p.nom);
   assert.deepEqual(ordre, ['Cerval', 'Brevia', 'Dolmen BTP', 'Alba Rénov', 'Fenwa'], 'chauds d\'abord, puis tièdes, puis froids ; profil douteux en dernier');

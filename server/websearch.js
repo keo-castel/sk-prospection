@@ -1,4 +1,5 @@
 import { env } from './env.js';
+import { profilLinkedin } from '../partage/liens.js';
 // Recherche du site officiel d'une entreprise via Tavily (clé TAVILY_API_KEY, 1 000 recherches gratuites par mois).
 // Sans clé, la chasse demande le site à l'IA (Claude ou Gemini avec recherche web) ou laisse la case vide.
 
@@ -37,6 +38,27 @@ export const NOT_OFFICIAL = [
   'travaux-rge.com', 'lemonde.fr', 'tavily.com', 'pple.fr', 'entreprises.gouv.fr', 'data.gouv.fr', 'dnb.com', 'rubypayeur.com', 'northdata.com',
   'northdata.fr', 'bilansgratuits.fr', 'lagazette.fr', 'leparisien.fr', 'bfmtv.com', 'lesechos.fr', 'gowork.fr', 'glassdoor.fr', 'malt.fr',
   'apple.com', 'play.google.com', 'waze.com', 'pagespro.com', 'telephone.city', 'annuaire.com', 'tel.fr', 'allovoisins.com',
+  // Annuaires et mises en relation (artisans, auto-écoles, garages, beauté, restaurants).
+  'artizo.fr', 'auto-ecole.info', 'vroomvroom.fr', 'plus-que-pro.fr', 'eldotravo.fr', 'quotatis.fr', '123devis.com', 'travauxavenue.com',
+  'needhelp.com', 'frizbiz.com', 'mesdepanneurs.fr', 'izi-by-edf.fr', 'gensdeconfiance.com', 'yoojo.fr', 'superprof.fr', '118000.fr', '118218.fr',
+  'bottin.fr', 'gralon.net', 'hotfrog.fr', 'petitfute.com', 'horairesdouverture24.fr', 'cylex.fr', 'foursquare.com', 'yelp.com', 'tripadvisor.com',
+  'houzz.com', 'idgarages.com', 'vroomly.com', 'lacentrale.fr', 'largus.fr', 'autoscout24.fr', 'doctolib.fr', 'planity.com', 'treatwell.fr',
+  'balinea.com', 'thefork.fr', 'thefork.com', 'lafourchette.com', 'restaurantguru.com', 'ubereats.com', 'deliveroo.fr', 'just-eat.fr',
+  // Portails immobiliers.
+  'valorissimo.com', 'superimmo.com', 'paruvendu.fr', 'avendrealouer.fr', 'ouestfrance-immo.com', 'explorimmo.com', 'selogerneuf.com',
+  'bellesdemeures.com', 'lux-residence.com', 'green-acres.fr', 'green-acres.com', 'pap.fr', 'immostreet.com', 'etreproprio.com', 'repimmo.com',
+  'properstar.fr', 'acheter-louer.fr', 'topannonces.fr', 'lesclesdumidi.com', 'residences-immobilier.com', 'trouver-un-logement-neuf.com',
+  'immobilier.notaires.fr', 'fnaim.fr', 'immodvisor.com', 'opinionsystem.fr',
+  // Registres, qualifications et organismes ; tout ce qui finit par gouv.fr.
+  'gouv.fr', 'insee.fr', 'inpi.fr', 'service-public.fr', 'infonet.fr', 'societeinfo.com', 'societe.ninja', 'opencorporates.com', 'creditsafe.com',
+  'pappers.com', 'ellisphere.com', 'qualit-enr.org', 'qualifelec.fr', 'capeb.fr', 'ffbatiment.fr', 'artisanat.fr', 'cci.fr', 'experts-comptables.fr',
+  // Emploi, presse, réseaux, moteurs et documents.
+  'francetravail.fr', 'pole-emploi.fr', 'apec.fr', 'cadremploi.fr', 'meteojob.com', 'jobijoba.com', 'monster.fr', 'optioncarriere.com', 'jooble.org',
+  'glassdoor.com', 'indeed.fr', '20minutes.fr', 'francetvinfo.fr', 'francebleu.fr', 'ladepeche.fr', 'sudouest.fr', 'lavoixdunord.fr',
+  'paris-normandie.fr', 'letelegramme.fr', 'midilibre.fr', 'nicematin.com', 'laprovence.com', 'leprogres.fr', 'ledauphine.com', 'batiactu.com',
+  'lemoniteur.fr', 'usinenouvelle.com', 'latribune.fr', 'pinterest.com', 'pinterest.fr', 'threads.net', 'viadeo.com', 'linktr.ee', 'vimeo.com',
+  'dailymotion.com', 'google.fr', 'g.page', 'bing.com', 'qwant.com', 'duckduckgo.com', 'calameo.com', 'issuu.com', 'scribd.com', 'slideshare.net',
+  'amazon.fr', 'ebay.fr', 'etsy.com', 'airbnb.fr', 'booking.com',
 ];
 
 export const isOfficialCandidate = (url) => {
@@ -89,11 +111,11 @@ export async function findLinkedIn(p) {
   const norm = (s) => (s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
   const data = await tavily({ query: `${p.dirigeant.prenom} ${p.dirigeant.nom} ${p.nom} ${p.ville || ''} LinkedIn`, max_results: 5, include_domains: ['linkedin.com'] });
   for (const r of data.results || []) {
-    const m = (r.url || '').match(/^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[^/?#]+/i);
-    if (!m) continue;
+    const lien = profilLinkedin(r.url);
+    if (!lien) continue;
     const title = norm(r.title);
     if (title.includes(norm(p.dirigeant.nom)) && (!p.dirigeant.prenom || title.includes(norm(p.dirigeant.prenom)))) {
-      return m[0].replace(/^https?:\/\/[a-z]{2,3}\./i, 'https://www.');
+      return `https://www.linkedin.com/in/${new URL(lien).pathname.split('/')[2]}`;
     }
   }
   return null;

@@ -9,15 +9,19 @@ import { handle, setKicker } from './api.js';
 import { tick } from './autopilot.js';
 import { processJobs } from './pipeline.js';
 import { storeKind } from './db.js';
+import { ECOUTE, seulementCetOrdinateur } from './local.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
+app.disable('x-powered-by');
+app.use('/api', seulementCetOrdinateur);
 app.use(express.json({ limit: '5mb' }));
 
 app.use('/api', async (req, res) => {
   const out = await handle({ method: req.method, path: req.path, query: req.query, body: req.body, meta: { ip: req.ip, userAgent: req.get('user-agent') || '' } });
   res.status(out.status);
-  if (out.text != null) { res.set(out.headers).send(out.text); return; }
+  res.set({ 'Cache-Control': 'no-store', ...out.headers });
+  if (out.text != null) { res.send(out.text); return; }
   res.json(out.json);
 });
 
@@ -57,7 +61,7 @@ async function loop() {
 }
 
 const port = +(process.env.PORT || 3002);
-app.listen(port, () => {
+app.listen(port, ECOUTE, () => {
   console.log(`SK Automation : Le QG · http://localhost:${port} (données : ${storeKind() === 'supabase' ? 'Supabase' : 'fichier local'})`);
   setTimeout(loop, 3000);
   setInterval(loop, 30_000);
