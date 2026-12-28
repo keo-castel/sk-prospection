@@ -17,7 +17,7 @@ Le QG : l'assistant de prospection B2B de SK Automation, inspiré de sm-agency-a
 - **Clients** créés en un clic depuis un prospect intéressé (SIREN, adresse, dirigeant déjà connus).
 - **Devis** avec ton catalogue (lignes « une fois » et « par mois », acompte), envoyés par un **lien privé** : le client lit le devis et le contrat de prestation, coche « bon pour accord » et signe au doigt ou à la souris, sans compte.
 - À la signature : **contrat** figé et signé, **facture d'acompte** préparée, prospect passé en « Signé ».
-- **Factures** à la norme d'une micro-entreprise (EI, SIRET, « TVA non applicable, art. 293 B du CGI », échéance, pénalités, indemnité de 40 €), numérotation continue, solde à la livraison, **abonnements facturés seuls le 1er du mois**, suivi des paiements et des retards. Sans SIRET, l'émission des factures est bloquée (devis et contrats indiquent « SIRET en cours d'attribution »).
+- **Factures** à la norme d'une micro-entreprise (EI, SIRET, mention « TVA non applicable » avec l'article en vigueur à la date de la facture, échéance, pénalités, indemnité de 40 €), numérotation continue, solde à la livraison, **abonnements facturés seuls le 1er du mois**, suivi des paiements et des retards. Sans SIRET, l'émission des factures est bloquée (devis et contrats indiquent « SIRET en cours d'attribution »).
 - Impression ou PDF depuis le navigateur. Modèles à faire relire une fois par un juriste ou ton expert-comptable.
 
 ## Marché (Malik) et supervision (Inès)
@@ -65,6 +65,17 @@ Ensuite, « Lancer Karim » (ou Inès, si tu l'y autorises dans ses réglages et
   Elle peut préparer le devis en brouillon.
 - **Zoé, communication** (onglet **Com**). Chaque semaine, elle propose des posts LinkedIn, Instagram et Facebook tirés du vrai travail de l'équipe : constats des audits, projets livrés (anonymes), prix du marché. Tu relis, tu copies et tu publies toi-même : Zoé ne publie rien seule.
 
+## Appeler, visiter, confirmer
+
+- **À appeler** (Prospection). La liste du jour est triée : demandes laissées sur notre site, rappels promis, aperçus ouverts, puis le reste. Sur téléphone, un écran par entreprise : bouton Appeler, script au prénom de la personne qui appelle, réponses aux objections, compte rendu en un geste. Sans réseau, le compte rendu attend et repart tout seul.
+- **Rendez-vous.** « RDV pris » demande la date, le lieu et propose de **confirmer par e-mail**. La confirmation part cinq minutes plus tard (le temps d'annuler une erreur) avec l'événement d'agenda, puis un rappel la veille ouvrée, week-end compris. Un RDV annulé après confirmation : le QG propose de prévenir la personne.
+- **À visiter.** Les entreprises proches, ville par ville, avec l'itinéraire, surtout celles qu'on ne joint ni par e-mail ni par téléphone. Celles qui refusent la prospection au registre national n'y figurent pas.
+- **Demandes du site.** Le formulaire de skautomation.fr crée ou complète la fiche, prévient l'équipe tout de suite et envoie un accusé de réception. Pour le brancher : une notification « HTTP POST request » du formulaire dans Netlify vers `https://<le QG>/hooks/demande-site`, avec la même clé secrète (JWS) que la variable `DEMANDE_SECRET` du QG. Sans cette variable, l'adresse refuse tout.
+- **Résultats.** Ce qui marche vraiment, par secteur, message, type d'adresse et moyen de contact. Une différence n'est annoncée que si le hasard ne l'explique pas.
+- **Qui reçoit quoi.** Réglages → Alertes : la liste d'appels du matin à la personne qui appelle, le bilan du lundi et les alertes à l'équipe. Une alerte qui n'a pas pu partir est refaite au passage suivant.
+
+Fonctions planifiées : `tick` (toutes les 5 minutes en semaine : envois, réponses, relances, entretien du matin) et `weekend` (tous les quarts d'heure le samedi et le dimanche : alertes en attente et rendez-vous seulement, aucune prospection).
+
 ## Le bon canal pour chaque entreprise
 
 | Canal | Pour qui | Automatique ? |
@@ -106,6 +117,8 @@ Les offres gratuites de Netlify et de Supabase suffisent. Pour rester léger : l
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `IMAP_HOST` | la boîte mail |
 | `SK_SMTP_USER`, `SK_SMTP_PASS` (facultatif) | la boîte de l'entreprise pendant un changement d'adresse : nouvelles conversations, la boîte de départ finit les siennes |
 | `TAVILY_API_KEY` | recherche des sites et des profils LinkedIn |
+| `DEMANDE_SECRET` (facultatif) | clé partagée avec le formulaire de notre site (voir « Demandes du site ») |
+| `HUNTER_API_KEY`, `ZEROBOUNCE_API_KEY` (facultatif) | vérification gratuite des adresses douteuses |
 
 3. **Deploys → Trigger deploy**. Ouvre le site, **Créer le compte** avec une adresse de `ALLOWED_EMAILS`, confirme l'e-mail, connecte-toi.
 
