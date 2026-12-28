@@ -3,9 +3,10 @@
 import * as db from './db.js';
 import * as gestion from './gestion.js';
 import { lignesRecettes, totalRecettes, csvRecettes } from './recettes.js';
-import { etatSeuils, jourCourt, joursEntre, periodeUrssaf } from './fiscal.js';
+import { etatSeuils, finDeMois, jourCourt, joursEntre, periodeUrssaf, plusJours } from './fiscal.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+const minuscule = (t) => t.charAt(0).toLowerCase() + t.slice(1);
 const RAPPEL_AVANT = 7; // jours avant la date limite de déclaration
 const suiviKv = () => db.getState('gestion_suivi'); // { seuils: { clé: date }, urssaf: { clé: date de déclaration } }
 
@@ -35,6 +36,9 @@ export async function fichierRecettes(q) {
   return { csv: csvRecettes(r.lignes), filename: `livre-des-recettes-${nom}-${r.annee}.csv` };
 }
 
+// Dernier jour de la période en cours.
+const finDePeriode = (periodicite, jour) => { const m = +jour.slice(5, 7); return finDeMois(`${jour.slice(0, 5)}${String(periodicite === 'mensuel' ? m : Math.ceil(m / 3) * 3).padStart(2, '0')}`); };
+
 // Par personne : encaissé de l'année, seuils, et prochaine déclaration Urssaf (si la périodicité est choisie).
 export async function suivi({ jour = gestion.aujourdhui() } = {}) {
   const { g, docs } = await contexte();
@@ -51,7 +55,9 @@ export async function suivi({ jour = gestion.aujourdhui() } = {}) {
       id, nom, annee, encaisse, debut, periodicite: urssaf,
       seuils: etatSeuils({ annee, encaisse, debut }),
       // Activité démarrée après la période : rien à déclarer pour elle.
-      declaration: p && !(debut && debut > p.au) ? { ...p, cle, montant: entre(p.du, p.au), fait: st.urssaf?.[cle] || null } : null,
+      declaration: p && !(debut && debut > p.au) ? { ...p, cle, montant: entre(p.du, p.au), fait: st.urssaf?.[cle] || null, passee: jour > p.limite } : null,
+      // Période en cours : ce qui est déjà encaissé, et quand il faudra le déclarer.
+      enCours: p ? (({ libelle, du, au, limite }) => ({ libelle, limite, montant: entre(du, au) }))(periodeUrssaf(urssaf, plusJours(finDePeriode(urssaf, jour), 1))) : null,
     };
   });
 }
@@ -76,7 +82,7 @@ export async function rappels({ jour = gestion.aujourdhui() } = {}) {
       if (st.seuils?.[cle] || (s.niveau === 'proche' && st.seuils?.[`seuil:${p.id}:${p.annee}:${s.cle}:depasse`])) continue;
       out.push({
         type: 'seuil', ref: p.id, cle, urgence: s.niveau === 'depasse' ? 'haute' : 'normale',
-        titre: s.niveau === 'depasse' ? `${p.nom} a dépassé un seuil : ${s.label.toLowerCase()} (${gestion.euro(s.seuil)})` : `${p.nom} approche d'un seuil : ${s.label.toLowerCase()} (${s.pct} % de ${gestion.euro(s.seuil)})`,
+        titre: s.niveau === 'depasse' ? `${p.nom} a dépassé un seuil : ${minuscule(s.label)} (${gestion.euro(s.seuil)})` : `${p.nom} approche d'un seuil : ${minuscule(s.label)} (${s.pct} % de ${gestion.euro(s.seuil)})`,
         detail: `Encaissé en ${p.annee} : ${gestion.euro(p.encaisse)}. Seuil : ${gestion.euro(s.seuil)}${s.ramene ? ` (${gestion.euro(s.annuel)} pour une année entière, ramené aux jours d'activité depuis le ${jourCourt(p.debut)})` : ''} ; ${s.consequence}. ${s.niveau === 'depasse' ? "Appelle ton comptable ou le service des impôts avant d'émettre d'autres factures : Le QG ne sait pas facturer avec TVA." : 'Parle-en à ton comptable pour décider de la suite.'}${s.aConfirmer ? ` Montants ${p.annee} à confirmer sur service-public.gouv.fr.` : ''}`,
       });
     }

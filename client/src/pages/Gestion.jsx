@@ -79,7 +79,7 @@ function Dashboard({ notify, open, choose }) {
       {personnes.length > 1 && <p className="small">Encaissé cette année par chaque micro-entreprise (à déclarer chacun à l'Urssaf) : {personnes.map((p) => `${p.nom} ${euro(p.encaisse)}`).join(' · ')}. {lien('recettes', 'Voir les recettes')}</p>}
       {d.nbRetard > 0 && <div className="notice">{d.nbRetard} facture{d.nbRetard > 1 ? 's' : ''} en retard pour {euro(d.enRetard)}.</div>}
       {d.aRembourser > 0 && <div className="notice">{euro(d.aRembourser)} à rembourser à la suite d'un avoir.</div>}
-      {seuils.map((s) => <div key={s.nom + s.cle} className="notice">{s.nom} : {s.label.toLowerCase()} {s.niveau === 'depasse' ? 'dépassé' : 'bientôt atteint'} ({euro(s.encaisse)} encaissés pour {euro(s.seuil)}). {lien('recettes', 'Voir')}</div>)}
+      {seuils.map((s) => <div key={s.nom + s.cle} className="notice">{s.nom}, {s.niveau === 'depasse' ? 'seuil dépassé' : 'seuil bientôt atteint'} : {s.label.charAt(0).toLowerCase() + s.label.slice(1)} ({euro(s.encaisse)} encaissés, seuil à {euro(s.seuil)}). {lien('recettes', 'Voir')}</div>)}
       <div className="card">
         <p className="eyebrow">À faire</p>
         {!aFaire.length ? <p className="small">Rien en attente. Pour commencer : {lien('devis', 'faire un devis')}.</p> : (

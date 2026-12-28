@@ -13,13 +13,14 @@ export function useDialogue() {
 function Dialogue({ titre, texte, details = [], alerte, champs = [], bouton = 'Confirmer', danger = false, onFin }) {
   const ref = useRef(null);
   const [v, setV] = useState(() => Object.fromEntries(champs.map((c) => [c.k, c.value ?? (c.type === 'check' ? false : '')])));
-  useEffect(() => { ref.current?.showModal?.(); }, []);
+  // Le titre reçoit le curseur : sur téléphone, le clavier ne s'ouvre pas tout seul.
+  useEffect(() => { ref.current?.showModal?.(); ref.current?.querySelector('h2')?.focus(); }, []);
   const manque = champs.some((c) => c.requis && !String(v[c.k] ?? '').trim());
   const set = (k, val) => setV((x) => ({ ...x, [k]: val }));
   return (
     <dialog ref={ref} className="dialogue" aria-label={titre} onCancel={(e) => { e.preventDefault(); onFin(null); }}>
       <form method="dialog" className="stack" onSubmit={(e) => { e.preventDefault(); if (!manque) onFin(v); }}>
-        <h2 className="h3">{titre}</h2>
+        <h2 className="h3" tabIndex={-1}>{titre}</h2>
         {texte && <p className="dialogue-texte">{texte}</p>}
         {details.length > 0 && <ul className="dialogue-details">{details.map((d) => <li key={d}>{d}</li>)}</ul>}
         {alerte && <div className="notice">{alerte}</div>}
@@ -29,7 +30,7 @@ function Dialogue({ titre, texte, details = [], alerte, champs = [], bouton = 'C
             <Field key={c.k} label={c.label} hint={c.hint}>
               {c.type === 'select' ? <select value={v[c.k]} onChange={(e) => set(c.k, e.target.value)}>{Object.entries(c.options).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
                 : c.type === 'textarea' ? <textarea rows={c.rows || 10} value={v[c.k]} onChange={(e) => set(c.k, e.target.value)} />
-                  : <input type={c.type || 'text'} min={c.min} max={c.max} value={v[c.k]} onChange={(e) => set(c.k, e.target.value)} />}
+                  : <input type={c.type || 'text'} min={c.min} max={c.max} step={c.step} value={v[c.k]} onChange={(e) => set(c.k, e.target.value)} />}
             </Field>
           )))}
         <div className="row dialogue-boutons">

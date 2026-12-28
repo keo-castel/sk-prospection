@@ -132,7 +132,7 @@ test('alerte de seuil : une seule fois par niveau et par personne', async () => 
   await ines.surveillerGestion({ baseUrl: QG });
   let q = await questions('seuil');
   assert.equal(q.length, 1);
-  assert.match(q[0].titre, /^Alice Martin approche d'un seuil : franchise de tva \(82 % de/);
+  assert.match(q[0].titre, /^Alice Martin approche d'un seuil : franchise de TVA \(82 % de/);
   await call('POST', `/ines/questions/${q[0].id}`, { choix: 'vu' });
   await ines.surveillerGestion({ baseUrl: QG });
   assert.equal((await questions('seuil')).length, 0);
@@ -153,6 +153,10 @@ test('rappel Urssaf : rien tant que la périodicité n\'est pas choisie, puis un
   const [r] = await compta.rappels({ jour: '2027-01-28' });
   assert.match(r.titre, /^Urssaf : Alice Martin déclare 1.200,00 € avant le 31\/01\/2027$/);
   assert.match(r.detail, /4e trimestre 2026/);
+  const [moi] = await compta.suivi({ jour: '2027-01-28' });
+  assert.deepEqual([moi.declaration.montant, moi.declaration.passee], [1200, false]);
+  assert.deepEqual(moi.enCours, { libelle: '1er trimestre 2027', limite: '2027-04-30', montant: 300 });
+  assert.equal((await compta.suivi({ jour: '2027-02-01' }))[0].declaration.passee, true);
   await call('POST', '/gestion/urssaf', { cle: r.ref });
   assert.equal((await compta.rappels({ jour: '2027-01-28' })).length, 0);
   await assert.rejects(call('POST', '/gestion/urssaf', { cle: 'nimporte' }), /inconnue/);

@@ -122,7 +122,24 @@ export default function DocDetail({ id, notify, settings, onClose, open, modifie
     const r = await act('avoir', () => api.post(`/gestion/factures/${d.id}/avoir`, { motif: v.motif, email: !!v.email, baseUrl }), (x) => { if (pasParti(x)) { notify(`Avoir ${x.numero} fait, ${pasParti(x)}`, true); return null; } return `Avoir ${x.numero} fait${x.envoye ? ' et envoyé' : ''}`; });
     if (r?.id) open(r.id);
   };
-  const refaire = async () => { const r = await act('refaire', () => api.post(`/gestion/factures/${d.id}/refaire`), 'Nouvelle facture préparée, en brouillon : corrige-la si besoin'); if (r?.id) open(r.id); };
+  const refaire = async () => { const r = await act('refaire', () => api.post(`/gestion/factures/${d.id}/refaire`), `Nouvelle facture préparée, en brouillon${d.kind === 'libre' ? ' : modifie-la si besoin' : ''}`); if (r?.id) open(r.id); };
+  const libre = d.type === 'facture' && d.kind === 'libre' && !d.devis_id && d.lignes?.length === 1;
+  const corriger = async () => {
+    setBusy('edit');
+    const clients = await api.get('/gestion/clients').catch(() => []);
+    setBusy(null);
+    const l = d.lignes[0];
+    const v = await demander({
+      titre: 'Modifier cette facture', champs: [
+        { k: 'client_id', label: 'Client', type: 'select', value: d.client_id, options: Object.fromEntries((clients.length ? clients : [d.client]).map((c) => [c.id || d.client_id, c.nom])) },
+        { k: 'libelle', label: 'Désignation', value: l.libelle, requis: true },
+        { k: 'quantite', label: 'Quantité', type: 'number', step: 'any', min: 0, value: l.quantite, requis: true },
+        { k: 'prix', label: 'Prix unitaire (€)', type: 'number', step: '0.01', min: 0, value: l.prix, requis: true },
+        ...(settings.cotraitant?.actif ? [{ k: 'prestataire', label: 'Qui facture', type: 'select', value: d.prestataire || 'principal', options: { principal: settings.emetteur?.nom || 'Toi', cotraitant: settings.cotraitant.nom || 'Ton associé' } }] : []),
+      ], bouton: 'Enregistrer',
+    });
+    if (v) await act('edit', () => api.patch(`/gestion/factures/${d.id}`, { client_id: v.client_id, prestataire: v.prestataire, lignes: [{ ...l, libelle: v.libelle, quantite: Number(v.quantite), prix: Number(v.prix) }] }), 'Facture modifiée');
+  };
   const relancer = async () => {
     setBusy('relance');
     let p;
@@ -146,6 +163,7 @@ export default function DocDetail({ id, notify, settings, onClose, open, modifie
     d.type === 'devis' && d.statut === 'envoye' && bouton('send', d.statut_affiche === 'expire' ? 'Renvoyer (nouvelle date)' : 'Renvoyer', envoyerDevis, d.statut_affiche === 'expire' ? 'primary' : ''),
     d.type === 'devis' && d.statut === 'signe' && d.total_unique > 0 && !d.liees.some((x) => x.kind === 'solde' && x.statut !== 'annulee') && bouton('solde', 'Facture de solde (livraison)', solde),
     facture && brouillon && bouton('emit', `🧾 Émettre${email ? ' et envoyer' : ''}`, emettre, 'primary', d.controle?.bloquants?.length ? { disabled: true, title: d.controle.bloquants.join(' ') } : {}),
+    brouillon && libre && bouton('edit', 'Modifier', corriger),
     facture && d.kind !== 'avoir' && d.statut === 'emise' && bouton('paid', 'Marquer payée', payee, 'green'),
     d.statut_affiche === 'a_rembourser' && bouton('paid', 'Marquer remboursé', rembourse, 'green'),
     d.statut_affiche === 'en_retard' && bouton('relance', 'Relancer', relancer),

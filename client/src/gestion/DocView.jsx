@@ -156,7 +156,7 @@ function ConditionsFacture({ d, banque, client, delaiPaiement }) {
       {aPayer && <p><b>Échéance :</b> {d.echeance ? (d.echeance > d.date_doc ? dateFr(d.echeance) : 'à réception') : Number(delaiPaiement) > 0 ? `à ${delaiPaiement} jours` : 'à réception'} · paiement par virement{compte}.</p>}
       {!avoir && d.montant === 0 && <p>Entièrement réglée par l'acompte : il n'y a rien à payer.</p>}
       {(d.nature || d.statut === 'brouillon') && <p className="d-small">Nature de l'opération : {d.nature || 'prestation de services'}.</p>}
-      {!avoir && !client?.particulier && <p className="d-small">En cas de retard de paiement, des pénalités égales à trois fois le taux d'intérêt légal sont exigibles, ainsi qu'une indemnité forfaitaire de 40 € pour frais de recouvrement (articles L441-10 et D441-5 du Code de commerce). Pas d'escompte pour paiement anticipé.</p>}
+      {!avoir && !client?.particulier && <p className="d-small">En cas de retard de paiement, des pénalités égales à trois fois le taux d'intérêt légal sont exigibles, ainsi qu'une indemnité forfaitaire de 40 € pour frais de recouvrement (articles L441-10 et D441-5 du Code de commerce). Pas d'escompte pour paiement anticipé.</p>}
       {d.statut === 'payee' && !avoir && d.montant > 0 && <p className="d-paid">Payée le {dateFr(d.paye_le)}{d.mode_paiement ? ` · ${MODES_PAIEMENT[d.mode_paiement] || d.mode_paiement}` : ''}</p>}
       {d.statut === 'annulee' && d.avoir && <p className="d-paid d-annulee">Annulée par l'avoir {d.avoir.numero} du {dateFr(d.avoir.date)}</p>}
     </div>

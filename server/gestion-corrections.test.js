@@ -153,6 +153,13 @@ test('anciens documents sans les nouveaux champs : ils s\'affichent avec la fich
   assert.match((await signer('w'.repeat(32), { version: v.version })).contrat, /^C-/);
 });
 
+test('montant d\'une facture issue d\'un devis signé : il ne se modifie pas, même en brouillon', async () => {
+  const { id } = await signe([L(1000, { prestataire: 'principal' })]);
+  const [f] = await factures(id);
+  await assert.rejects(call('PATCH', `/gestion/factures/${f.id}`, { lignes: [L(9)] }), /suit le devis signé/);
+  assert.equal((await gestion.getDocument(f.id)).montant, 300);
+});
+
 test('bug 5 : pas de solde tant que l\'acompte est en brouillon ; supprimé, le solde vaut tout le devis', async () => {
   const { id } = await signe([L(1000, { prestataire: 'principal' })]);
   await assert.rejects(call('POST', `/gestion/devis/${id}/solde`), /acompte est encore en brouillon/);
@@ -401,6 +408,10 @@ test('bug 19 : un avoir annule la facture, garde les deux numéros et arrête le
   // Elle se refait ensuite, corrigée, sous un nouveau numéro.
   const n = await call('POST', `/gestion/factures/${f.id}/refaire`);
   assert.deepEqual([n.statut, n.montant, n.prestataire], ['brouillon', 200, 'cotraitant']);
+  const c = await call('PATCH', `/gestion/factures/${n.id}`, { lignes: [L(150)], prestation_le: '2026-12-01' });
+  assert.deepEqual([c.montant, c.prestation.achevee_le], [150, '2026-12-01']);
+  await emettre(n.id);
+  await assert.rejects(call('PATCH', `/gestion/factures/${n.id}`, { lignes: [L(1)] }), /ne se modifie plus/);
 });
 
 test('bug 19 : avoir d\'une facture déjà payée, à rembourser ; acompte déduit d\'un solde protégé', async () => {

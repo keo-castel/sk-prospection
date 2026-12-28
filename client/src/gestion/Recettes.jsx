@@ -68,11 +68,12 @@ function Personne({ p, busy, declare, choose }) {
         {!p.periodicite ? <p className="small" style={{ margin: 0 }}>Rappel Urssaf éteint. <Lien onClick={() => choose('reglages')}>Choisis la périodicité</Lien> (chaque mois ou chaque trimestre) pour être prévenu.</p>
           : !d ? <p className="small" style={{ margin: 0 }}>Rien à déclarer pour l'instant : l'activité commence après la dernière période.</p> : (
             <>
-              <span>À déclarer à l'Urssaf ({d.libelle}) : <b>{euro(d.montant)}</b></span>
-              <p className="small" style={{ margin: 0 }}>Avant le {dateFr(d.limite)}, sur autoentrepreneur.urssaf.fr{d.montant === 0 ? ', même à zéro' : ''}. {d.fait ? `Déclaré le ${dateFr(d.fait)}.` : ''}</p>
+              <span>{d.fait ? 'Déclaré' : 'À déclarer'} à l'Urssaf, {d.libelle} : <b>{euro(d.montant)}</b></span>
+              <p className="small" style={{ margin: 0 }}>{d.fait ? `Noté le ${dateFr(d.fait)}.` : d.passee ? `La date limite était le ${dateFr(d.limite)}. Si c'est fait, note-le ici.` : `Avant le ${dateFr(d.limite)}, sur autoentrepreneur.urssaf.fr${d.montant === 0 ? ', même à zéro' : ''}.`}</p>
               <div className="row">{d.fait ? <button className="btn ghost" disabled={busy} onClick={() => declare(d.cle, false)}>Pas encore, en fait</button> : <button className="btn" disabled={busy} onClick={() => declare(d.cle, true)}>C'est déclaré</button>}</div>
             </>
           )}
+        {p.enCours && <p className="small">Période en cours, {p.enCours.libelle} : {euro(p.enCours.montant)} encaissés jusqu'ici, à déclarer avant le {dateFr(p.enCours.limite)}.</p>}
       </div>
     </div>
   );

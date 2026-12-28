@@ -80,14 +80,14 @@ export default function DevisEditor({ notify, settings, initial, cle, repris, on
       </div>
       {d.lignes.length > 0 && (
         <table className={`t lignes-devis ${co ? 'a-deux' : ''}`}>
-          <thead><tr><th>Désignation</th><th style={{ width: 80 }}>Qté</th><th style={{ width: 120 }}>Prix unitaire</th><th style={{ width: 130 }}>Facturation</th>{co && <th style={{ width: 150 }}>Réalisé par</th>}<th /></tr></thead>
+          <thead><tr><th>Désignation</th><th style={{ width: 80 }}>Qté</th><th style={{ width: 120 }}>Prix unitaire</th><th style={{ width: 130 }}>Facturation</th>{co && <th style={{ width: 160 }}>Réalisé par</th>}<th /></tr></thead>
           <tbody>{d.lignes.map((l, i) => (
             <tr key={i}>
               <td className="l-nom" data-label="Désignation"><input value={l.libelle} onChange={(e) => setLigne(i, { libelle: e.target.value })} aria-label="Désignation" /></td>
               <td className="l-qte" data-label="Quantité"><input type="number" inputMode="decimal" min="0" step="any" value={l.quantite} onChange={(e) => setLigne(i, { quantite: e.target.value })} aria-label="Quantité" /></td>
               <td className="l-prix" data-label="Prix unitaire (€)"><input type="number" inputMode="decimal" min="0" step="0.01" value={l.prix} onChange={(e) => setLigne(i, { prix: e.target.value })} aria-label="Prix unitaire" /></td>
               <td className="l-mode" data-label="Facturation"><select value={l.mode} onChange={(e) => setLigne(i, { mode: e.target.value })} aria-label="Facturation"><option value="unique">Une fois</option><option value="mensuel">Par mois</option></select></td>
-              {co && <td className="l-qui" data-label="Réalisé par"><select value={l.prestataire || 'principal'} onChange={(e) => setLigne(i, { prestataire: e.target.value })} aria-label="Réalisé par"><option value="partage">À deux ({l.part ?? pct}/{100 - (l.part ?? pct)})</option><option value="principal">{nomP.principal}</option><option value="cotraitant">{nomP.cotraitant}</option></select></td>}
+              {co && <td className="l-qui" data-label="Réalisé par"><select value={l.prestataire || 'principal'} onChange={(e) => setLigne(i, { prestataire: e.target.value })} aria-label="Réalisé par"><option value="partage">À deux {l.part ?? pct}/{100 - (l.part ?? pct)}</option><option value="principal">{nomP.principal}</option><option value="cotraitant">{nomP.cotraitant}</option></select></td>}
               <td className="l-suppr"><button className="btn sm ghost" onClick={() => maj({ lignes: d.lignes.filter((_, j) => j !== i) })} aria-label={`Supprimer la ligne ${l.libelle || i + 1}`}>✕</button></td>
             </tr>
           ))}</tbody>

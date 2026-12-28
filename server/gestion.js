@@ -427,7 +427,7 @@ export function articlesContrat(devis, g) {
   const r = prestataire(g, referent);
   const adresseRetractation = [`${r.nom || nomMarque(g)}${r.nom ? ' EI' : ''}`, r.adresse, r.email || g.emetteur.email].filter(Boolean).join(', ');
   return [
-    { titre: 'Objet', paras: [`Le présent contrat a pour objet ${devis.objet ? minuscule(devis.objet) : 'les prestations décrites dans le devis'}, telles que détaillées dans le devis ${devis.numero || 'joint'}, qui fait partie intégrante du contrat.`] },
+    { titre: 'Objet', paras: [`Le présent contrat a pour objet : ${devis.objet ? minuscule(devis.objet) : 'les prestations décrites dans le devis'}, telles que détaillées dans le devis ${devis.numero || 'joint'}, qui fait partie intégrante du contrat.`] },
     ...(co ? [{ titre: 'Co-traitance', paras: [
       `${ids.map((id) => noms[id]).join(' et ')}, entrepreneurs individuels indépendants, interviennent en co-traitance sous leur marque commune « ${nomMarque(g)} », qui n'est pas une société. Chacun réalise, facture et encaisse directement la part des prestations qui lui est attribuée à l'article suivant, et n'est responsable que de sa propre part : les Prestataires ne sont pas solidaires entre eux.`,
       `${noms[referent]} est l'interlocuteur unique du Client et coordonne le projet pour le compte des deux Prestataires.`,
@@ -469,14 +469,26 @@ export async function factureLibre({ client_id, lignes, prestataire: pid = PRINC
   if (prestation_le && !dateValide(prestation_le)) throw fail(400, "La date de la prestation n'est pas valable");
   return createFacture({ client_id, lignes, kind: 'libre', prestataire: pid === COTRAITANT && g.cotraitant.actif ? COTRAITANT : PRINCIPAL, prestation: prestation_le ? { achevee_le: prestation_le } : null });
 }
-// Date de la prestation d'une facture encore en brouillon (mention obligatoire quand elle diffère de la date de facture).
-export async function completerFacture(id, { prestation_le }) {
-  if (!dateValide(prestation_le)) throw fail(400, "La date de la prestation n'est pas valable");
+// Facture encore en brouillon : date de la prestation (mention obligatoire quand elle diffère de la date de facture) et,
+// pour une facture sans devis, son contenu. Les autres suivent le devis signé : leurs montants ne se changent pas.
+export async function completerFacture(id, { prestation_le, client_id, lignes, prestataire: pid }) {
+  if (prestation_le && !dateValide(prestation_le)) throw fail(400, "La date de la prestation n'est pas valable");
+  const contenu = !!(client_id || lignes || pid);
+  if (lignes) verifierLignes(lignes);
   const avant = await getDocument(id);
+  const g = await gestionSettings();
   return sousVerrou(dossier(avant), async () => {
     const f = await getDocument(id);
-    if (f.type !== 'facture' || f.statut !== 'brouillon') throw fail(409, 'Une facture émise ne se modifie plus');
-    return db.store().docUpdate(id, { prestation: { ...f.prestation, achevee_le: prestation_le } });
+    if (f.type !== 'facture' || f.statut !== 'brouillon') throw fail(409, 'Une facture émise ne se modifie plus : annule-la par un avoir');
+    if (contenu && (f.kind !== 'libre' || f.devis_id)) throw fail(400, 'Cette facture suit le devis signé : son contenu ne se modifie pas');
+    const t = lignes ? totaux(lignes) : null;
+    if (t && !t.lignes.length) throw fail(400, 'Ajoute au moins une ligne');
+    return db.store().docUpdate(id, {
+      ...(prestation_le ? { prestation: { ...f.prestation, achevee_le: prestation_le } } : {}),
+      ...(client_id ? { client_id: (await getClient(client_id)).id } : {}),
+      ...(t ? { lignes: t.lignes, montant: round2(t.unique + t.mensuel) } : {}),
+      ...(pid ? { prestataire: pid === COTRAITANT && g.cotraitant.actif ? COTRAITANT : PRINCIPAL } : {}),
+    });
   });
 }
 

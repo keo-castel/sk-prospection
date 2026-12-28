@@ -4,6 +4,11 @@
 .gestion .check, .public-sign .check, .dialogue .check { align-items: flex-start; line-height: 1.45; }
 .gestion .check input, .public-sign .check input, .dialogue .check input { margin-top: 2px; flex: none; }
 .doc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.gestion .btn.ghost.danger, .dialogue .btn.danger { color: var(--red); }
+.dialogue .btn.danger { border-color: var(--red); }
+.gestion .card.stack > .btn { align-self: flex-start; }
+.dialogue h2:focus { outline: none; }
+.public-sign > .btn { justify-content: center; }
 .aligne-bas { align-items: flex-end; }
 .filtres { margin: 10px 0; }
 .filtres select { width: auto; min-width: 96px; }
@@ -51,22 +56,22 @@
   .aligne-bas > .f { width: 100%; }
 
   /* Lignes d'un devis : désignation, puis quantité et prix, puis facturation et qui la réalise. */
-  .lignes-devis thead { display: none; }
-  .lignes-devis, .lignes-devis tbody { display: block; width: 100%; }
-  .lignes-devis tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--line-2); }
-  .lignes-devis td { display: block; padding: 0; border: 0; min-width: 0; }
-  .lignes-devis td.l-nom { grid-column: 1 / -1; }
-  .lignes-devis td.l-suppr { grid-column: 1 / -1; }
-  .lignes-devis:not(.a-deux) td.l-mode { grid-column: 1 / -1; }
-  .lignes-devis td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); margin-bottom: 4px; }
-  .lignes-devis td.l-suppr .btn { width: 100%; justify-content: center; border-color: var(--line); }
-  .lignes-devis td.l-suppr .btn::after { content: 'Supprimer la ligne'; }
-  .lignes-devis tr:hover td { background: none; }
-  .cartes-tel .droite { text-align: left; }
+  table.lignes-devis thead { display: none; }
+  table.lignes-devis, table.lignes-devis tbody { display: block; width: 100%; }
+  table.lignes-devis tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--line-2); }
+  table.lignes-devis td { display: block; padding: 0; border: 0; min-width: 0; }
+  table.lignes-devis td select { padding-left: 8px; padding-right: 2px; }
+  table.lignes-devis td.l-nom { grid-column: 1 / -1; }
+  table.lignes-devis td.l-suppr { grid-column: 1 / -1; }
+  table.lignes-devis:not(.a-deux) td.l-mode { grid-column: 1 / -1; }
+  table.lignes-devis td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); margin-bottom: 4px; }
+  table.lignes-devis td.l-suppr .btn { width: 100%; justify-content: center; border-color: var(--line); }
+  table.lignes-devis td.l-suppr .btn::after { content: 'Supprimer la ligne'; }
+  table.lignes-devis tr:hover td { background: none; }
+  table.cartes-tel .droite { text-align: left; }
   .cartes-tel tr.total td { display: inline-block; margin-right: 12px; }
 
   .aller-signer { display: block; position: sticky; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 5; }
   .aller-signer .btn { width: 100%; justify-content: center; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6); }
   .public-sign { padding: 18px 14px; scroll-margin-top: 8px; }
-  .public-sign > .btn { justify-content: center; }
 }
