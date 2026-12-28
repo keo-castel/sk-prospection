@@ -135,6 +135,8 @@ test('corrections : renvoyées à Karim dans une nouvelle session', async () => 
 });
 
 test('livraison : facture de solde préparée (Inès demande avant de l\'émettre) et abonnement démarré', async () => {
+  const acompte = (await gestion.listDocuments({ type: 'facture' })).find((f) => f.kind === 'acompte');
+  await gestion.emitFacture(acompte.id, { baseUrl: 'https://le-qg.test' });
   const q = (await call('GET', '/ines')).questions.find((x) => x.type === 'projet_relu');
   const r = await call('POST', `/ines/questions/${q.id}`, { choix: 'livrer' });
   assert.match(r.resultat, /solde/);

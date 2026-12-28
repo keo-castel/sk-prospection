@@ -171,9 +171,10 @@ export async function creerDevis(id, { pistes = null } = {}) {
   const g = await gestion.gestionSettings();
   const lignes = choisies.map((x) => {
     const cat = g.catalogue.find((c) => c.id === x.catalogue);
-    return { libelle: cat ? cat.libelle : x.offre, quantite: 1, prix: Math.round(Number(x.prix) || 0), mode: x.mode === 'mensuel' ? 'mensuel' : 'unique' };
+    return { libelle: cat ? cat.libelle : x.offre, quantite: 1, prix: Math.round(Number(x.prix) || 0), mode: x.mode === 'mensuel' ? 'mensuel' : 'unique', prestataire: g.cotraitant.actif ? gestion.PARTAGE : gestion.PRINCIPAL };
   });
-  const devis = await gestion.saveDevis({ client_id: clientId, objet: a.analyse.premier_pas?.slice(0, 120) || `Proposition pour ${a.nom}`, lignes, notes: 'Préparé par Awa à partir de l\'analyse du compte : vérifie les prix avant envoi.' });
+  // Le conseil d'Awa reste entre vous (note interne) : l'objet et les remarques du devis sont lus par le client.
+  const devis = await gestion.saveDevis({ client_id: clientId, lignes, note_interne: `Préparé par Awa à partir de l'analyse du compte : vérifie les prix avant l'envoi.${a.analyse.premier_pas ? `\nSon conseil : ${a.analyse.premier_pas}` : ''}` });
   await majAnalyse(id, { client_id: clientId, devis_id: devis.id });
   await db.activity('comptes', `Devis brouillon ${devis.numero || ''} préparé pour ${a.nom} 🧾`);
   return devis;

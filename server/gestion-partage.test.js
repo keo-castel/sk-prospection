@@ -64,16 +64,18 @@ test('contrat : la prestation à deux est dite « réalisée conjointement », a
 });
 
 test('solde et mensualités : chacun facture sa part, avec « ma part : 50 % »', async () => {
+  // Les deux acomptes sont émis avant le solde, qui les cite.
+  for (const a of (await call('GET', '/gestion/documents')).filter((d) => d.kind === 'acompte' && d.devis_id === devis.id)) await call('POST', `/gestion/factures/${a.id}/emit`, { baseUrl: 'https://qg.test' });
   const solde = await gestion.factureSolde(devis.id);
   const parP = Object.fromEntries(solde.factures.map((f) => [f.prestataire, f]));
   assert.equal(parP.principal.montant, 350.35);
   assert.equal(parP.cotraitant.montant, 560.35);
   assert.match(parP.principal.lignes[0].libelle, /Site vitrine \(ma part : 50 %\)/);
   assert.deepEqual(parP.cotraitant.lignes.map((l) => l.prix), [500.5, 300, -240.15]);
-  await call('POST', `/gestion/devis/${devis.id}/abonnement`, { actif: true, debut: '2026-10-15' });
+  await call('POST', `/gestion/devis/${devis.id}/abonnement`, { actif: true, debut: '2026-11-15' });
   const m = await gestion.facturationMensuelle({ baseUrl: 'https://qg.test', now: new Date('2026-12-01T09:00:00Z') });
   assert.deepEqual(m.map((f) => [f.prestataire, f.montant]), [['principal', 24.5], ['cotraitant', 24.5]]);
-  assert.match(m[0].lignes[0].libelle, /^Maintenance \(ma part : 50 %\) – décembre 2026/);
+  assert.match(m[0].lignes[0].libelle, /^Maintenance \(ma part : 50 %\), décembre 2026/);
 });
 
 test('contrat : l’associé peut être l’interlocuteur du client', async () => {

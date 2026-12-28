@@ -90,7 +90,7 @@ test('émission : le SIRET de l\'associé est exigé, puis sa propre série de n
   assert.match(fC.numero, /^F-BD-\d{4}-0001$/);
   const mail = mailer.sentForTests.at(-1);
   assert.match(mail.text, /IBAN FR76 2222/);
-  assert.match(mail.text, /Bruno Durand \(EI\) – Marque Test/);
+  assert.match(mail.text, /Bruno Durand EI · Marque Test/);
   const pub = await call('GET', `/public/doc/${fC.lien.split('/').pop()}`);
   assert.equal(pub.emetteur.nom, 'Bruno Durand');
   assert.equal(pub.emetteur.siret, '222 222 222 00022');
@@ -105,7 +105,7 @@ test('solde : une facture par micro-entreprise, chacune moins son propre acompte
 });
 
 test('abonnement : chaque mois, une facture par micro-entreprise ; encaissé par micro-entreprise', async () => {
-  await call('POST', `/gestion/devis/${devis.id}/abonnement`, { actif: true, debut: '2026-10-15' });
+  await call('POST', `/gestion/devis/${devis.id}/abonnement`, { actif: true, debut: '2026-11-15' });
   const now = new Date('2026-12-01T09:00:00Z');
   const a = await gestion.facturationMensuelle({ baseUrl: 'https://qg.test', now });
   assert.deepEqual(a.map((f) => [f.prestataire, f.montant, f.statut]), [['principal', 40, 'emise'], ['cotraitant', 30, 'emise']]);
