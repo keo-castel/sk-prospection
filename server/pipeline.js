@@ -6,7 +6,7 @@ import { searchCompanies, resolveZone, getCompany } from './sirene.js';
 import { auditSite, rankEmails, normalizeUrl, domainOf } from './site.js';
 import { profilLinkedin } from '../partage/liens.js';
 import { matchScore, SEUIL_SITE } from './correspondance.js';
-import { searchConfigured, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
+import { searchConfigured, isOfficialCandidate, findWebsiteCandidates, refreshQuota, searchQuota, findLinkedIn } from './websearch.js';
 import { writeMessage, findWebsiteAI } from './ai/tasks.js';
 import { secteurById, secteurFromNaf } from './sectors.js';
 import { detectBesoins, besoinPrincipal, offresPour, scoreProspect, temperature, chooseCanal, validateMessage, validateSms, callScript, buildLinkedInNote, buildLinkedInMessage, resigner, proposerApercu, BESOINS } from './rules.js';
@@ -28,12 +28,13 @@ async function findWebsiteInner(company, log) {
   const tried = new Set();
   const tryUrl = async (url, minScore, source) => {
     const origin = normalizeUrl(url);
-    if (!origin || tried.has(domainOf(origin))) return null;
+    // L'IA aussi peut proposer un annuaire, et un site peut y renvoyer.
+    if (!origin || !isOfficialCandidate(origin) || tried.has(domainOf(origin))) return null;
     tried.add(domainOf(origin));
     try {
       const audit = await auditSite(origin);
       const s = matchScore(company, audit);
-      if (s >= minScore) return { site: audit.finalUrl, audit, site_source: source, site_match: s };
+      if (s >= minScore && isOfficialCandidate(audit.finalUrl)) return { site: audit.finalUrl, audit, site_source: source, site_match: s };
     } catch { /* site candidat illisible */ }
     return null;
   };

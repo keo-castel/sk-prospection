@@ -93,6 +93,10 @@ test('site : annuaires et sites de presse ne sont jamais le site d\'une entrepri
   assert.equal(websearch.isOfficialCandidate('https://www.annuaire-artisans-exemple.fr/fiche/123'), false);
   assert.equal(websearch.isOfficialCandidate('https://fr.zoominfo.com/c/exemple'), false);
   assert.equal(websearch.isOfficialCandidate('https://www.lemonde.fr/article'), false);
+  for (const u of ['https://www.artizo.fr/plombier/rouen', 'https://rouen.auto-ecole.info/x', 'https://valorissimo.com/', 'https://pro.superimmo.com/agence', 'https://entreprendre.service-public.fr/', 'https://www.economie.gouv.fr/x']) assert.equal(websearch.isOfficialCandidate(u), false, u);
+  // Un domaine qui y ressemble, sans en être un sous-domaine, reste possible ; la liste n'a pas de doublon.
+  for (const u of ['https://martin-artizo.fr/', 'https://pap-exemple.fr/', 'https://atelier-cci-exemple.fr/']) assert.equal(websearch.isOfficialCandidate(u), true, u);
+  assert.equal(new Set(websearch.NOT_OFFICIAL).size, websearch.NOT_OFFICIAL.length);
   assert.equal(websearch.isOfficialCandidate('https://durand-toiture-exemple.fr/'), true);
 });
 
