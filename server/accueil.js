@@ -24,6 +24,8 @@ export async function reponsesATraiter() {
   return (await db.listProspects({ statut: 'repondu', light: true, limit: 1000 })).filter(aTraiter).sort(parUrgence);
 }
 
+// Début de la réponse, coupé entre deux mots.
+const extrait = (t, n = 160) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length <= n ? x : `${x.slice(0, x.lastIndexOf(' ', n))}…`; };
 const court = (p) => ({ id: p.id, nom: p.nom, ville: p.ville || '', telephone: p.telephone ? telLisible(p.telephone) : '' });
 
 export async function vue({ now = new Date() } = {}) {
@@ -36,7 +38,7 @@ export async function vue({ now = new Date() } = {}) {
   const doc = (d) => ({ id: d.id, numero: d.numero || null, client: nomClient[d.client_id] || '', montant: d.montant || d.total_mensuel || null, date: d.envoye_le || d.echeance || d.date || null });
   const devis = docs.filter((d) => d.type === 'devis'); const factures = docs.filter((d) => d.type === 'facture');
   return {
-    reponses: reponses.slice(0, 5).map((p) => ({ ...court(p), date: p.date_reponse || null, extrait: String(p.reponse_extrait || '').replace(/\s+/g, ' ').slice(0, 160), rappel: !!p.rappel_demande })),
+    reponses: reponses.slice(0, 5).map((p) => ({ ...court(p), date: p.date_reponse || null, extrait: extrait(p.reponse_extrait), rappel: !!p.rappel_demande })),
     nbReponses: reponses.length,
     rdv: rdv.filter((p) => cejour(p.rdv_le)).map((p) => ({ ...court(p), rdv_le: p.rdv_le })),
     rdvAVenir: rdv.filter((p) => !cejour(p.rdv_le) && new Date(p.rdv_le) > now).slice(0, 5).map((p) => ({ ...court(p), rdv_le: p.rdv_le })),
