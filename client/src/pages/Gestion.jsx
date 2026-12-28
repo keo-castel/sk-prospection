@@ -44,7 +44,7 @@ export default function Gestion({ notify }) {
         <>
           {sub === 'dash' && <Dashboard {...ctx} />}
           {sub === 'clients' && <Clients {...ctx} />}
-          {sub === 'devis' && <DevisSection key={aSaisir ? 'saisie' : 'liste'} {...ctx} />}
+          {sub === 'devis' && <DevisSection {...ctx} />}
           {sub === 'factures' && <Documents type="facture" {...ctx} />}
           {sub === 'contrats' && <Documents type="contrat" {...ctx} />}
           {sub === 'recettes' && <Recettes {...ctx} />}
