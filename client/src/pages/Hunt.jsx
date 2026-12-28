@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, fmtTime } from '../api.js';
+import { api, fmtTime, STATUT_LABELS } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
-import { Field, Spinner } from '../ui.jsx';
+import { Field, Spinner, Chargement } from '../ui.jsx';
 
 export default function Hunt({ status, rules, notify, refresh, go }) {
   const [s, setS] = useState(null);
@@ -18,15 +18,15 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
   const chargerChasse = useCallback(() => api.get('/hunt').then(setHunt).catch(() => {}), []);
   useRafraichir(chargerChasse, hunt?.running ? 4000 : 20000);
 
-  useEffect(() => {
-    api.get('/settings').then((st) => {
-      setS(st);
+  const [erreur, setErreur] = useState(null);
+  const charger = useCallback(() => api.get('/settings').then((st) => {
+      setS(st); setErreur(null);
       setSecteurs(st.hunt.secteurs);
       setZones(st.hunt.zones.join(', '));
       setTranches(st.hunt.tranches);
       setMax(st.hunt.max);
-    });
-  }, []);
+    }).catch(setErreur), []);
+  useEffect(() => { charger(); }, [charger]);
 
   const toggle = (list, set, v) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
@@ -47,7 +47,7 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
     setBusy(true);
     try {
       const p = await api.post('/prospects', manual);
-      notify(`${p.nom} ajouté (${p.statut === 'approuve' ? 'approuvé' : p.statut.replace('_', ' ')})`);
+      notify(`${p.nom} ajouté (${p.statut === 'approuve' ? 'approuvé' : (STATUT_LABELS[p.statut] || p.statut).toLowerCase()})`);
       setManual({ siren: '', site: '', nom: '', ville: '' });
       refresh();
     } catch (err) {
@@ -57,7 +57,7 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
     }
   };
 
-  if (!s) return <Spinner />;
+  if (!s) return <Chargement erreur={erreur} onRetry={charger} quoi="la chasse" />;
   const groups = Object.entries(rules.GROUPES);
   const pct = hunt?.target ? Math.round((hunt.examined / hunt.target) * 100) : 0;
 
@@ -66,9 +66,9 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
       <div>
         <h1 className="title">Chasse</h1>
         <p className="subtitle">
-          L'annuaire officiel des entreprises (gratuit) donne les entreprises actives d'un secteur et d'une zone, avec leur dirigeant et leur effectif.
-          Pour chacune : recherche du site{status?.search.configured ? '' : ' (avec TAVILY_API_KEY ou une IA avec recherche web)'}, audit, coordonnées, besoins, message.
-          Les messages qui passent le validateur sont approuvés et partent seuls.
+          Choisis des métiers et une zone : le QG trouve les entreprises dans l'annuaire officiel, regarde leur site,
+          repère ce qui leur manque et leur écrit un message. Les messages sans défaut partent seuls.
+          {status && !status.search.configured && !status.ai.configured ? ' Les sites ne sont pas cherchés tant que la recherche web n\'est pas branchée (Réglages).' : ''}
         </p>
       </div>
 
@@ -115,7 +115,7 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
                 <div className="row between" style={{ margin: '10px 0 6px' }}>
                   <span>{hunt.examined} / {hunt.target} analysées · <b>{hunt.added}</b> ajoutées</span>
                   {hunt.running
-                    ? <button className="btn sm danger" onClick={async () => setHunt(await api.post('/hunt/cancel'))}>Arrêter</button>
+                    ? <button className="btn sm danger" onClick={async () => { try { setHunt(await api.post('/hunt/cancel')); notify('Chasse arrêtée'); } catch (e) { notify(e.message, true); } }}>Arrêter</button>
                     : <button className="btn sm" onClick={() => go('review')}>Voir les messages</button>}
                 </div>
                 <div className="bar"><div style={{ width: `${hunt.running ? pct : 100}%` }} /></div>
@@ -125,7 +125,7 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
               </>
             ) : <p className="small">Aucune chasse lancée depuis le démarrage.</p>}
             {status?.search.configured && status.search.quota.limit != null && (
-              <p className="small" style={{ marginTop: 10 }}>Crédits Tavily : {status.search.quota.used} / {status.search.quota.limit} ce mois-ci.</p>
+              <p className="small" style={{ marginTop: 10 }}>Recherches web : {status.search.quota.used} sur {status.search.quota.limit} ce mois-ci.</p>
             )}
           </div>
 
@@ -133,7 +133,7 @@ export default function Hunt({ status, rules, notify, refresh, go }) {
             <p className="eyebrow" style={{ margin: 0 }}>Ajouter une entreprise précise</p>
             <div className="grid g2">
               <Field label="Site"><input value={manual.site} onChange={(e) => setManual({ ...manual, site: e.target.value })} placeholder="dupont-batiment.fr" /></Field>
-              <Field label="SIREN"><input value={manual.siren} onChange={(e) => setManual({ ...manual, siren: e.target.value })} placeholder="123 456 789" /></Field>
+              <Field label="Numéro SIREN"><input value={manual.siren} onChange={(e) => setManual({ ...manual, siren: e.target.value })} placeholder="123 456 789" /></Field>
               <Field label="Nom"><input value={manual.nom} onChange={(e) => setManual({ ...manual, nom: e.target.value })} /></Field>
               <Field label="Ville"><input value={manual.ville} onChange={(e) => setManual({ ...manual, ville: e.target.value })} /></Field>
             </div>

@@ -23,13 +23,14 @@ const OBJECTIONS = [
 
 export default function Closing({ rules, notify }) {
   const [prix, setPrix] = useState({});
-  useEffect(() => { api.get('/settings').then((s) => setPrix(s.prix)); }, []);
+  // Sans réponse du serveur, la page reste utile : seuls les prix manquent.
+  useEffect(() => { api.get('/settings').then((s) => setPrix(s.prix)).catch((e) => notify(`Prix non chargés : ${e.message}`, true)); }, [notify]);
 
   return (
     <div className="stack" style={{ gap: 22 }}>
       <div>
-        <h1 className="title">Closing</h1>
-        <p className="subtitle">L'appel de découverte, les offres et les réponses aux objections les plus fréquentes chez les artisans, les agences et les PME.</p>
+        <h1 className="title">Arguments</h1>
+        <p className="subtitle">Les offres, les questions à poser au premier rendez-vous et quoi répondre aux hésitations les plus fréquentes chez les artisans, les agences et les PME.</p>
       </div>
 
       <div className="grid g3">
@@ -44,13 +45,13 @@ export default function Closing({ rules, notify }) {
 
       <div className="split">
         <div className="card">
-          <p className="eyebrow">Appel de découverte (15 min)</p>
+          <p className="eyebrow">Premier rendez-vous (15 min)</p>
           <ol style={{ lineHeight: 1.8, paddingLeft: 18, margin: 0 }}>{DECOUVERTE.map((q) => <li key={q}>{q}</li>)}</ol>
           <hr className="rule" style={{ margin: '16px 0' }} />
           <p className="small">Termine toujours par une date : « Je vous prépare une proposition, on la regarde ensemble jeudi à 10 h ou vendredi à 14 h ? »</p>
         </div>
         <div className="card">
-          <p className="eyebrow">Objections</p>
+          <p className="eyebrow">S'il hésite</p>
           <div className="stack">
             {OBJECTIONS.map(([o, r]) => (
               <div key={o}>

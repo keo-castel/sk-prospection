@@ -348,6 +348,10 @@ export function groundedIn(detail, text) {
   return toks.filter((t) => hay.includes(t)).length / toks.length >= 0.6;
 }
 
+// Une adresse e-mail complète : quelque chose, @, un domaine et sa fin (.fr, .com…). « contact@entreprise » ou
+// « contact entreprise.fr » ne partiraient jamais : on le dit à la saisie plutôt qu'au retour en erreur.
+export const adresseValide = (e) => /^[^\s@,;:<>()"']+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[a-z]{2,}$/iu.test(String(e || '')) && !/\.\.|\.@|^\./.test(e);
+
 // Adresses web citées qui ne sont ni à l'entreprise ni à nous. Le texte est rédigé à partir du site du prospect : une
 // adresse glissée là pour être recopiée ne doit pas partir sous notre nom. Permis : son site, son domaine e-mail, le
 // nôtre, et un nom d'entreprise qui est lui-même une adresse (« renov.fr »).
@@ -362,6 +366,7 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   const n = words(body);
 
   add('destinataire', !!p.email, p.email ? `Destinataire : ${p.email}` : 'Aucune adresse e-mail (passer en « À appeler » ou en saisir une)');
+  if (p.email && !adresseValide(p.email)) add('adresse_forme', false, `« ${p.email} » n'est pas une adresse e-mail complète : corrige-la (exemple : contact@entreprise.fr)`);
   const domaine = (p.email || '').split('@')[1];
   add('opposition', !opposition.some((o) => o === p.email || o === domaine), "Adresse absente de la liste d'opposition");
   if (p.email) {

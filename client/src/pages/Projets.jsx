@@ -3,12 +3,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
-import { Spinner, Empty, Pill, copy } from '../ui.jsx';
+import { Spinner, Empty, Pill, Chargement, copy } from '../ui.jsx';
 import Chibi from '../office/Chibi.jsx';
 import { BY_ID } from '../office/team.js';
 import { adresseWeb } from '../../../partage/liens.js';
 
-const TONE = { brief: '', pret: 'copper', lance: 'ok', a_relire: 'copper', livre: 'ok', annule: '' };
+const TONE = { brief: '', pret: 'copper', lance: 'green', a_relire: 'copper', livre: 'green', annule: '' };
 const dateFr = (iso) => (iso ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 
 function Brancher({ v, notify, load }) {
@@ -78,7 +78,7 @@ function Libre({ notify, load }) {
       </div>
       {!c ? <Spinner /> : (
         <select value={f.cible} onChange={(e) => setF({ ...f, cible: e.target.value })}>
-          <option value="">Une entreprise hors base (tape son nom)</option>
+          <option value="">Une entreprise qui n'est pas dans le QG (tape son nom)</option>
           {c.comptes.length > 0 && <optgroup label="Analyses de comptes (Awa)">{c.comptes.map((a) => <option key={a.id} value={`a:${a.id}`}>{a.nom}</option>)}</optgroup>}
           {c.clients.length > 0 && <optgroup label="Clients">{c.clients.map((x) => <option key={x.id} value={`c:${x.id}`}>{x.nom}</option>)}</optgroup>}
           {c.prospects.length > 0 && <optgroup label="Prospects en cours">{c.prospects.map((x) => <option key={x.id} value={`p:${x.id}`}>{x.nom}{x.ville ? ` (${x.ville})` : ''}</option>)}</optgroup>}
@@ -124,7 +124,7 @@ function Retouches({ p, v, notify, load, fermer }) {
         {(p.apercu_url || p.pr_url) && (
           <div className="small row" style={{ gap: 12, flexWrap: 'wrap' }}>
             {p.apercu_url && <a href={adresseWeb(p.apercu_url)} target="_blank" rel="noreferrer">Tester l'aperçu ↗</a>}
-            {p.pr_url && <a href={adresseWeb(p.pr_url)} target="_blank" rel="noreferrer">Voir la pull request ↗</a>}
+            {p.pr_url && <a href={adresseWeb(p.pr_url)} target="_blank" rel="noreferrer">Voir le travail rendu sur GitHub ↗</a>}
           </div>
         )}
         <label className="small"><b>Ce que Karim doit changer</b></label>
@@ -179,7 +179,7 @@ function Projet({ p, v, notify, load }) {
       )}
       {session && <div className="small">Dernière session : {dateFr(session.lance_le)} · <a href={adresseWeb(session.url)} target="_blank" rel="noreferrer">Regarder Karim travailler ↗</a></div>}
       {p.apercu_url && <div className="small"><a className="btn sm" href={adresseWeb(p.apercu_url)} target="_blank" rel="noreferrer">Tester le site ↗</a> <span style={{ opacity: 0.7 }}>aperçu Netlify, mis à jour à chaque retouche</span></div>}
-      {p.pr_url && <div className="small">Travail rendu : <a href={adresseWeb(p.pr_url)} target="_blank" rel="noreferrer">{p.pr_url.replace('https://github.com/', '')} ↗</a>{p.resume ? ` · ${p.resume}` : ''}</div>}
+      {p.pr_url && <div className="small">Travail rendu : <a className="lien-tel" href={adresseWeb(p.pr_url)} target="_blank" rel="noreferrer">{p.pr_url.replace('https://github.com/', '')} ↗</a>{p.resume ? ` · ${p.resume}` : ''}</div>}
       <div className="row" style={{ flexWrap: 'wrap' }}>
         {p.statut === 'pret' && <button className="btn primary" disabled={busy || !v.config.pret} title={v.config.pret ? '' : "Branche d'abord Karim"} onClick={() => act(() => api.post(`/projets/${p.id}/lancer`, { baseUrl: location.origin }), 'Karim est lancé 🚀')}>Lancer Karim</button>}
         {p.statut === 'lance' && <button className="btn sm" disabled={busy} onClick={() => act(() => api.post(`/projets/${p.id}/statut`, { statut: 'a_relire' }), 'Projet à relire')}>Karim a fini : à relire</button>}
@@ -195,9 +195,10 @@ function Projet({ p, v, notify, load }) {
 
 export default function Projets({ notify }) {
   const [v, setV] = useState(null);
-  const load = useCallback(() => api.get('/projets').then(setV).catch((e) => notify(e.message, true)), [notify]);
+  const [erreur, setErreur] = useState(null);
+  const load = useCallback(() => api.get('/projets').then((r) => { setV(r); setErreur(null); }).catch(setErreur), []);
   useRafraichir(load, 15000);
-  if (!v) return <Spinner />;
+  if (!v) return <Chargement erreur={erreur} onRetry={load} quoi="les projets" />;
   const karim = BY_ID.developpeur;
   const creer = async (id) => { try { await api.post('/projets', { devis_id: id }); notify('Projet créé : Karim écrit le cahier des charges'); load(); } catch (e) { notify(e.message, true); } };
   const actifs = v.projets.filter((p) => !['livre', 'annule'].includes(p.statut));
