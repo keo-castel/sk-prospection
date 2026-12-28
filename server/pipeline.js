@@ -82,7 +82,7 @@ export function derive(p, s) {
 
 export async function validate(p) {
   const [s, opposition] = await Promise.all([db.settings(), db.opposition()]);
-  if (p.canal === 'sms') return validateSms(p.sms, p, { opposition });
+  if (p.canal === 'sms') return validateSms(p.sms, p, { sender: s.sender, opposition });
   return validateMessage({ objet: p.objet, corps: p.message }, p, { sender: s.sender, opposition });
 }
 
@@ -126,7 +126,7 @@ export async function enrich(company, { siteUrl = null, log } = {}) {
   }
   const a = siteInfo.audit && !siteInfo.audit.error ? siteInfo.audit : null;
   // Adresses classées, sans celles dont le domaine ne reçoit sûrement pas d'e-mails (elles reviendraient en erreur).
-  const emails = a ? await garderJoignables(rankEmails(a.emails, a.domain, company.dirigeant)) : [];
+  const emails = a ? await garderJoignables(rankEmails(a.emails, a.domain, company.dirigeant, company)) : [];
   const p = {
     ...company,
     secteur,
@@ -175,7 +175,7 @@ export async function refresh(id, { rewrite = false, reaudit = false } = {}) {
   if (reaudit && p.site) {
     try {
       const audit = await auditSite(p.site);
-      const emails = await garderJoignables(rankEmails([...(p.emails || []), ...audit.emails], audit.domain, p.dirigeant));
+      const emails = await garderJoignables(rankEmails([...(p.emails || []), ...audit.emails], audit.domain, p.dirigeant, p));
       Object.assign(patch, { audit, site: audit.finalUrl, emails, phones: [...new Set([...(p.phones || []), ...audit.phones])] });
       if (!p.email && emails[0]) Object.assign(patch, { email: emails[0], email_source: 'site' });
       if (!p.telephone && audit.phones[0]) patch.telephone = audit.phones[0];

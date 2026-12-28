@@ -1,6 +1,6 @@
 // Lecture et audit d'un site web : ce qui se voit depuis l'extérieur (mobile, HTTPS, âge, formulaires,
 // outils déjà en place) et les coordonnées publiées (e-mails, téléphones, SIREN).
-import { estPrestataire, adresseHorsEntreprise } from './adresses.js';
+import { FREE_MAIL, estPrestataire, adresseHorsEntreprise, adresseRessemble } from './adresses.js';
 import { lire } from './reseau.js';
 import { lireHtml, parcourir, borne } from './html.js';
 import { lienLinkedin } from '../partage/liens.js';
@@ -92,20 +92,19 @@ export function extractContacts(html, text, $ = lireHtml(html)) {
   };
 }
 
-const FREE_MAIL = /@(gmail|hotmail|outlook|live|yahoo|orange|wanadoo|free|sfr|laposte|neuf|icloud|aol|bbox|numericable)\./i;
 const GENERIC_LOCAL = /^(contact|info|infos|accueil|bonjour|hello|agence|commercial|devis|secretariat|administratif|direction|bureau)@/i;
 const NO_PROSPECT = /^(no-?reply|ne-?pas-?repondre|rgpd|dpo|privacy|webmaster|support|recrutement|rh|jobs|compta|comptabilite|facturation)@/i;
 
 // Classe les e-mails : adresse du domaine de l'entreprise d'abord, adresse « contact@ » ensuite, messageries grand public en dernier.
 // Les adresses de prestataires (créateur du site, hébergeur…) sont écartées.
-export function rankEmails(emails, domain, dirigeant) {
+export function rankEmails(emails, domain, dirigeant, entreprise = {}) {
   const nomDir = dirigeant?.nom ? dirigeant.nom.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '') : null;
   const score = (e) => {
     if (NO_PROSPECT.test(e) || estPrestataire(e) || adresseHorsEntreprise(e)) return -10;
     let s = 0;
     const host = e.split('@')[1] || '';
     if (domain && (host === domain || host.endsWith(`.${domain}`))) s += 10;
-    else if (FREE_MAIL.test(e)) s += 3;
+    else if (FREE_MAIL.test(e)) s += adresseRessemble(e, { ...entreprise, dirigeant, audit: { domain } }) ? 5 : 3;
     if (nomDir && e.split('@')[0].includes(nomDir)) s += 4;
     // Adresse au nom de l'entreprise (« segpp@segpp.fr ») : quelqu'un l'a créée exprès, elle existe presque toujours,
     // alors qu'un « contact@ » affiché par le modèle du site n'a parfois jamais été ouvert.
