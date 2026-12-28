@@ -11,7 +11,7 @@ const SYSTEM = `Tu rédiges des e-mails de prospection B2B en français pour SK 
 
 Règles absolues :
 - Vouvoiement. Ton direct, humain, d'artisan à artisan : pas de jargon (« digitalisation », « solution innovante », « booster », « ROI » sont interdits).
-- Court : le message complet fait 80 à 130 mots. Phrases simples.
+- Très court : accroche, constat, solution et question font ensemble 45 à 75 mots, jamais plus de 85. Quatre ou cinq phrases simples, lisibles d'un coup d'œil sur un téléphone. Un seul constat, pas d'énumération, rien qui répète une phrase précédente.
 - Tu ne cites que des faits fournis. Aucun chiffre, aucun résultat client, aucune promesse inventés. Pas de prix.
 - Le constat est prudent : « je n'ai pas trouvé », « il semble », jamais « vous n'avez pas ».
 - Une seule offre mise en avant, liée au constat principal.
@@ -23,10 +23,10 @@ const SCHEMA = {
   type: 'object',
   properties: {
     objet: { type: 'string' },
-    accroche: { type: 'string', description: "1 phrase : un détail concret et vrai lu sur le site (spécialité, ancienneté, zone, label…), ou le contexte si pas de site" },
+    accroche: { type: 'string', description: "1 phrase courte (15 mots au plus) : un détail concret et vrai lu sur le site (spécialité, ancienneté, zone, label…), ou le contexte si pas de site" },
     accroche_detail: { type: 'string', description: "Le détail exact repris du site, mot pour mot (vide s'il n'y a pas de site)" },
-    constat: { type: 'string', description: '1 à 2 phrases sur le besoin principal, formulé prudemment' },
-    solution: { type: 'string', description: '1 à 2 phrases : ce que SK Automation ferait concrètement pour eux' },
+    constat: { type: 'string', description: '1 phrase sur le besoin principal, formulé prudemment (20 mots au plus)' },
+    solution: { type: 'string', description: '1 phrase : ce que SK Automation ferait concrètement pour eux (25 mots au plus)' },
     appel_action: { type: 'string', description: "1 question fermée : proposer d'envoyer un aperçu (maquette ou captures), sans engagement, sans demander d'appel" },
     sms: { type: 'string', description: `Version SMS de ${SMS_MAX} caractères max, commence par Bonjour, cite SK Automation, finit par « STOP pour ne plus recevoir. »` },
     besoin_principal: { type: 'string', enum: Object.keys(BESOINS) },

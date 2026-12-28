@@ -19,6 +19,7 @@ import * as communication from './communication.js';
 import * as linkedin from './linkedin.js';
 import * as apercu from './apercu.js';
 import * as telephone from './telephone.js';
+import * as visites from './visites.js';
 import { searchConfigured, searchQuota, refreshQuota, checkTavily } from './websearch.js';
 import { smsConfigured } from './sms.js';
 import { verifySmtp, verifyImap, sendEmail, fromAddress, smtpConfigured, imapConfigured, boitesEnvoi, boitesLecture } from './mailer.js';
@@ -294,6 +295,10 @@ route('POST', '/prospects/:id/apercu', async ({ params, body }) => {
 });
 
 // ---------- Mode appel ----------
+route('GET', '/visites', ({ query }) => visites.vue({ depart: query.depart, rayon: query.rayon }));
+route('POST', '/prospects/:id/visite', async ({ params, body }) => fiche(await visites.noter(params.id, body)));
+route('POST', '/prospects/:id/visite/annuler', async ({ params }) => fiche(await visites.annuler(params.id)));
+route('GET', '/resultats', async () => (await import('./resultats.js')).resultats());
 route('GET', '/telephone', () => telephone.vue());
 route('GET', '/telephone/:id', async ({ params }) => ({ ...fiche(await mustGet(params.id)), ...(await telephone.preparation(params.id)) }));
 route('POST', '/prospects/:id/appel', async ({ params, body }) => fiche(await telephone.noterAppel(params.id, body)));

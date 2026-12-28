@@ -7,6 +7,7 @@ import { siteDouteux } from './correspondance.js';
 import { baseApercu, lienApercu, lienPourEmail, interlocuteur, preparerApercu, MOMENTS, momentValide } from './apercu.js';
 import { domaineRecoitMails, domaineEmail } from './adresses.js';
 import { localParts, jourOuvre, apresJoursOuvres, instant, jourFr, heureFr } from './calendrier.js';
+import { MODES, rdvSansSuite } from './rdv.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const JOUR = 86400_000;
@@ -25,6 +26,8 @@ export function motifAppel(p, now = new Date()) {
     const prevu = (p.appels || []).at(-1)?.resultat === 'injoignable' ? `Pas joint la dernière fois (essai ${p.injoignable || 1})` : `Rappel prévu le ${jourFr(p.rappel_le)}`;
     return { rang: p.rappel_demande ? 0 : 1, motif: p.rappel_demande ? `Demande à être rappelé ${momentDemande(p)}` : prevu };
   }
+  const d = p.demande_site;
+  if (d && (!depuis || depuis < d.date)) return { rang: -1, motif: `Demande reçue depuis notre site${d.besoin ? ` : ${d.besoin.charAt(0).toLowerCase()}${d.besoin.slice(1)}` : ''}` };
   if (p.rappel_demande && (!depuis || depuis < p.rappel_demande.date)) return { rang: 0, motif: `Demande à être rappelé ${momentDemande(p)}` };
   if (p.statut === 'repondu' && !depuis) return { rang: 0, motif: 'A répondu à notre e-mail' };
   const vue = p.apercu?.derniere_vue;
@@ -80,7 +83,18 @@ const dateValide = (v, now) => {
   return d.toISOString();
 };
 
-export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, telephone = '' } = {}, { now = new Date() } = {}) {
+// Rendez-vous pris (appel ou visite). Confirmation écrite : elle part dans quelques minutes (tâche planifiée), le temps
+// d'annuler une erreur de bouton.
+export function champsRdv(p, { rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '' }, now) {
+  const le = dateValide(rdv, now);
+  const a = String(email || '').trim().toLowerCase();
+  if (a && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(a)) throw fail(400, "L'adresse e-mail n'est pas valable");
+  return {
+    statut: 'rdv', a_repondu: true, rdv_le: le, rdv_note_le: now.toISOString(), injoignable: 0, rdv_mode: MODES[mode] ? mode : null, rdv_confirmer: !!(confirmer && le && (a || p.email)),
+    ...(a && a !== p.email ? { email: a, email_source: 'appel', emails: [...new Set([a, ...(p.emails || [])])], bounce: false, adresse_hors: null } : {}),
+  };
+}
+export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel = null, rdv_le: rdv = null, rdv_mode: mode = null, confirmer = false, email = '', telephone = '' } = {}, { now = new Date() } = {}) {
   if (!RESULTATS.includes(resultat) || resultat === 'email') throw fail(400, "Résultat d'appel inconnu");
   const p = await db.getProspect(id);
   if (!p) throw fail(404, 'Fiche introuvable');
@@ -92,8 +106,8 @@ export async function noterAppel(id, { resultat, notes = '', rappel_le: rappel =
   let patch = { appels, rappel_le: null };
   let action;
   if (resultat === 'rdv') {
-    const le = dateValide(rdv, now);
-    patch = { ...patch, statut: 'rdv', a_repondu: true, rdv_le: le, injoignable: 0 };
+    patch = { ...patch, ...champsRdv(p, { rdv_le: rdv, rdv_mode: mode, confirmer, email }, now) };
+    const le = patch.rdv_le;
     action = le ? `RDV pris le ${jourFr(le)} à ${heureFr(le)}` : 'RDV pris au téléphone';
   } else if (resultat === 'rappeler') {
     const le = dateValide(rappel, now) || instant(apresJoursOuvres(localParts(now).ymd, 2), 10).toISOString();
@@ -140,7 +154,7 @@ export async function annulerAppel(id) {
   return db.updateProspect(p.id, {
     appels: p.appels.slice(0, -1), statut: dernier.statut_avant, rappel_le: null, raison_ecart: null,
     ...(dernier.resultat === 'injoignable' ? { injoignable: Math.max(0, (p.injoignable || 1) - 1) } : {}),
-    ...(dernier.resultat === 'rdv' ? { rdv_le: null, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
+    ...(dernier.resultat === 'rdv' ? { rdv_le: null, rdv_confirmer: false, a_repondu: ['repondu', 'rdv', 'devis', 'signe'].includes(dernier.statut_avant) } : {}),
   }, 'Appel annulé (erreur de bouton)');
 }
 
@@ -230,14 +244,16 @@ export async function listeDuMatin({ now = new Date(), baseUrl = '', max = 12 } 
   const { ymd } = localParts(now);
   // Les rappels prévus plus tard dans la journée en font partie.
   const { file, rdv } = await fileAppels({ now: instant(ymd, 19) });
+  const passes = await rdvSansSuite(now);
   const rdvJour = rdv.filter((p) => localParts(new Date(p.rdv_le)).ymd === ymd);
-  if (!file.length && !rdvJour.length) return false;
+  if (!file.length && !rdvJour.length && !passes.length) return false;
   const prenom = (s.sender.appelant || '').trim().split(/\s+/)[0] || '';
   const liste = file.slice(0, max);
   const contact = (p) => (p.dirigeant?.nom ? ` (${p.dirigeant.prenom || ''} ${p.dirigeant.nom})`.replace('( ', '(') : '');
   const texte = [
     `Bonjour${prenom ? ` ${prenom}` : ''},`,
     rdvJour.length ? `RDV aujourd'hui\n${rdvJour.map((p) => `• ${heureFr(p.rdv_le)} : ${p.nom}${contact(p)}, ${telLisible(telDe(p)) || 'pas de numéro'}`).join('\n')}` : null,
+    passes.length ? `Comment ça s'est passé ?\n${passes.slice(0, 5).map((p) => `• ${p.nom}, RDV du ${jourFr(p.rdv_le)} : note la suite dans le QG (devis, à rappeler, pas intéressé)`).join('\n')}` : null,
     liste.length ? `À appeler aujourd'hui, dans cet ordre\n${liste.map((p, i) => `${i + 1}. ${p.nom}${contact(p)}, ${p.ville || ''}\n   ${p.telephone}\n   ${p.motif}`).join('\n')}` : null,
     file.length > max ? `${file.length - max} autres attendent dans le QG.` : null,
     baseUrl ? `Script, aperçu à envoyer et compte rendu en un clic : ${baseUrl}/#calls` : null,

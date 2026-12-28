@@ -72,7 +72,7 @@ export async function verifySmtp(boite = null) {
 // Texte brut volontairement : un e-mail simple, comme écrit à la main, passe mieux les filtres anti-spam qu'un HTML chargé.
 // boite : celle de la conversation (boiteDe) ; par défaut, la boîte de SK si elle est branchée.
 // interne : message du QG à l'équipe (alerte, liste d'appels), sans lien de désinscription.
-export async function sendEmail({ to, subject, text, inReplyTo = null, senderName = '', boite = null, interne = false }) {
+export async function sendEmail({ to, subject, text, inReplyTo = null, senderName = '', boite = null, interne = false, agenda = null }) {
   boite = boite && envoiPret(config(boite)) ? boite : boiteParDefaut();
   const from = fromAddress(boite);
   const headers = {};
@@ -85,6 +85,8 @@ export async function sendEmail({ to, subject, text, inReplyTo = null, senderNam
     text,
     headers,
     ...(inReplyTo ? { inReplyTo, references: [inReplyTo] } : {}),
+    // Rendez-vous : le fichier que l'agenda du téléphone sait ouvrir.
+    ...(agenda ? { attachments: [{ filename: 'rendez-vous.ics', content: agenda, contentType: 'text/calendar; charset=utf-8; method=PUBLISH' }] } : {}),
   });
   return { messageId: info.messageId, accepted: info.accepted, rejected: info.rejected, boite, from };
 }

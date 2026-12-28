@@ -5,6 +5,7 @@ import { estPrestataire, memeEntreprise, domaineEmail, FREE_MAIL, adresseHorsEnt
 import { adresseWeb, domainesCites, domainesEtrangers } from '../partage/liens.js';
 import { dirigeantSur } from './sirene.js';
 import { siteDouteux } from './correspondance.js';
+import { SOURCES_PUBLIQUES } from './annuaires.js';
 
 // ---------- Besoins ----------
 // poids : importance dans le score. mention : le besoin peut servir d'accroche dans le premier message.
@@ -110,6 +111,18 @@ export function signature(sender = DEFAULT_SENDER) {
 }
 
 export const OPT_OUT = "Si ce n'est pas un sujet pour vous, répondez simplement « stop » et je ne vous écrirai plus.";
+
+// D'où vient l'adresse, quand elle sort d'une liste publique : dit une fois, juste après la phrase de désinscription.
+// L'information est due à la personne (RGPD, article 14), et une source connue rassure. Rien si l'adresse vient du site.
+const MENTIONS = [...new Set(Object.values(SOURCES_PUBLIQUES).map((x) => x.mention))];
+export function mentionSource(corps, p) {
+  if (typeof corps !== 'string') return corps;
+  const mention = SOURCES_PUBLIQUES[p?.sources_contact?.[String(p?.email || '').toLowerCase()]]?.mention;
+  let t = corps;
+  for (const m of MENTIONS) if (m !== mention) t = t.replace(` ${m}`, '');
+  if (!mention || t.includes(mention) || !t.includes(OPT_OUT)) return t;
+  return t.replace(OPT_OUT, `${OPT_OUT} ${mention}`);
+}
 
 // Message pas encore parti dont la signature n'est plus celle de Réglages (écrit avant que tu renseignes ton nom, ou
 // avant un changement de téléphone ou de site) : on remet le bloc de signature à jour, sans toucher au reste.
@@ -242,7 +255,7 @@ export function callScript(p, sender = DEFAULT_SENDER, { lien = null } = {}) {
   const v = secteurById(p.secteur)?.vocab || { metier: 'votre activité', clients: 'vos clients', projets: 'réalisations' };
   const b = besoinPrincipal(p.besoins);
   const d = dirigeantSur(p.dirigeant);
-  const qui = d ? `${d.prenom} ${d.nom}` : 'le ou la responsable';
+  const qui = p.demande_site?.nom || (d ? `${d.prenom} ${d.nom}` : 'le ou la responsable');
   const moi = (sender.appelant || sender.nom || '').trim().split(/\s+/)[0] || '[ton prénom]';
   const ou = sender.base ? `, on est basés à ${sender.base}` : '';
   const site = siteAffichable(sender.site);
@@ -250,8 +263,10 @@ export function callScript(p, sender = DEFAULT_SENDER, { lien = null } = {}) {
   const revenu = !!(p.bounce || p.adresse_hors);
   const ecrit = !!(p.fin_sequence || p.date_envoi);
   const rappel = p.rappel_demande; const vu = p.apercu?.premiere_vue; const joint = (p.appels || []).some((a) => a.resultat === 'rappeler');
-  const cas = rappel ? 'demande' : joint ? 'suite' : p.a_repondu ? 'repondu' : vu ? 'vu' : revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
+  const site_ = p.demande_site && !(p.appels || []).some((a) => a.date > p.demande_site.date && a.resultat !== 'injoignable') ? p.demande_site : null;
+  const cas = site_ ? 'site' : rappel ? 'demande' : joint ? 'suite' : p.a_repondu ? 'repondu' : vu ? 'vu' : revenu ? 'revenu' : ecrit ? 'ecrit' : 'froid';
   const ouverture = {
+    site: `« Vous nous avez laissé une demande sur notre site${site_?.besoin ? ` (« ${site_.besoin} »)` : ''}, merci. C'est un bon moment pour en parler ? »\nPuis : « Racontez-moi ce qui vous a donné envie de nous écrire. » et l'écouter jusqu'au bout.${site_?.message ? `\nSon message : « ${site_.message} »` : ''}`,
     demande: `« Vous avez demandé à être rappelé après avoir regardé l'aperçu qu'on a préparé pour ${p.nom}. C'est un bon moment ? »\nPuis : « Qu'est-ce qui vous a plu, et qu'est-ce que vous changeriez ? »`,
     suite: `« On s'était parlé il y a quelques jours et vous m'aviez dit de vous rappeler. C'est un bon moment ? »`,
     repondu: `« Vous avez répondu à notre e-mail au sujet de votre site, merci. Je préférais vous appeler, c'est plus simple de vive voix : c'est un bon moment ? »`,
@@ -382,6 +397,8 @@ export function validateMessage({ objet, corps }, p, { sender = DEFAULT_SENDER, 
   const dir = dirigeantSur(p.dirigeant);
   add('nom', motsDuNom(p).some((m) => citeMot(texte, m)) || (dir?.nom && texte.includes(norm(dir.nom))), "Le nom de l'entreprise ou du dirigeant est cité");
   add('signature', !!sender.nom && body.includes(sender.nom), sender.nom ? `Signature (${sender.nom})` : 'Signature : renseigne ton nom dans Réglages');
+  // Refus noté au registre national : jamais de message automatique. Reste possible à la main si c'est elle qui t'a contacté.
+  if (p.opposition_prospection) add('registre', false, "Cette entreprise refuse la prospection (registre national) : n'écris que si c'est elle qui t'a contacté", 'warning');
   add('optout', /stop|ne (?:plus )?(?:vous )?(?:recevoir|écrire|écrirai)|désinscri/i.test(body), 'Possibilité de ne plus être contacté (RGPD)');
   add('spam', !SPAM_ERR.test(`${objet} ${body}`), 'Aucune formule de spam (« cliquez ici », « !! »…)');
   add('spam_doux', !SPAM_WARN.test(`${objet} ${body}`), 'Pas de mots qui déclenchent les filtres (gratuit, promo, urgent…)', 'warning');

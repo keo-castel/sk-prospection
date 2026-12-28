@@ -60,6 +60,6 @@ test("recherche web de base sur Haiku, filtrée ailleurs ; chaque tâche citée 
       vues.add(m[2]);
     }
   }
-  for (const id of ['site', 'message', 'relecture', 'reponse', 'analyse-appel', 'cahier', 'compte', 'brief-appel', 'marche', 'posts']) assert.ok(vues.has(id), `tâche ${id} jamais utilisée`);
-  assert.equal(tableau().length, 10);
+  for (const id of ['site', 'message', 'relecture', 'reponse', 'analyse-appel', 'cahier', 'compte', 'brief-appel', 'marche', 'posts', 'apercu']) assert.ok(vues.has(id), `tâche ${id} jamais utilisée`);
+  assert.equal(tableau().length, 11);
 });
