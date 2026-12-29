@@ -1,6 +1,7 @@
 // Bout en bout, sans réseau : annuaire et sites simulés, boîte d'envoi factice, stockage en mémoire.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { localParts, lundiDe } from './calendrier.js';
 
 process.env.SMTP_HOST = 'json';
 process.env.SMTP_USER = 'keo@sk-automation.fr';
@@ -31,6 +32,9 @@ globalThis.fetch = async (url) => {
   throw new Error(`réseau coupé dans les tests : ${u}`);
 };
 
+// Tâches du matin notées comme faites. Sinon, un jour ouvré après 8 h, tick() met l'entretien des fiches en file (les
+// envois l'attendent, c'est voulu) et envoie le bilan de la semaine : le résultat dépendrait du jour où le test tourne.
+const matinFait = () => { const { ymd } = localParts(new Date()); return { entretienFait: ymd, lastBilanSemaine: lundiDe(ymd) }; };
 let db; let api; let autopilot; let mailer; let pipeline;
 const call = async (method, path, body) => {
   const r = await api.handle({ method, path, body, query: {} });
@@ -47,6 +51,7 @@ before(async () => {
   mailer = await import('./mailer.js');
   pipeline = await import('./pipeline.js');
   await db.updateSettings({ sender: { nom: 'Kéo Castel' } });
+  await db.setState('autopilot', matinFait());
 });
 
 test('ajout par le site : SIREN lu dans les mentions, audit, e-mail, message, approbation auto', async () => {

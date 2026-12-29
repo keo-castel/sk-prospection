@@ -5,6 +5,7 @@ import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxImap, courriel, jours } from './essais/boite.js';
 import { fauxSmtp } from './essais/smtp.js';
+import { localParts, lundiDe } from './calendrier.js';
 
 for (const k of ['SUPABASE_URL', 'VITE_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'IMAP_HOST', 'SK_IMAP_HOST', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'TAVILY_API_KEY', 'BREVO_API_KEY', 'HUNTER_API_KEY', 'ZEROBOUNCE_API_KEY', 'ALLOWED_EMAILS', 'URL']) delete process.env[k];
 const reel = globalThis.fetch;
@@ -32,12 +33,15 @@ beforeEach(async () => {
   for (const s of [origine, sk]) { s.mode = 'ok'; s.recus.length = 0; }
   await demarrer();
 });
+// Tâches du matin notées comme faites. Sinon, un jour ouvré après 8 h, tick() met l'entretien des fiches en file (les
+// envois l'attendent, c'est voulu) et envoie le bilan de la semaine : le résultat dépendrait du jour où le test tourne.
+const matinFait = () => { const { ymd } = localParts(new Date()); return { entretienFait: ymd, lastBilanSemaine: lundiDe(ymd) }; };
 // Base neuve, autopilote en marche. Renvoie le stockage, pour y simuler une panne.
 async function demarrer(options) {
   const m = memoire(null, options);
   db.useStore(m);
   await db.updateSettings({ sender, dryRun: false, autoRelance: true, warmup: false, joursOuvres: false, activeFrom: 0, activeTo: 24, dailyHunt: { enabled: false }, alertes: { email: 'alertes@exemple-equipe.test', parEmail: true, resume: false } });
-  await db.setState('autopilot', { running: true, nextAt: 0 });
+  await db.setState('autopilot', { running: true, nextAt: 0, ...matinFait() });
   await db.setState('supervision', { derniereRonde: Date.now() });
   return m;
 }
@@ -57,6 +61,21 @@ const vieillir = async (p) => {
   await db.updateProspect(p.id, { envoi_en_cours: { ...(await db.getProspect(p.id)).envoi_en_cours, date } });
   await db.setState('autopilot', { envois: { [p.id]: date } });
 };
+
+// ---------- Entretien du matin ----------
+test('entretien des fiches en file ou en cours : rien ne part, puis l\'envoi reprend dès qu\'il est fini, même en échec', async () => {
+  const p = await fiche('Zephyra');
+  await db.addJobs([{ type: 'entretien', payload: {}, priority: 5 }]);
+  await tour();
+  assert.equal(recus(p).length, 0, 'en file : l\'entretien peut encore écarter la fiche');
+  const tache = await db.claimJob();
+  await tour();
+  assert.equal(recus(p).length, 0, 'en cours');
+  await db.jobDone(tache.id, 'registre en panne');
+  await tour();
+  assert.equal(recus(p).length, 1, 'fini : le message part');
+  assert.equal((await db.getProspect(p.id)).statut, 'envoye');
+});
 
 // ---------- Envoi interrompu ----------
 test('la connexion tombe après la remise du message : jamais renvoyé, Inès demande, « Non » le remet en file', async () => {
