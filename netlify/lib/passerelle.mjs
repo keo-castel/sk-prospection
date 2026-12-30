@@ -1,7 +1,7 @@
 // Passage commun entre une requête Netlify et les routes du QG (server/api.js), pour les deux fonctions : api.mjs
 // (l'équipe, avec compte) et public.mjs (liens privés des clients et prospects, sans compte).
 import { handle, setKicker } from '../../server/api.js';
-import { requireUser, json, workerSecret } from './auth.mjs';
+import { requireUser, json, reveillerWorker } from './auth.mjs';
 
 // Corps d'une demande publique : une signature dessinée pèse au plus 400 Ko, le reste quelques lignes.
 export const CORPS_PUBLIC_MAX = 1_000_000;
@@ -29,7 +29,7 @@ export async function traiter(req, context) {
   }
   const siteUrl = context?.site?.url || process.env.URL;
   // Chasse lancée : la fonction en arrière-plan prend le relais (jusqu'à 15 minutes).
-  setKicker(() => fetch(`${siteUrl}/.netlify/functions/worker`, { method: 'POST', headers: { 'x-worker-secret': workerSecret() } }));
+  setKicker(() => reveillerWorker(siteUrl));
   const out = await handle({
     method: req.method,
     path: url.pathname.replace(/^\/api/, '') || '/',

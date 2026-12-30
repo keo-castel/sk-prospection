@@ -16,7 +16,7 @@ export const compteAutorise = (user, liste = allowed()) => !!user?.email && !!(u
   && liste.includes(user.email.toLowerCase());
 
 export async function requireUser(req) {
-  if (!allowed().length) throw Object.assign(new Error("ALLOWED_EMAILS n'est pas réglé sur Netlify : ajoute ton adresse e-mail dans les variables d'environnement."), { status: 503 });
+  if (!allowed().length) throw Object.assign(new Error("ALLOWED_EMAILS n'est pas réglé : ajoute ton adresse e-mail dans les réglages du QG en ligne."), { status: 503 });
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (!token) throw Object.assign(new Error("Tu n'es pas connecté"), { status: 401 });
   const { data, error } = await supabase().auth.getUser(token);
@@ -28,3 +28,7 @@ export async function requireUser(req) {
 // Secret partagé entre l'API, la tâche planifiée et le worker (dérivé de la clé serveur : rien de plus à régler).
 export const workerSecret = () => process.env.WORKER_SECRET
   || crypto.createHash('sha256').update(`skp-worker:${process.env.SUPABASE_SERVICE_ROLE_KEY || ''}`).digest('hex');
+
+// Réveille le travail en arrière-plan : la fonction « worker » du site, ou, sur notre serveur (serveur/index.mjs), la
+// machine elle-même (QG_INTERNE) sans repasser par Internet.
+export const reveillerWorker = (siteUrl) => fetch(`${process.env.QG_INTERNE || siteUrl}/.netlify/functions/worker`, { method: 'POST', headers: { 'x-worker-secret': workerSecret() } });
