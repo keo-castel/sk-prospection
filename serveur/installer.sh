@@ -44,6 +44,8 @@ deja() { grep -q "^$1=" /etc/qg/qg.env; }
 demander() {
   local nom=$1 question=$2 secret=${3:-} obligatoire=${4:-} defaut=${5:-} v=''
   if deja "$nom"; then return; fi
+  # Relancé sans clavier : on garde ce qui est réglé.
+  if ! { : < /dev/tty; } 2> /dev/null; then [ -z "$obligatoire" ] || { echo "Réglage manquant : $nom"; exit 1; }; return; fi
   while :; do
     if [ -n "$secret" ]; then read -rsp "$question : " v < /dev/tty; echo; else read -rp "$question${defaut:+ [$defaut]} : " v < /dev/tty; fi
     v=${v:-$defaut}
@@ -160,6 +162,7 @@ Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-Time "03:00";
 Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
 A
+chmod 644 /etc/systemd/system/qg.service /etc/systemd/system/qg-maj.{service,timer} /etc/qg/public.env /etc/caddy/Caddyfile /etc/apt/apt.conf.d/52qg
 systemctl daemon-reload
 # La mémoire de secours : construire les pages en demande plus que faire tourner Le QG.
 if [ "$(swapon --noheadings | wc -l)" = 0 ] && [ ! -e /swapfile ]; then
