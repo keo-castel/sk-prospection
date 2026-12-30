@@ -1,11 +1,11 @@
-// Le bureau : l'équipe en petits personnages qui se déplacent vraiment, en 3D (Three.js) ou en 2D.
+// Le bureau : l'équipe en petits personnages qui se déplacent vraiment, sur un plan ou en 3D (Three.js, plus lourd).
 // Chaque événement réel de l'outil (journal des agents) déclenche une action ; sans travail, ils flânent.
 import React, { Suspense, lazy, useState } from 'react';
-import Chibi from '../office/Chibi.jsx';
 import Scene2D from '../office/Scene2D.jsx';
 import { TEAM, BY_ID } from '../office/team.js';
 import { useOfficeBrain } from '../office/brain.js';
 import { NIVEAUX, POSTES } from '../office/tour/lieux.js';
+import Tete from '../office/siege/Tete.jsx';
 
 // Chargée à part : Three.js ne pèse que sur cet onglet.
 const Tour3D = lazy(() => import('../office/Tour3D.jsx'));
@@ -32,9 +32,9 @@ const ago = (iso, now) => {
 export default function Office({ go }) {
   const brain = useOfficeBrain();
   const { events, state, now, busy, night, sleeping } = brain;
-  const [view, setView] = useState(() => (webgl ? localStorage.getItem('bureau-vue') || '3d' : '2d'));
+  const [view, setView] = useState(() => { return webgl && localStorage.getItem('bureau-affichage') === '3d' ? '3d' : '2d'; });
   const [focus, setFocus] = useState('tour');
-  const choose = (v) => { setView(v); localStorage.setItem('bureau-vue', v); };
+  const choose = (v) => { setView(v); localStorage.setItem('bureau-affichage', v); };
 
   // Étages où quelqu'un travaille en ce moment (un point sur le bouton de l'étage).
   const actifs = new Set(TEAM.filter((a) => now < brain.rt[a.id].busyUntil).map((a) => POSTES[a.id].niveau));
@@ -43,8 +43,8 @@ export default function Office({ go }) {
     <div className="stack" style={{ gap: 22 }}>
       <div className="row between">
         <div>
-          <h1 className="title">La <em>tour</em></h1>
-          <p className="subtitle" style={{ margin: 0 }}>L'équipe en direct dans la tour SK : chaque action réelle de l'outil fait bouger quelqu'un ; la nuit, ceux qui ne travaillent pas dorment.{view === '3d' ? ' Clique sur un étage pour y entrer, fais glisser pour tourner.' : ''}</p>
+          <h1 className="title">L'équipe <em>en direct</em></h1>
+          <p className="subtitle" style={{ margin: 0 }}>{`L'équipe en direct dans la tour SK : chaque action réelle de l'outil fait bouger quelqu'un ; la nuit, ceux qui ne travaillent pas dorment.${view === '3d' ? ' Clique sur un étage pour y entrer, fais glisser pour tourner.' : ''}`}</p>
         </div>
         <div className="row">
           {night && !busy
@@ -52,12 +52,9 @@ export default function Office({ go }) {
             : <span className="pill"><span className={`dot ${busy ? 'on' : ''}`} /> {busy ? `${busy} au travail` : 'Pause café générale'}</span>}
           {state.hunt?.running && <span className="pill copper">Chasse : {state.hunt.examined || 0}/{state.hunt.target || '?'}</span>}
           <span className="pill">{state.autopilot?.premiersToday ?? state.autopilot?.sentToday ?? 0}/{state.autopilot?.emailCap ?? '?'} nouveaux · {state.autopilot?.relancesToday ?? 0}/{state.autopilot?.relanceCap ?? '?'} relances</span>
-          {webgl && (
-            <div className="chips">
-              <button className={`chip ${view === '3d' ? 'on' : ''}`} onClick={() => choose('3d')}>3D</button>
-              <button className={`chip ${view === '2d' ? 'on' : ''}`} onClick={() => choose('2d')}>2D</button>
-            </div>
-          )}
+          <div className="chips" role="group" aria-label="Affichage">
+            {[['2d', 'Plan'], webgl && ['3d', '3D']].filter(Boolean).map(([id, nom]) => <button key={id} className={`chip ${view === id ? 'on' : ''}`} aria-pressed={view === id} onClick={() => choose(id)}>{nom}</button>)}
+          </div>
         </div>
       </div>
 
@@ -74,7 +71,7 @@ export default function Office({ go }) {
           <div className="team">
             {TEAM.map((a) => (
               <div key={a.id} className="team-card" style={{ '--agent': a.color }}>
-                <div className="team-face"><Chibi look={a.look} /></div>
+                <Tete id={a.id} />
                 <div><b>{a.nom}</b><span>{a.role}</span></div>
               </div>
             ))}
@@ -93,7 +90,7 @@ export default function Office({ go }) {
                 const a = BY_ID[e.agent] || { nom: e.agent, color: '#a39d94', look: null };
                 return (
                   <div key={e.id} className={`feed-item ${e.level === 'error' ? 'error' : ''}`} style={{ '--agent': a.color }}>
-                    <span className="feed-face">{a.look && <Chibi look={a.look} />}</span>
+                    <Tete id={e.agent} />
                     <div>
                       <div className="feed-meta"><b>{a.nom}</b> · {ago(e.date, now)}</div>
                       <div>{e.msg}</div>

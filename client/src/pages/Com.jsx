@@ -4,8 +4,7 @@ import React, { useCallback, useState } from 'react';
 import { api } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, Chargement, copy } from '../ui.jsx';
-import Chibi from '../office/Chibi.jsx';
-import { BY_ID } from '../office/team.js';
+import Tete from '../office/siege/Tete.jsx';
 
 const TONE = { propose: 'copper', valide: 'green', publie: 'green', ecarte: '' };
 const LABEL = { propose: 'À relire', valide: 'Validé', publie: 'Publié', ecarte: 'Écarté' };
@@ -43,7 +42,6 @@ export default function Com({ notify }) {
   const load = useCallback(() => api.get('/communication').then((r) => { setV(r); setErreur(null); }).catch(setErreur), []);
   useRafraichir(load, 15000);
   if (!v) return <Chargement erreur={erreur} onRetry={load} quoi="les posts" />;
-  const zoe = BY_ID.communication;
   const demander = async () => {
     try { const r = await api.post('/communication/posts', { theme, reseaux: [...res], nombre: Math.max(3, res.size) }); notify(r.deja ? 'Zoé écrit déjà' : 'Zoé écrit les posts'); setTheme(''); load(); } catch (e) { notify(e.message, true); }
   };
@@ -52,7 +50,7 @@ export default function Com({ notify }) {
   return (
     <div className="stack" style={{ gap: 22 }}>
       <div className="row" style={{ gap: 14 }}>
-        <div style={{ width: 64 }}><Chibi look={zoe.look} /></div>
+        <Tete id="communication" />
         <div>
           <h1 className="title">La <em>communication</em></h1>
           <p className="subtitle" style={{ margin: 0 }}>Zoé écrit tes posts à partir de ce que l'équipe voit vraiment (sites analysés, projets livrés, prix du marché). Une fournée par semaine, ou à la demande.</p>

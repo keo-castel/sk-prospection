@@ -14,12 +14,19 @@ function Ligne({ titre, sous, children }) {
 }
 const Bloc = ({ titre, ton = '', children }) => <section className={`card faire ${ton}`}><h2 className="eyebrow">{titre}</h2>{children}</section>;
 
-export default function Home({ status, go, setNbAppels }) {
+// Ce que le serveur sait de la journée. La tour le lit déjà : elle le passe à la page au lieu de le relire (actif : false).
+export function useAccueil(setNbAppels, actif = true) {
   const [v, setV] = useState(null);
   const [erreur, setErreur] = useState(null);
-  const load = useCallback(() => api.get('/accueil').then((r) => { setV(r); setErreur(null); }).catch(setErreur), []);
+  const load = useCallback(() => { if (actif) api.get('/accueil').then((r) => { setV(r); setErreur(null); }).catch(setErreur); }, [actif]);
   useRafraichir(load, 120000);
   useEffect(() => { if (v) setNbAppels?.(v.appels.total); }, [v, setNbAppels]);
+  return { v, erreur, load };
+}
+
+export default function Home({ status, go, setNbAppels, accueil = null }) {
+  const lu = useAccueil(setNbAppels, !accueil);
+  const { v, erreur, load } = accueil || lu;
   if (!status) return <Chargement erreur={erreur} onRetry={load} quoi="l'accueil" />;
   const st = status.stats;
   const ap = status.autopilot;
@@ -55,7 +62,7 @@ export default function Home({ status, go, setNbAppels }) {
                   {!x.rappel && <button className="btn primary" onClick={() => go('tracker', x.id)}>Répondre</button>}
                 </Ligne>
               ))}
-              {v.nbReponses > v.reponses.length && <button className="btn ghost" onClick={() => go('tracker')}>Voir les {v.nbReponses - v.reponses.length} autres</button>}
+              {v.nbReponses > v.reponses.length && <button className="btn ghost" onClick={() => go('tracker')}>{v.nbReponses - v.reponses.length > 1 ? `Voir les ${v.nbReponses - v.reponses.length} autres` : "Voir l'autre"}</button>}
             </Bloc>
           )}
 

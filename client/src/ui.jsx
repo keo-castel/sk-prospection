@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { largeur } from './cadre.js';
 import { STATUT_LABELS, STATUT_TONE, TEMP_LABELS } from './api.js';
 
 export const Pill = ({ tone = '', children, title }) => <span className={`pill ${tone}`} title={title}>{children}</span>;
@@ -66,7 +67,7 @@ export async function copy(text, notify, msg = 'Copié') {
 
 // Sur un écran étroit, la fiche s'affiche sous la liste : on y amène l'écran quand on choisit une ligne.
 export function versFiche(ref, { toujours = false } = {}) {
-  if (!toujours && !window.matchMedia?.('(max-width: 900px)').matches) return;
+  if (!toujours && largeur() > 900) return;
   setTimeout(() => ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
 }
 
