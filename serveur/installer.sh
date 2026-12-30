@@ -30,7 +30,8 @@ for u in qg qgmaj; do id "$u" > /dev/null 2>&1 || useradd --system --no-create-h
 install -d -m 755 -o qgmaj -g qgmaj /srv/qg
 install -d -m 700 /etc/qg
 [ -e /etc/qg/qg.env ] || install -m 600 /dev/null /etc/qg/qg.env
-prendre() { if [ -e "$ici/$1" ]; then cat "$ici/$1"; else curl -fsSL --max-time 30 "$SOURCE/$1"; fi; }
+# À côté de ce script s'il est dans le dépôt, sinon sur GitHub (un fichier téléchargé seul peut porter n'importe quel nom).
+prendre() { if [ -e "$ici/index.mjs" ]; then cat "$ici/$1"; else curl -fsSL --max-time 30 "$SOURCE/$1"; fi; }
 prendre qg.sh > /usr/local/bin/qg.neuf && chmod 755 /usr/local/bin/qg.neuf && mv /usr/local/bin/qg.neuf /usr/local/bin/qg
 install -d /usr/local/lib/qg
 prendre mettre-a-jour.sh > /usr/local/lib/qg/maj.neuf && chmod 755 /usr/local/lib/qg/maj.neuf && mv /usr/local/lib/qg/maj.neuf /usr/local/lib/qg/mettre-a-jour.sh
