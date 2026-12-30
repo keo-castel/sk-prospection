@@ -57,7 +57,7 @@ npm prune --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error
 essai=$(mktemp -d)
 env -i PATH="$PATH" HOME="$essai" PORT=3999 QG_TACHES=non ALLOWED_EMAILS=essai@exemple.fr SKP_DATA_DIR="$essai" \
   node serveur/index.mjs > "$essai/journal" 2>&1 & pid=$!
-code() { curl -s -o /dev/null --max-time 5 -w '%{http_code}' "http://127.0.0.1:$1$2" || true; }
+code() { curl -s -o /dev/null --max-time "${3:-5}" -w '%{http_code}' "http://127.0.0.1:$1$2" || true; }
 for _ in $(seq 40); do [ "$(code 3999 /.interne/version)" = 200 ] && break; sleep 0.5; done
 vu="$(code 3999 /) $(code 3999 /api/public/sante) $(code 3999 /api/status)"
 kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
@@ -68,10 +68,13 @@ rm -rf "$essai"
 poser "versions/$sha" "$QG/actuel"
 if systemctl is-active -q qg 2>/dev/null; then
   bon=''
-  for _ in $(seq 60); do
-    if curl -s --max-time 3 "http://127.0.0.1:$PORT/.interne/version" | grep -q "$sha" && [ "$(code "$PORT" /api/public/sante)" = 200 ]; then bon=1; break; fi
+  # La nouvelle version doit prendre la place en 20 secondes (elle en met 3 à 5)…
+  for _ in $(seq 20); do
+    if curl -s --max-time 2 "http://127.0.0.1:$PORT/.interne/version" | grep -q "$sha"; then bon=1; break; fi
     sleep 1
   done
+  # … et répondre. Base de données injoignable : la réponse tarde (7 secondes) mais arrive, ce n'est pas sa faute.
+  if [ -n "$bon" ] && [ "$(code "$PORT" /api/public/sante 20)" != 200 ]; then bon=''; fi
   if [ -z "$bon" ] && [ -n "$avant" ]; then poser "$avant" "$QG/actuel"; refuser "elle ne démarre pas, l'ancienne revient"; fi
 fi
 dire "En service : ${sha:0:7}"

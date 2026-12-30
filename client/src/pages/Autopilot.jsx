@@ -42,7 +42,7 @@ export default function Autopilot({ notify, refresh, go }) {
       {!st.smtp && (
         <div className="notice">
           La boîte d'envoi n'est pas branchée : aucun e-mail ne part.
-          <Technique>Variables SMTP_HOST, SMTP_USER et SMTP_PASS (mot de passe d'application) ; pour lire les réponses, IMAP_HOST. Dans Netlify pour le site en ligne, dans le fichier .env sur ton ordinateur (voir le README).</Technique>
+          <Technique>Variables SMTP_HOST, SMTP_USER et SMTP_PASS (mot de passe d'application) ; pour lire les réponses, IMAP_HOST. Dans les réglages du serveur pour le site en ligne, dans le fichier .env sur ton ordinateur (voir le README).</Technique>
         </div>
       )}
       {st.pausedReason && <div className="notice">En pause : {st.pausedReason}</div>}

@@ -187,7 +187,7 @@ export default function Settings({ status, notify, refresh }) {
           <div>Réponses : <b>{status?.autopilot.imap ? 'lues automatiquement' : 'pas encore branché'}</b></div>
           <div>SMS : <b>{status?.sms.configured ? 'Brevo' : 'pas encore branché'}</b></div>
         </div>
-        <Technique titre="Où mettre les clés">Les clés (IA, boîte mail, Tavily pour la recherche, Brevo pour les SMS) sont des variables : dans Netlify pour le site en ligne, dans le fichier .env sur ton ordinateur. Elles ne s'affichent jamais ici.</Technique>
+        <Technique titre="Où mettre les clés">Les clés (IA, boîte mail, Tavily pour la recherche, Brevo pour les SMS) sont des variables : dans les réglages du serveur pour le site en ligne, dans le fichier .env sur ton ordinateur. Elles ne s'affichent jamais ici.</Technique>
         {status?.ai.routage?.length > 0 && (
           <details style={{ marginTop: 12 }}>
             <summary className="small" style={{ cursor: 'pointer' }}>Quel modèle pour quelle tâche (le moins cher qui fait bien le travail)</summary>

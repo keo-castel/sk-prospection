@@ -33,7 +33,7 @@ export default function Home({ status, go, setNbAppels, accueil = null }) {
   const gestion = (onglet) => { sessionStorage.setItem('gestion-sub', onglet); go('gestion'); };
 
   const brancher = [];
-  if (!status.ai.configured) brancher.push(['Brancher l\'IA, pour des messages écrits pour chaque entreprise. Sans elle, le QG se sert de ses modèles.', 'settings', 'Variable ANTHROPIC_API_KEY (ou GEMINI_API_KEY), dans Netlify ou dans le fichier .env']);
+  if (!status.ai.configured) brancher.push(['Brancher l\'IA, pour des messages écrits pour chaque entreprise. Sans elle, le QG se sert de ses modèles.', 'settings', 'Variable ANTHROPIC_API_KEY (ou GEMINI_API_KEY), dans les réglages du serveur ou dans le fichier .env']);
   if (!ap.smtp) brancher.push(["Brancher la boîte d'envoi : sans elle, aucun e-mail ne part.", 'autopilot', "Variables SMTP_HOST, SMTP_USER et SMTP_PASS (mot de passe d'application)"]);
   if (!ap.imap && ap.smtp) brancher.push(['Brancher la lecture des réponses : les relances s\'arrêtent alors toutes seules quand quelqu\'un répond.', 'autopilot', 'Variable IMAP_HOST']);
   if (!status.search.configured) brancher.push(['Brancher la recherche web (gratuite), pour retrouver les sites et les profils LinkedIn des dirigeants.', 'settings', 'Variable TAVILY_API_KEY']);
