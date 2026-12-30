@@ -5,6 +5,7 @@ import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxImap, courriel, jours } from './essais/boite.js';
 import { fauxSmtp } from './essais/smtp.js';
+import { localParts, lundiDe } from './calendrier.js';
 
 for (const k of ['SUPABASE_URL', 'VITE_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'IMAP_HOST', 'SK_IMAP_HOST', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'TAVILY_API_KEY', 'BREVO_API_KEY', 'HUNTER_API_KEY', 'ZEROBOUNCE_API_KEY', 'ALLOWED_EMAILS', 'URL']) delete process.env[k];
 const reel = globalThis.fetch;
@@ -33,11 +34,14 @@ beforeEach(async () => {
   await demarrer();
 });
 // Base neuve, autopilote en marche. Renvoie le stockage, pour y simuler une panne.
+// Entretien du jour et bilan de la semaine déjà faits : sinon, un jour ouvré après 8 h, l'un passe avant les envois, l'autre
+// ajoute un e-mail aux alertes, et les tests dépendraient de l'heure.
 async function demarrer(options) {
   const m = memoire(null, options);
   db.useStore(m);
   await db.updateSettings({ sender, dryRun: false, autoRelance: true, warmup: false, joursOuvres: false, activeFrom: 0, activeTo: 24, dailyHunt: { enabled: false }, alertes: { email: 'alertes@exemple-equipe.test', parEmail: true, resume: false } });
-  await db.setState('autopilot', { running: true, nextAt: 0 });
+  const { ymd } = localParts(new Date());
+  await db.setState('autopilot', { running: true, nextAt: 0, entretienFait: ymd, lastBilanSemaine: lundiDe(ymd) });
   await db.setState('supervision', { derniereRonde: Date.now() });
   return m;
 }
