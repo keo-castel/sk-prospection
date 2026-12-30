@@ -174,7 +174,7 @@ ufw allow 80/tcp > /dev/null; ufw allow 443 > /dev/null; ufw limit 22/tcp > /dev
 ufw --force enable > /dev/null || echo "Pare-feu non activé : à vérifier."
 
 titre "Installation du QG (2 à 5 minutes)"
-systemctl start qg-maj || { journalctl -u qg-maj -n 40 --no-pager -o cat; exit 1; }
+systemctl start qg-maj || { journalctl -u qg-maj -n 40 --no-pager -o cat; [ -e /srv/qg/actuel ] || exit 1; echo "La dernière version n'a pas pu être mise en service : on garde la précédente."; }
 systemctl enable -q qg qg-maj.timer caddy
 systemctl restart qg caddy; systemctl start qg-maj.timer
 for _ in $(seq 30); do curl -s -o /dev/null --max-time 3 http://127.0.0.1:3002/.interne/version && break; sleep 1; done

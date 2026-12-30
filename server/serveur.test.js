@@ -108,6 +108,8 @@ test('corps trop lourd refusé, limite publique par visiteur', async () => {
   assert.equal(dernier.statut, 429);
   assert.ok(+dernier.entetes['retry-after'] > 0);
   assert.equal((await appel('/api/public/sante', { entetes: { 'x-forwarded-for': '7.7.7.8' } })).statut, 200, 'les autres passent');
+  for (let i = 0; i < 181; i++) dernier = await appel('/api/public/sante');
+  assert.equal(dernier.statut, 200, 'la vérification de santé de la machine n\'est pas comptée');
 });
 
 test('arrêt en douceur', async () => {

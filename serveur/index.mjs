@@ -92,7 +92,8 @@ async function repondre(req, res) {
   const f = FONCTIONS.find((x) => x.va(chemin));
   if (!f) { pages(req, res); return; }
   const ip = ipDe(req);
-  const attente = f.limite(ip);
+  // Sans adresse donnée par Caddy, c'est la machine elle-même (vérification de santé) : elle n'est pas comptée.
+  const attente = req.headers['x-forwarded-for'] ? f.limite(ip) : 0;
   if (attente) { await rendre(res, json(429, { error: 'Trop de demandes, réessaie dans un instant' }, { 'retry-after': String(attente) })); return; }
   await rendre(res, await f.fn(await versRequete(req, adresse), { ip, site: { url: adresse } }), req.method === 'HEAD');
 }
