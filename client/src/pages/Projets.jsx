@@ -4,8 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, Chargement, copy } from '../ui.jsx';
-import Chibi from '../office/Chibi.jsx';
-import { BY_ID } from '../office/team.js';
+import Tete from '../office/siege/Tete.jsx';
 import { adresseWeb } from '../../../partage/liens.js';
 
 const TONE = { brief: '', pret: 'copper', lance: 'green', a_relire: 'copper', livre: 'green', annule: '' };
@@ -199,14 +198,13 @@ export default function Projets({ notify }) {
   const load = useCallback(() => api.get('/projets').then((r) => { setV(r); setErreur(null); }).catch(setErreur), []);
   useRafraichir(load, 15000);
   if (!v) return <Chargement erreur={erreur} onRetry={load} quoi="les projets" />;
-  const karim = BY_ID.developpeur;
   const creer = async (id) => { try { await api.post('/projets', { devis_id: id }); notify('Projet créé : Karim écrit le cahier des charges'); load(); } catch (e) { notify(e.message, true); } };
   const actifs = v.projets.filter((p) => !['livre', 'annule'].includes(p.statut));
   const finis = v.projets.filter((p) => ['livre', 'annule'].includes(p.statut));
   return (
     <div className="stack" style={{ gap: 22 }}>
       <div className="row" style={{ gap: 14 }}>
-        <div style={{ width: 64 }}><Chibi look={karim.look} /></div>
+        <Tete id="developpeur" />
         <div>
           <h1 className="title">Les <em>projets</em></h1>
           <p className="subtitle" style={{ margin: 0 }}>Karim transforme chaque devis signé en cahier des charges, puis construit la solution dans une session Claude Code (sur ton abonnement Claude).</p>

@@ -3,8 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Spinner, Empty, Pill, Chargement } from '../ui.jsx';
-import Chibi from '../office/Chibi.jsx';
-import { BY_ID } from '../office/team.js';
+import Tete from '../office/siege/Tete.jsx';
 import { euro, dateFr } from '../gestion/format.js';
 import { adresseWeb } from '../../../partage/liens.js';
 
@@ -21,7 +20,6 @@ export default function Marche({ notify, go }) {
   useEffect(() => { if (!m?.enCours) return undefined; const t = setInterval(load, 5000); return () => clearInterval(t); }, [m?.enCours, load]);
 
   if (!m) return <Chargement erreur={erreur} onRetry={load} quoi="le marché" />;
-  const malik = BY_ID.analyste;
   const lancer = async () => {
     setBusy(true);
     try { const r = await api.post('/marche/etude'); notify(r.deja ? "L'étude est déjà en cours" : 'Malik lance l\'étude (une à deux minutes)'); load(); } catch (e) { notify(e.message, true); } finally { setBusy(false); }
@@ -35,7 +33,7 @@ export default function Marche({ notify, go }) {
     <div className="stack" style={{ gap: 22 }}>
       <div className="row between">
         <div className="row" style={{ gap: 14 }}>
-          <div style={{ width: 54 }}><Chibi look={malik.look} /></div>
+          <Tete id="analyste" />
           <div>
             <h1 className="title" style={{ margin: 0 }}>Le marché <em>selon Malik</em></h1>
             <p className="subtitle" style={{ margin: 0 }}>Ce dont tes prospects ont vraiment besoin, et à quel prix vendre tes solutions.</p>

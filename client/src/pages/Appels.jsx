@@ -5,12 +5,10 @@ import { api } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, Chargement, copy } from '../ui.jsx';
 import { telHref, quand, agenda } from '../rdv.js';
-import Chibi from '../office/Chibi.jsx';
-import { BY_ID } from '../office/team.js';
+import Tete from '../office/siege/Tete.jsx';
 
 const euros = (n) => (n == null ? '?' : n >= 1e6 ? `${(n / 1e6).toFixed(1).replace('.', ',')} M€` : `${Math.round(n / 1000)} k€`);
 const liste = (l) => (l?.length ? <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18, lineHeight: 1.6 }}>{l.map((x, i) => <li key={i}>{x}</li>)}</ul> : null);
-const Face = ({ id }) => <span style={{ display: 'inline-block', width: 44, verticalAlign: 'middle' }}><Chibi look={BY_ID[id].look} /></span>;
 
 function Brief({ p, notify, load }) {
   const b = p.brief_appel;
@@ -150,13 +148,13 @@ export default function Appels({ notify }) {
       </div>
       {!v.ia.configured && <div className="notice">Sans IA, Hugo prépare des fiches types et Mei garde les transcriptions sans les analyser.</div>}
       <div className="stack" style={{ gap: 12 }}>
-        <p className="eyebrow"><Face id="briefeur" /> Hugo · avant le rendez-vous</p>
+        <p className="eyebrow"><Tete id="briefeur" /> Hugo · avant le rendez-vous</p>
         {!rdv.length && !autres.length ? <Empty>Aucun rendez-vous pour l'instant : les entreprises qui en prennent un arriveront ici, avec leur fiche de préparation.</Empty> : null}
         {rdv.map((p) => <Brief key={p.id} p={p} notify={notify} load={load} />)}
         {autres.length > 0 && <details><summary className="small" style={{ cursor: 'pointer' }}>Autres contacts en cours ({autres.length})</summary><div className="stack" style={{ gap: 10, marginTop: 10 }}>{autres.map((p) => <Brief key={p.id} p={p} notify={notify} load={load} />)}</div></details>}
       </div>
       <div className="stack" style={{ gap: 12 }}>
-        <p className="eyebrow"><Face id="scribe" /> Mei · après le rendez-vous</p>
+        <p className="eyebrow"><Tete id="scribe" /> Mei · après le rendez-vous</p>
         <Nouveau v={v} notify={notify} load={load} />
         {v.appels.map((a) => <Appel key={a.id} a={a} notify={notify} load={load} />)}
       </div>

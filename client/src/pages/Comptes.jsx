@@ -3,10 +3,8 @@ import React, { useCallback, useState } from 'react';
 import { api } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill, Chargement, copy } from '../ui.jsx';
-import Chibi from '../office/Chibi.jsx';
-import { BY_ID } from '../office/team.js';
+import Tete from '../office/siege/Tete.jsx';
 
-const Face = ({ id }) => <span style={{ display: 'inline-block', width: 44, verticalAlign: 'middle' }}><Chibi look={BY_ID[id].look} /></span>;
 const liste = (l) => (l?.length ? <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18, lineHeight: 1.6 }}>{l.map((x, i) => <li key={i}>{x}</li>)}</ul> : null);
 
 function Analyse({ a, notify, load }) {
@@ -80,7 +78,7 @@ export default function Comptes({ notify }) {
         <p className="subtitle" style={{ margin: 0 }}>Awa regarde tout ce qu'on sait d'une entreprise et dit ce qu'on peut lui proposer ; Samir lit son chiffre d'affaires pour adapter l'offre et le prix.</p>
       </div>
       <div className="card stack" style={{ gap: 10 }}>
-        <p className="eyebrow"><Face id="comptes" /> Nouvelle analyse</p>
+        <p className="eyebrow"><Tete id="comptes" /> Nouvelle analyse</p>
         <select aria-label="Entreprise à analyser" value={f.cible} onChange={(e) => setF({ ...f, cible: e.target.value })}>
           <option value="">Une entreprise qui n'est pas dans le QG (tape son nom)</option>
           {v.clients.length > 0 && <optgroup label="Clients">{v.clients.map((c) => <option key={c.id} value={`c:${c.id}`}>{c.nom}</option>)}</optgroup>}
@@ -95,7 +93,7 @@ export default function Comptes({ notify }) {
         </div>
       </div>
       <div className="card row between">
-        <span className="small"><Face id="financier" /> Samir lit le chiffre d'affaires publié (annuaire officiel des entreprises) des prospects en cours et choisit le niveau de prix : Essentiel, Croissance (+15 %), Performance (+35 %), Sur mesure (+60 %).</span>
+        <span className="small"><Tete id="financier" /> Samir lit le chiffre d'affaires publié (annuaire officiel des entreprises) des prospects en cours et choisit le niveau de prix : Essentiel, Croissance (+15 %), Performance (+35 %), Sur mesure (+60 %).</span>
         <button className="btn sm" onClick={chiffres}>Lire les chiffres</button>
       </div>
       {!v.analyses.length ? <Empty>Aucune analyse pour l'instant.</Empty> : v.analyses.map((a) => <Analyse key={`${a.id}${a.statut}`} a={a} notify={notify} load={load} />)}
