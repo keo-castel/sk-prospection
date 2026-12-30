@@ -3,6 +3,7 @@
 # service que si elle s'installe, se construit et répond ; si elle tombe une fois en service, l'ancienne revient.
 # Tourne sous le compte « qgmaj », qui n'a accès ni aux clés, ni au programme en marche.
 set -euo pipefail
+umask 022
 QG=${QG:-/srv/qg}
 DEPOT=${QG_DEPOT:-https://github.com/keo-castel/sk-prospection.git}
 BRANCHE=${QG_BRANCHE:-main}

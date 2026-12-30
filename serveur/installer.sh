@@ -2,6 +2,7 @@
 # Installe Le QG sur un petit serveur Ubuntu ou Debian tout neuf. À lancer une fois ; peut être relancé sans risque
 # (les réglages déjà donnés sont gardés). Mode d'emploi : serveur/LISEZMOI.md.
 set -euo pipefail
+umask 022
 [ "$(id -u)" = 0 ] || { echo "À lancer avec sudo."; exit 1; }
 . /etc/os-release
 case $ID in ubuntu|debian) ;; *) echo "Prévu pour Ubuntu ou Debian (ici : $PRETTY_NAME)."; exit 1 ;; esac

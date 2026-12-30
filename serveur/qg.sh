@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # « sudo qg … » : les gestes utiles sur le serveur du QG (installé par serveur/installer.sh).
 set -euo pipefail
+umask 022
 F=/etc/qg/qg.env
 aide() { cat <<'A'
 sudo qg etat             tout va bien ?
