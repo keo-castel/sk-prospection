@@ -17,6 +17,7 @@ before(async () => {
   api = await import('./api.js');
   linkedin = await import('./linkedin.js');
   site = await import('./site.js');
+  await (await import('./html.js')).preparerLecture();
 });
 
 const FAUX = ['javascript:alert(1)//linkedin.com/in/lina', 'JavaScript:alert(document.domain)//https://www.linkedin.com/in/lina', 'data:text/html,<a>linkedin.com/in/lina</a>', 'https://piege.example/?u=linkedin.com/in/lina', 'https://linkedin.com.piege.example/in/lina', 'https://pagelinkedin.com/in/lina',

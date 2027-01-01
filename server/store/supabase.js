@@ -210,6 +210,10 @@ export function createSupabaseStore({ url, key }) {
       if (type) q = q.eq('type', type);
       return check(await q) || 0;
     },
+    async jobsEnAttente(types) {
+      const fresh = new Date(Date.now() - 10 * 60_000).toISOString();
+      return check(await sb.from('jobs').select('type').in('type', types).or(`status.eq.pending,and(status.eq.running,started_at.gt."${fresh}")`).limit(1))?.[0]?.type || null;
+    },
     async jobsCancel(type) { check(await sb.from('jobs').delete().eq('status', 'pending').eq('type', type)); },
 
     async lock(name, ttlSec) { return !!check(await sb.rpc('try_lock', { p_name: name, p_ttl: ttlSec })); },

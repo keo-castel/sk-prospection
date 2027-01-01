@@ -65,14 +65,17 @@ export default function App({ user, onLogout }) {
   }, []);
 
   const [apiError, setApiError] = useState(null);
-  const refresh = useCallback(() => api.get('/status').then((s) => { setStatus(s); setApiError(null); }).catch(setApiError), []);
+  const enChasse = useRef(false);
+  const refresh = useCallback(() => api.get('/status').then((s) => { enChasse.current = !!s.hunt?.running; setStatus(s); setApiError(null); }).catch(setApiError), []);
   const lireRegles = useCallback(() => api.get('/rules').then((r) => { setRules(r); setApiError(null); }).catch(setApiError), []);
 
   useEffect(() => {
     lireRegles();
     refresh();
-    // Onglet caché : on n'interroge plus le serveur (chaque appel consomme du quota) ; on rattrape au retour.
-    const t = setInterval(() => { if (!document.hidden) refresh(); }, 12000);
+    // Onglet caché : on n'interroge plus le serveur (chaque appel consomme du quota) ; on rattrape au retour. Une chasse
+    // en cours se suit de près ; le reste du temps, une fois par demi-minute suffit (chaque action relit déjà l'état).
+    let passage = 0;
+    const t = setInterval(() => { passage += 1; if (!document.hidden && (enChasse.current || passage % 3 === 0)) refresh(); }, 10_000);
     const retour = () => { if (!document.hidden) refresh(); };
     document.addEventListener('visibilitychange', retour);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', retour); };

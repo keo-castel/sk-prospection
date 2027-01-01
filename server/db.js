@@ -240,6 +240,8 @@ export const addJobs = (items) => store().jobsAdd(items);
 export const claimJob = () => store().jobClaim();
 export const jobDone = (id, error) => store().jobDone(id, error);
 export const jobsPending = (type) => store().jobsPending(type);
+// Type d'un travail en attente parmi ceux demandés (null : rien), en une seule question à la base.
+export const jobsEnAttente = (types) => store().jobsEnAttente(types);
 export const cancelJobs = (type) => store().jobsCancel(type);
 // Un verrou n'a pas de propriétaire en base : passé sa durée, une autre fonction a pu le reprendre. On ne libère donc
 // que ceux pris ici et encore valables.

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { lire, verifierAdresse, ipInterne, nomInterdit, MAX_OCTETS } from './reseau.js';
-import { lireHtml, borne, PROFONDEUR_MAX, NOEUDS_MAX } from './html.js';
+import { lireHtml, borne, preparerLecture, PROFONDEUR_MAX, NOEUDS_MAX } from './html.js';
 import { analyzeHtml, extractContacts, auditSite, fetchPage } from './site.js';
 
 const PUBLIC = async () => [{ address: '93.184.216.34', family: 4 }];
@@ -40,6 +40,8 @@ after(() => { serveur.closeAllConnections(); serveur.close(); });
 const reelFetch = globalThis.fetch;
 const demandes = [];
 const local = (url, init) => { demandes.push(String(url)); return reelFetch(String(url).replace(/^https?:\/\/vasset\.example/, `http://127.0.0.1:${port}`), init); };
+
+await preparerLecture();
 
 test('page compressée piégée : arrêt net à 3 Mo, sans tout décompresser', async () => {
   const avant = process.memoryUsage().rss;

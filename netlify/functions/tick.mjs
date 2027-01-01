@@ -6,11 +6,13 @@ import { needsWorker, routines, noterPassage, noterReveil } from '../../server/a
 
 export default async (req, context) => {
   const siteUrl = context?.site?.url || process.env.URL;
-  // Trace de passage : le veilleur externe (/api/public/sante) prévient si la tâche planifiée ne tourne plus.
-  await noterPassage().catch((err) => console.error('veille :', err.message));
   // Le worker d'abord : si les routines sont longues (relectures d'Inès) et que la fonction est coupée à sa limite
   // de temps, les envois et la relève du courrier ne sont plus retardés.
-  const reason = await needsWorker().catch((err) => `vérification impossible (${err.message})`);
+  const [reason] = await Promise.all([
+    needsWorker().catch((err) => `vérification impossible (${err.message})`),
+    // Trace de passage : le veilleur externe (/api/public/sante) prévient si la tâche planifiée ne tourne plus.
+    noterPassage().catch((err) => console.error('veille :', err.message)),
+  ]);
   if (reason) {
     // Réveil noté avant l'appel : si le worker ne finit jamais, on le voit (alerte et veilleur externe).
     await noterReveil().catch((err) => console.error('veille :', err.message));

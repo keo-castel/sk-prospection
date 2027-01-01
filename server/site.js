@@ -2,7 +2,7 @@
 // outils déjà en place) et les coordonnées publiées (e-mails, téléphones, SIREN).
 import { FREE_MAIL, estPrestataire, adresseHorsEntreprise, adresseRessemble } from './adresses.js';
 import { lire } from './reseau.js';
-import { lireHtml, parcourir, borne } from './html.js';
+import { lireHtml, parcourir, borne, preparerLecture } from './html.js';
 import { lienLinkedin } from '../partage/liens.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
@@ -232,7 +232,7 @@ export function analyzeHtml(html, { url, finalUrl, loadMs = null, bytes = null, 
 export async function auditSite(rawUrl) {
   const url = normalizeUrl(rawUrl);
   if (!url) throw new Error(`Adresse de site invalide : ${rawUrl}`);
-  const home = await fetchPage(url);
+  const [home] = await Promise.all([fetchPage(url), preparerLecture()]);
   if (home.status >= 400) throw new Error(`Le site répond ${home.status}`);
   let contacts;
   const a = borne(() => {

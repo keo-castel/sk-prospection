@@ -245,6 +245,7 @@ export function createMemoryStore(dataDir, { latence = null } = {}) {
       const fresh = Date.now() - 10 * 60_000;
       return load().jobs.filter((x) => (x.status === 'pending' || (x.status === 'running' && new Date(x.started_at) > fresh)) && (!type || x.type === type)).length;
     },
+    async jobsEnAttente(types) { for (const t of types) if (await this.jobsPending(t)) return t; return null; },
     async jobsCancel(type) { const st = load(); st.jobs = st.jobs.filter((x) => !(x.status === 'pending' && x.type === type)); save(); },
 
     async lock(name, ttlSec) {

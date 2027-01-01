@@ -2,8 +2,6 @@
 // Google Workspace, OVH, Zoho, Outlook… : n'importe quel fournisseur, réglé dans .env.
 import crypto from 'node:crypto';
 import { Transform } from 'node:stream';
-import nodemailer from 'nodemailer';
-import { ImapFlow } from 'imapflow';
 import { env } from './env.js';
 import { FREE_MAIL, domaineEmail, adresseValide } from './adresses.js';
 import { lireReponse, lireAvis, refusDeFiltre, objetStop, identifiants, texteEnTete } from './courrier.js';
@@ -49,10 +47,13 @@ export const fromAddress = (boite = boiteParDefaut()) => config(boite).from || '
 
 const transports = new Map();
 export const sentForTests = [];
-function smtp(boite = boiteParDefaut()) {
+// nodemailer et imapflow : chargés au premier e-mail envoyé ou lu, pas à chaque réveil du serveur.
+async function smtp(boite = boiteParDefaut()) {
   const c = config(boite);
   if (!envoiPret(c)) throw new Error("Boîte d'envoi non configurée : renseigne SMTP_HOST, SMTP_USER et SMTP_PASS (ou SK_SMTP_USER et SK_SMTP_PASS) dans .env");
   if (transports.has(boite)) return transports.get(boite);
+  const nodemailer = (await import('nodemailer')).default;
+  if (transports.has(boite)) return transports.get(boite); // un autre envoi l'a préparée pendant le chargement
   let transport;
   // SMTP_HOST=json : boîte factice (tests, démonstration) — rien ne part, les e-mails sont gardés en mémoire.
   if (c.host === 'json') {
@@ -76,7 +77,7 @@ function smtp(boite = boiteParDefaut()) {
 
 // Sans boîte précisée : toutes les boîtes branchées.
 export async function verifySmtp(boite = null) {
-  for (const b of boite ? [boite] : boitesEnvoi()) await smtp(b).verify();
+  for (const b of boite ? [boite] : boitesEnvoi()) await (await smtp(b)).verify();
   return true;
 }
 
@@ -101,7 +102,7 @@ export async function sendEmail({ to, subject, text, inReplyTo = null, senderNam
     const headers = {};
     // Lien de désinscription en un clic reconnu par Gmail et Outlook (renvoie vers notre boîte).
     if (!interne) headers['List-Unsubscribe'] = `<mailto:${from}?subject=STOP${ref ? `-${String(ref).slice(0, 8)}` : ''}>`;
-    const info = await smtp(b).sendMail({
+    const info = await (await smtp(b)).sendMail({
       from: senderName ? { name: senderName, address: from } : from,
       to,
       subject,
@@ -183,8 +184,9 @@ export function rattacher(m, cles) {
 }
 
 // ---------- Lecture des boîtes ----------
-const imapClient = (boite) => {
+const imapClient = async (boite) => {
   const c = config(boite);
+  const { ImapFlow } = await import('imapflow');
   const client = new ImapFlow({ host: c.imapHost, port: c.imapPort, secure: true, auth: { user: c.imapUser, pass: c.imapPass }, logger: false, connectionTimeout: 15_000, greetingTimeout: 10_000, socketTimeout: 60_000 });
   // Coupure entre deux commandes : sans écouteur, l'erreur arrêterait tout le programme. La commande suivante échouera.
   client.on('error', () => {});
@@ -192,7 +194,7 @@ const imapClient = (boite) => {
   return client;
 };
 // client / clients : boîtes factices des tests (clients : plusieurs, chacune avec sa propriété boite).
-const lecteurs = (client, clients = null) => clients || (client ? [client] : boitesLecture().map(imapClient));
+const lecteurs = async (client, clients = null) => clients || (client ? [client] : Promise.all(boitesLecture().map(imapClient)));
 const JOUR = 86400_000;
 // Au-delà de 60 jours sans échange, on ne remonte pas plus loin dans la boîte.
 export const LECTURE_JOURS = 60;
@@ -217,7 +219,7 @@ const SUJET_AVIS = /undeliver|undelivered|delivery (?:status|failure|has failed)
 // messages nouveaux des prospects sont ouverts : le contenu des autres messages de la boîte n'est jamais lu.
 // Une boîte illisible n'empêche pas de lire l'autre ; si aucune ne peut être lue, l'erreur remonte.
 export async function checkInbox(prospects, { client = null, clients = null, dejaVus = [], nous = [], now = new Date() } = {}) {
-  const boites = lecteurs(client, clients);
+  const boites = await lecteurs(client, clients);
   const vide = { replies: [], absences: [], vus: {}, bounces: [], echecs: [], arrets: [], ambigus: [], avisVus: [], lues: [], erreurs: [] };
   if (!boites.length || !prospects.length) return vide;
   const r = { messages: new Map(), echecs: [], arrets: [], ambigus: [], avisVus: [], lues: [] };
@@ -368,7 +370,7 @@ function echecsDe(avis, fiches) {
 // Avec deux boîtes : oui si l'une des deux le montre ; dans le doute (une boîte illisible), null.
 export async function dejaEcrit(emails, depuis, { client = null, clients = null, ignorer = [] } = {}) {
   const adresses = [...new Set([emails].flat().map(minus).filter(Boolean))];
-  const boites = lecteurs(client, clients);
+  const boites = await lecteurs(client, clients);
   if (!boites.length || !adresses.length) return null;
   const aIgnorer = new Set(ignorer.map(minus));
   let doute = false;

@@ -48,6 +48,7 @@ before(async () => {
   ines = await import('./ines.js');
   rules = await import('./rules.js');
   site = await import('./site.js');
+  await (await import('./html.js')).preparerLecture();
   websearch = await import('./websearch.js');
   corr = await import('./correspondance.js');
   sectors = await import('./sectors.js');

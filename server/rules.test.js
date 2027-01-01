@@ -2,11 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { detectBesoins, besoinPrincipal, scoreProspect, buildMessage, validateMessage, relanceDue, doitStopper, chooseCanal, buildSms, validateSms, groundedIn, buildLinkedInNote, LINKEDIN_NOTE_MAX, OPT_OUT } from './rules.js';
 import { analyzeHtml, extractContacts, rankEmails, matchScore, normalizePhone } from './site.js';
+import { preparerLecture } from './html.js';
 import { normalizeCompany } from './sirene.js';
 import { isOfficialCandidate } from './websearch.js';
 
 const sender = { nom: 'Kéo Castel', societe: 'SK Automation', fonction: 'Fondateur', telephone: '06 00 00 00 00', site: '' };
 const base = { nom: 'Dupont Bâtiment', ville: 'Rouen', secteur: 'maconnerie', effectif: '02', dirigeant: { prenom: 'Jean', nom: 'Dupont' } };
+
+await preparerLecture();
 
 test('sans site : besoin « aucun site » en premier, message prudent', () => {
   const p = { ...base, site: null, email: 'contact@dupont-batiment.fr', email_source: 'site' };
