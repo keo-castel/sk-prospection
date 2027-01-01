@@ -2,8 +2,13 @@
 // imbriquées, mises en forme qui se multiplient) figeait le serveur pendant des minutes. La page est refusée dès que
 // l'arbre dépasse ce qu'un vrai site contient, et tout le travail sur une page a une durée maximale.
 import vm from 'node:vm';
-import * as cheerio from 'cheerio';
-import { adapter } from 'parse5-htmlparser2-tree-adapter';
+
+// Le lecteur de pages pèse plus d'une centaine de fichiers : chargé à la première page lue, pas à chaque réveil du
+// serveur. À appeler avant lireHtml.
+let cheerio = null; let adapter = null;
+export async function preparerLecture() {
+  if (!cheerio) { const [c, a] = await Promise.all([import('cheerio'), import('parse5-htmlparser2-tree-adapter')]); adapter = a.adapter; cheerio = c; }
+}
 
 export const PROFONDEUR_MAX = 512; // la limite de Chrome
 export const NOEUDS_MAX = 150_000;
@@ -38,6 +43,7 @@ export function parcourir(racine, entrer, sortir = () => {}) {
 }
 
 export function lireHtml(html) {
+  if (!cheerio) throw new Error('Lecteur de pages pas encore chargé (preparerLecture)');
   const $ = cheerio.load(html || '', { treeAdapter: adaptateurBorne() });
   // Des balises mal fermées peuvent être déplacées après coup : la profondeur réelle est revérifiée.
   parcourir($.root()[0], (_, profondeur) => { if (profondeur > PROFONDEUR_MAX + 2) throw refus(TROP_PROFOND); });

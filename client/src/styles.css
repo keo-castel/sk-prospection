@@ -749,6 +749,34 @@ summary.appel-titre { cursor: pointer; margin: 0; }
 /* Le visage est déjà en haut du panneau. */
 .panneau-corps .siege-tete { width: 34px; height: 34px; }
 .panneau-corps .page-tete > .siege-tete, .panneau-corps .row > .siege-tete { display: none; }
+.cherche { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; margin: 0 -20px; padding: 14px 20px; background: var(--bg); }
+.cherche svg, .siege-chercher svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.cherche svg { position: absolute; left: 36px; color: var(--muted); pointer-events: none; }
+.cherche input { min-height: 48px; padding: 10px 92px 10px 46px; border-radius: 12px; font-size: 16px; }
+.cherche input::-webkit-search-cancel-button { display: none; }
+.cherche input:placeholder-shown { padding-right: 14px; }
+.cherche input:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--copper); }
+.cherche input::placeholder { color: var(--faint); opacity: 1; }
+.cherche-vider { position: absolute; right: 24px; min-height: 40px; padding: 0 14px; border: 0; background: none; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }
+.cherche-vider:hover { color: var(--cream); }
+.cherche-titre { margin: 12px 10px 4px; font-size: 12.5px; color: var(--muted); }
+.cherche-ligne { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 7px 12px; border-radius: 12px; cursor: pointer; }
+.cherche-ligne[aria-selected='true'] { background: var(--raised-2); }
+.cherche-ligne > span:first-of-type:not(.siege-tete, .pill), .cherche-ligne > .siege-tete + span { flex: 1; min-width: 0; }
+.cherche-ligne b { display: block; font-size: 14.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cherche-ligne small { display: block; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cherche-ligne .pill { flex: none; }
+.cherche-ligne .siege-tete { width: 36px; height: 36px; }
+.cherche-note { margin: 12px 10px; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+.cherche-fenetre { width: min(620px, calc(100vw - 24px)); max-height: min(640px, calc(100dvh - 24px)); margin: max(12px, 9vh) auto auto; padding: 0; border: 1px solid var(--line-2); border-radius: 18px; background: var(--bg); color: var(--cream); overflow: hidden auto; }
+.cherche-fenetre > div { padding: 0 20px 14px; }
+.cherche-fenetre::backdrop { background: rgb(4 5 9 / 0.7); }
+@media (max-width: 379px) { .siege-chercher span { display: none; } }
+@media (max-width: 1280px) { .immeuble.dedans .siege-chercher span { display: none; } }
+@media (max-width: 640px) { .immeuble.dedans .siege-chercher { display: none; } } /* la place manque : le champ est en haut de l'annuaire */
+.siege-accueil p:has(+ .siege-absence) { margin-bottom: 0; }
+.siege-accueil .siege-absence { margin-top: 4px; }
+.immeuble-droite button.pill { font-size: 12px; font-weight: 500; }
 .annuaire-etage { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .annuaire-niveau { align-self: start; display: flex; align-items: baseline; gap: 10px; min-height: 48px; padding: 10px 6px; border: 0; border-radius: 10px; background: none; text-align: left; cursor: pointer; }
 .annuaire-niveau b { flex: none; min-width: 30px; font-family: var(--display); font-size: 26px; font-weight: 600; line-height: 1; color: var(--copper-2); }

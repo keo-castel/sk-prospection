@@ -84,15 +84,19 @@ const mustGet = async (id) => {
 route('GET', '/rules', () => ({ SECTEURS, GROUPES, TRANCHES, TRANCHES_ORDRE, TRANCHES_DEFAUT, OFFRES, BESOINS, RAISONS_ECART, RAISONS_MODIF, STATUTS: db.STATUTS, OPT_OUT, LINKEDIN_STATUTS, LINKEDIN_NOTE_MAX }));
 
 route('GET', '/status', async () => {
-  const [stats, ap, hunt, s, reponses] = await Promise.all([db.stats(), autopilot.autopilotState(), pipeline.huntState(), db.settings(), accueil.reponsesATraiter()]);
+  // Tout est demandé à la base en même temps : elle est loin du serveur, et l'attente se compte une fois, pas six.
+  const [stats, ap, hunt, s, reponses, coutMois, questions, resumeProjets, resumeAppels, resumeCom] = await Promise.all([
+    db.stats(), autopilot.autopilotState(), pipeline.huntState(), db.settings(), accueil.reponsesATraiter(),
+    // Coût de l'IA du mois, pour la pastille de l'en-tête (null si la table ne répond pas : l'en-tête n'en souffre pas).
+    db.coutsIA(32).then((rows) => resumeCouts(rows, db.jourIA()).mois).catch(() => null),
+    ines.questionsOuvertes(), projets.resume(), appels.resume(), communication.resume(),
+  ]);
   stats.aTraiter = reponses.length; // pastille de Suivi : les réponses qui attendent, pas le total depuis le début
-  // Coût de l'IA du mois, pour la pastille de l'en-tête (null si la table ne répond pas : l'en-tête n'en souffre pas).
-  const coutMois = await db.coutsIA(32).then((rows) => resumeCouts(rows, db.jourIA()).mois).catch(() => null);
-  return { ai: aiInfo(), coutIA: coutMois === null ? null : { mois: coutMois, budget: +s.budgetIA || 0 }, search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: (await ines.questionsOuvertes()).length }, projets: await projets.resume(), appels: await appels.resume(), communication: await communication.resume() };
+  return { ai: aiInfo(), coutIA: coutMois === null ? null : { mois: coutMois, budget: +s.budgetIA || 0 }, search: { configured: searchConfigured(), quota: searchQuota() }, sms: { configured: smsConfigured() }, autopilot: ap, hunt: { ...hunt, log: hunt.log.slice(-5) }, stats, ines: { questions: questions.length }, projets: resumeProjets, appels: resumeAppels, communication: resumeCom };
 });
 
 // Accueil : tout ce qu'il y a à faire maintenant, en un seul appel.
-route('GET', '/accueil', () => accueil.vue());
+route('GET', '/accueil', ({ query }) => accueil.vue({ depuis: query.depuis }));
 
 // Coût de l'IA calculé par le QG (jetons × grille officielle) ; la facture qui fait foi est dans la console Anthropic.
 route('GET', '/ia/couts', async () => {
@@ -367,8 +371,8 @@ route('GET', '/autopilot', async () => ({ ...(await autopilot.autopilotState()),
 
 // Bureau : fil d'activité des agents (after = dernier identifiant reçu, pour ne recevoir que les nouveautés).
 route('GET', '/activity', async ({ query }) => {
-  const [events, ap, hunt] = await Promise.all([db.activities(+query.after || 0, query.after ? 50 : 60), autopilot.autopilotState(), pipeline.huntState()]);
-  return { events, autopilot: { running: ap.running, inWindow: ap.inWindow, sentToday: ap.sentToday, emailCap: ap.emailCap, premiersToday: ap.premiersToday, relancesToday: ap.relancesToday, relanceCap: ap.relanceCap, nextAt: ap.nextAt, dryRun: ap.dryRun }, hunt: { running: hunt.running, pending: hunt.pending, examined: hunt.examined, target: hunt.target }, projets: await projets.resume() };
+  const [events, ap, hunt, resumeProjets] = await Promise.all([db.activities(+query.after || 0, query.after ? 50 : 60), autopilot.autopilotState(), pipeline.huntState(), projets.resume()]);
+  return { events, autopilot: { running: ap.running, inWindow: ap.inWindow, sentToday: ap.sentToday, emailCap: ap.emailCap, premiersToday: ap.premiersToday, relancesToday: ap.relancesToday, relanceCap: ap.relanceCap, nextAt: ap.nextAt, dryRun: ap.dryRun }, hunt: { running: hunt.running, pending: hunt.pending, examined: hunt.examined, target: hunt.target }, projets: resumeProjets };
 });
 route('POST', '/autopilot/start', async () => { await autopilot.start(); await kick(); return autopilot.autopilotState(); });
 route('POST', '/autopilot/stop', async () => { await autopilot.stop(); return autopilot.autopilotState(); });

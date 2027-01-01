@@ -35,3 +35,15 @@
     Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
     Cross-Origin-Opener-Policy = "same-origin"
     X-Robots-Tag = "noindex, nofollow"
+
+# Gardés par le navigateur : la tour s'ouvre sans redemander ses images, et sans consommer de crédits. Une image modifiée
+# doit donc changer de nom (client/src/office/siege). Les fichiers de /assets portent déjà leur version dans leur nom.
+[[headers]]
+  for = "/siege/*"
+  [headers.values]
+    Cache-Control = "public, max-age=2592000"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

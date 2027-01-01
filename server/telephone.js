@@ -42,9 +42,11 @@ export function motifAppel(p, now = new Date()) {
   return { rang: 4, motif: 'Pas d\'adresse e-mail trouvée' };
 }
 
-export async function fileAppels({ now = new Date() } = {}) {
-  // Devis et signés aussi : un client qui laisse une demande sur le site doit être rappelé comme les autres.
-  const list = await db.listProspects({ statut: ['a_appeler', 'envoye', 'relance', 'repondu', 'rdv', 'devis', 'signe'], light: true, limit: 5000 });
+// Devis et signés aussi : un client qui laisse une demande sur le site doit être rappelé comme les autres.
+export const STATUTS_APPELS = ['a_appeler', 'envoye', 'relance', 'repondu', 'rdv', 'devis', 'signe'];
+// liste : les fiches de ces statuts, quand l'appelant vient de les lire.
+export async function fileAppels({ now = new Date(), liste = null } = {}) {
+  const list = liste || await db.listProspects({ statut: STATUTS_APPELS, light: true, limit: 5000 });
   const aVenir = (p) => !!p.rdv_le && new Date(p.rdv_le) > now - 6 * 3600_000;
   const file = []; const plusTard = []; const rdv = [];
   for (const p of list) {

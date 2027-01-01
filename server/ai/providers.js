@@ -1,7 +1,5 @@
 // Accès à l'IA : Gemini (gratuit, par défaut), Ollama (local, sans quota) ou Claude (payant), choisi par AI_PROVIDER dans .env.
 // Repris de sm-agency-assistant. Deux opérations : generateJSON (sortie structurée) et searchJSON (recherche web).
-import Anthropic from '@anthropic-ai/sdk';
-import { GoogleGenAI } from '@google/genai';
 import { reglage, tableau } from './routage.js';
 import { coutAppel } from './couts.js';
 import * as db from '../db.js';
@@ -45,7 +43,8 @@ export function extractJSON(text) {
 // ---------------- Gemini ----------------
 
 let gemini;
-const gem = () => (gemini ||= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
+// Chargés à la première demande : le serveur se réveille bien plus vite sans eux, et la plupart des pages ne s'en servent pas.
+const gem = async () => (gemini ||= new (await import('@google/genai')).GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 
 const geminiParts = (images = [], prompt) => [
   ...images.map((img) => ({ inlineData: { mimeType: img.mime || 'image/jpeg', data: img.data } })),
@@ -55,7 +54,7 @@ const geminiParts = (images = [], prompt) => [
 // Erreurs fréquentes traduites en messages clairs ; modèle retiré (404) → bascule sur le modèle recommandé.
 async function geminiCall(params, attempt = 0) {
   try {
-    return await gem().models.generateContent(params);
+    return await (await gem()).models.generateContent(params);
   } catch (err) {
     const msg = err?.message || '';
     if (err?.status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) {
@@ -139,7 +138,7 @@ async function ollamaJSON({ system, prompt, images = [], schema }) {
 // ---------------- Claude ----------------
 
 let anthropic;
-const claude = () => (anthropic ||= new Anthropic());
+const claude = async () => (anthropic ||= new (await import('@anthropic-ai/sdk')).default());
 
 const claudeImages = (images = []) =>
   images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mime || 'image/jpeg', data: img.data } }));
@@ -181,7 +180,7 @@ export const outilRecherche = (model) => (/haiku/i.test(model) ? 'web_search_202
 
 async function claudeJSON({ system, prompt, images, schema, tache }) {
   const base = claudeBase(system, tache);
-  const msg = await claude().beta.messages.create({
+  const msg = await (await claude()).beta.messages.create({
     ...base,
     output_config: { ...base.output_config, format: { type: 'json_schema', schema: strictSchema(schema) } },
     messages: [{ role: 'user', content: [...claudeImages(images), { type: 'text', text: prompt }] }],
@@ -196,7 +195,7 @@ async function claudeSearch({ system, prompt, maxSearches = 8, tache }) {
   // L'outil de recherche peut rendre la main (pause_turn) : on relance avec la réponse partielle.
   for (let turn = 0; turn < 5; turn++) {
     const base = claudeBase(system, tache);
-    const msg = await claude().beta.messages.create({
+    const msg = await (await claude()).beta.messages.create({
       ...base,
       tools: [{ type: outilRecherche(base.model), name: 'web_search', max_uses: maxSearches }],
       messages,

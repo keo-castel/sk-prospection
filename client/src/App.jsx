@@ -24,6 +24,8 @@ import { SECTIONS } from './rubriques.js';
 import { RAISONS, panne, tourVoulue, useMode } from './mode.js';
 import { defilerA } from './cadre.js';
 import Secours from './Secours.jsx';
+import { noterVisite } from './absence.js';
+import { FenetreRecherche, useRaccourci } from './Recherche.jsx';
 
 // Chargée à part : la version simple ne porte pas le poids de la tour.
 const Immeuble = lazy(() => import('./office/siege/Immeuble.jsx'));
@@ -65,14 +67,17 @@ export default function App({ user, onLogout }) {
   }, []);
 
   const [apiError, setApiError] = useState(null);
-  const refresh = useCallback(() => api.get('/status').then((s) => { setStatus(s); setApiError(null); }).catch(setApiError), []);
+  const enChasse = useRef(false);
+  const refresh = useCallback(() => { if (!document.hidden) noterVisite(); return api.get('/status').then((s) => { enChasse.current = !!s.hunt?.running; setStatus(s); setApiError(null); }).catch(setApiError); }, []);
   const lireRegles = useCallback(() => api.get('/rules').then((r) => { setRules(r); setApiError(null); }).catch(setApiError), []);
 
   useEffect(() => {
     lireRegles();
     refresh();
-    // Onglet caché : on n'interroge plus le serveur (chaque appel consomme du quota) ; on rattrape au retour.
-    const t = setInterval(() => { if (!document.hidden) refresh(); }, 12000);
+    // Onglet caché : on n'interroge plus le serveur (chaque appel consomme du quota) ; on rattrape au retour. Une chasse
+    // en cours se suit de près ; le reste du temps, une fois par demi-minute suffit (chaque action relit déjà l'état).
+    let passage = 0;
+    const t = setInterval(() => { passage += 1; if (!document.hidden && (enChasse.current || passage % 3 === 0)) refresh(); }, 10_000);
     const retour = () => { if (!document.hidden) refresh(); };
     document.addEventListener('visibilitychange', retour);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', retour); };
@@ -121,6 +126,8 @@ export default function App({ user, onLogout }) {
     relais(raison);
     notify(`Te voilà en version simple : ${RAISONS[raison]}.`, false, { label: 'Revenir à la tour', run: () => revenir(raison) });
   }, [relais, revenir, notify]);
+  const [cherche, setCherche] = useState(false); // la tour a sa propre recherche, dans l'annuaire
+  useRaccourci(() => { if (!mode.tour) setCherche(true); });
   const Page = PAGES[tab] || Home;
   const ctx = { status, rules, refresh, notify, go, detail, setNbAppels };
   const ap = status?.autopilot;
@@ -166,6 +173,7 @@ export default function App({ user, onLogout }) {
         </a>
         {voyants}
         <div className="topbar-actions">
+          <button className="btn sm ghost" onClick={() => setCherche(true)}>Chercher</button>
           <button className="btn sm ghost" title={mode.raison ? `Version simple : ${RAISONS[mode.raison]}` : undefined} onClick={() => revenir(mode.raison)}>Voir la tour</button>
           <button className={`btn sm ghost ${tab === 'settings' ? 'on' : ''}`} aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => go('settings')}>Réglages</button>
           {user && <button className="btn sm ghost" title={user.email} onClick={onLogout}>Déconnexion</button>}
@@ -204,6 +212,7 @@ export default function App({ user, onLogout }) {
         <span>BTP · Immobilier · PME</span>
         <span>Sites web · CRM · Automatisations</span>
       </div>
+      {cherche && <FenetreRecherche go={go} fermer={() => setCherche(false)} />}
       {message}
     </div>
   );

@@ -734,9 +734,8 @@ async function sendStep(s, now) {
 // Routines légères (dans la tâche planifiée elle-même, sans réveiller le worker) :
 // factures d'abonnement du mois (une fois par jour) et ronde de la superviseure (toutes les heures en journée).
 export async function routines({ baseUrl = process.env.URL || '', now = new Date() } = {}) {
-  const s = await db.settings();
+  const [s, ap, marche, sup] = await Promise.all([db.settings(), db.getState('autopilot'), db.getState('marche'), db.getState('supervision')]);
   const local = localParts(now, s.timezone);
-  const ap = await db.getState('autopilot');
   if (ap.lastBilling !== local.ymd && local.hour >= 7 && (await db.lock('billing', 300))) {
     await db.setState('autopilot', { lastBilling: local.ymd });
     const f = await facturationMensuelle({ baseUrl, now }).catch((err) => { db.log(`Facturation des abonnements : ${err.message}`, 'error'); return []; });
@@ -748,7 +747,6 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
     await db.pruneJournal(90).catch((err) => db.log(`Ménage du journal : ${err.message}`, 'error'));
   }
   // Étude de marché de Malik : une fois par mois (quelques centimes d'IA).
-  const marche = await db.getState('marche');
   if (aiInfo().configured && local.hour >= 9 && (!marche.date || Date.now() - new Date(marche.date) > 30 * 86400_000) && ap.lastEtudeAsk !== local.ymd) {
     await db.setState('autopilot', { lastEtudeAsk: local.ymd });
     await demanderEtude().catch(() => {});
@@ -774,9 +772,9 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
     await db.setState('autopilot', { lastEntretien: local.ymd, entretienEssais: essaisEntretien + 1 });
     await db.addJobs([{ type: 'entretien', payload: {}, priority: 5 }]);
   }
-  const sup = await db.getState('supervision');
+  const due = (x) => !x.derniereRonde || Date.now() - x.derniereRonde > 55 * 60_000;
   const ouvert = (!s.joursOuvres || jourOuvre(local.ymd)) && local.hour >= s.activeFrom - 1 && local.hour < s.activeTo + 1;
-  if (ouvert && (!sup.derniereRonde || Date.now() - sup.derniereRonde > 55 * 60_000) && (await db.lock('ronde', 120))) {
+  if (ouvert && due(sup) && (await db.lock('ronde', 120)) && due(await db.getState('supervision'))) { // relu : le worker a pu la faire entre-temps
     await ronde({ local, settings: s, baseUrl }).catch((err) => console.error('ronde :', err.message));
   }
 }
@@ -784,8 +782,10 @@ export async function routines({ baseUrl = process.env.URL || '', now = new Date
 // Ce qui n'attend pas le prochain jour ouvré : confirmations et rappels de RDV, alertes qui n'ont pas pu partir. Appelé à
 // chaque passage de la tâche planifiée, week-end compris (un RDV noté le samedi pour le lundi matin doit être confirmé).
 export async function suivis({ now = new Date() } = {}) {
-  await reprendreAlertes().catch((err) => db.log(`Alertes en attente : ${err.message}`, 'error'));
-  if (await db.lock('rdv', 60)) await suivreRdv({ now }).catch((err) => db.log(`Suivi des RDV : ${err.message}`, 'error'));
+  await Promise.all([
+    reprendreAlertes().catch((err) => db.log(`Alertes en attente : ${err.message}`, 'error')),
+    db.lock('rdv', 60).then((libre) => libre && suivreRdv({ now })).catch((err) => db.log(`Suivi des RDV : ${err.message}`, 'error')),
+  ]);
 }
 
 // Le QG tourne-t-il ? Pour le veilleur externe (GitHub Actions toutes les 30 minutes) : la tâche planifiée passe
@@ -811,23 +811,18 @@ export const noterWorker = (erreur = null) => db.setState('veille', erreur ? { w
 // Relève du courrier tous les quarts d'heure ; après une panne de lecture aussi (pas à chaque tour).
 const releveDue = (st, now = new Date()) => now - Math.max(new Date(st.lastInbox || 0), new Date(st.essaiLecture || 0)) > INBOX_EVERY_MS;
 
+// Travaux que le worker sait faire, et ce que l'on en dit dans le journal.
+const TRAVAUX = {
+  enrich: 'chasse en cours', 'etude-marche': 'étude de marché', 'brief-projet': 'cahier des charges', 'analyse-appel': "analyse d'appel",
+  'brief-appel': "brief d'appel", 'analyse-compte': 'analyse de compte', 'posts-semaine': 'posts de la semaine', finances: 'chiffres des entreprises',
+  demande: 'demande reçue depuis le site', raccourcir: 'messages en file à raccourcir', entretien: 'entretien des fiches',
+};
 // Y a-t-il du travail ? Vérification légère faite par la tâche planifiée avant de lancer le worker
 // (le worker en arrière-plan consomme du temps de calcul Netlify, même pour ne rien faire).
 export async function needsWorker(now = new Date()) {
-  const s = await db.settings();
+  const [s, st, travail] = await Promise.all([db.settings(), db.getState('autopilot'), db.jobsEnAttente(Object.keys(TRAVAUX))]);
   const local = localParts(now, s.timezone);
-  const st = await db.getState('autopilot');
-  if (await db.jobsPending('enrich')) return 'chasse en cours';
-  if (await db.jobsPending('etude-marche')) return 'étude de marché';
-  if (await db.jobsPending('brief-projet')) return 'cahier des charges';
-  if (await db.jobsPending('analyse-appel')) return "analyse d'appel";
-  if (await db.jobsPending('brief-appel')) return "brief d'appel";
-  if (await db.jobsPending('analyse-compte')) return 'analyse de compte';
-  if (await db.jobsPending('posts-semaine')) return 'posts de la semaine';
-  if (await db.jobsPending('finances')) return 'chiffres des entreprises';
-  if (await db.jobsPending('demande')) return 'demande reçue depuis le site';
-  if (await db.jobsPending('raccourcir')) return 'messages en file à raccourcir';
-  if (await db.jobsPending('entretien')) return 'entretien des fiches';
+  if (travail) return TRAVAUX[travail];
   if (s.dailyHunt.enabled && s.huntConfigured && local.hour >= s.dailyHunt.hour && st.lastHuntDate !== local.ymd
     && (!s.joursOuvres || ![0, 6].includes(local.weekday))) return 'chasse du jour';
   // Envoi interrompu (coupure, arrêt du programme) : à vérifier, même autopilote arrêté.

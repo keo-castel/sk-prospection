@@ -5,6 +5,8 @@ import { pageDuQG } from '../../rubriques.js';
 import { mesurer, surveiller } from '../../mode.js';
 import Secours from '../../Secours.jsx';
 import { useAccueil } from '../../pages/Home.jsx';
+import { resume } from '../../absence.js';
+import { MAC, useRaccourci } from '../../Recherche.jsx';
 import Siege, { PhraseEquipe, Visite } from './Siege.jsx';
 import Annuaire from './Annuaire.jsx';
 import Panneau from './Panneau.jsx';
@@ -16,7 +18,7 @@ const s = (n) => (n > 1 ? 's' : '');
 export default function Immeuble({ tab, detail, status, nbAppels, setNbAppels, go, simple, lent, onLogout, voyants, children }) {
   const activite = useActivite();
   const accueil = useAccueil(setNbAppels);
-  const [annuaire, setAnnuaire] = useState(false);
+  const [annuaire, setAnnuaire] = useState(false); // false, true (la liste), ou un nombre : ouvert pour chercher
   const page = tab === 'home' ? null : tab;
   useEffect(() => { setAnnuaire(false); }, [tab, detail]); // on a bougé (bouton Retour compris) : l'annuaire a fait son travail
 
@@ -34,6 +36,8 @@ export default function Immeuble({ tab, detail, status, nbAppels, setNbAppels, g
     lieu.current = { piece: lieu.current.piece || pieceDe(id), qui: id };
     go(cible);
   }, [go, nbAppels, status]);
+  const chercher = () => setAnnuaire((a) => (+a || 1) + 1);
+  useRaccourci(chercher);
   const visiter = useCallback((p) => { setAnnuaire(false); go('home', p); }, [go]);
   const fermer = useCallback(() => go('home', lieu.current.piece, { retour: true }), [go]);
   const sortir = useCallback(() => go('home', null, { retour: true }), [go]);
@@ -68,13 +72,14 @@ export default function Immeuble({ tab, detail, status, nbAppels, setNbAppels, g
     aValider > 0 && [`${aValider} à relire`, 'review'],
     v.questions > 0 && [`${v.questions} question${s(v.questions)} d'Inès`, 'ines'],
   ].filter(Boolean) : [];
-  const devant = !!page || annuaire;
+  const devant = !!page || !!annuaire; const absence = resume(v?.absence);
 
   return (
     <div className={`immeuble${piece ? ' dedans' : ''}${devant ? ' ouvert' : ''}`}>
       <Siege activite={activite} status={status} nbAppels={nbAppels} go={go} ouvrir={ouvrir} visiter={visiter} arrivee={!page && !detail} piece={piece}>
         <h1>Le QG</h1>
         <p><PhraseEquipe activite={activite} /></p>
+        {absence && <p className="siege-absence">{absence}</p>}
         <div className="siege-actions">
           {attend.map(([texte, id, chaud]) => <button key={id} type="button" className={`siege-bouton${chaud ? ' plein' : ''}`} onClick={() => go(id)}>{texte}</button>)}
           <button type="button" className="siege-bouton nu" onClick={() => go('jour')}>À faire maintenant</button>
@@ -89,7 +94,8 @@ export default function Immeuble({ tab, detail, status, nbAppels, setNbAppels, g
         {piece
           ? <button type="button" className="siege-bouton" onClick={sortir}>← La tour</button>
           : <a className="logo" href="#home" onClick={(e) => { e.preventDefault(); go('home'); }}><img src="/sk-mark.png" alt="SK Automation" /><span>Le QG</span></a>}
-        <button type="button" className="siege-bouton" aria-expanded={annuaire} onClick={() => setAnnuaire(!annuaire)}>Annuaire</button>
+        <button type="button" className="siege-bouton" aria-expanded={!!annuaire} onClick={() => setAnnuaire(!annuaire)}>Annuaire</button>
+        <button type="button" className="siege-bouton nu siege-chercher" aria-label="Chercher" title={`Chercher (${MAC ? '⌘' : 'Ctrl'} K)`} onClick={chercher}><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m12.8 12.8 4.4 4.4" /></svg><span>Chercher</span></button>
         {!piece && <div className="immeuble-droite">{voyants}<button type="button" className="siege-bouton nu" onClick={simple}>Version simple</button></div>}
       </header>
       {page && !annuaire && (
@@ -99,7 +105,7 @@ export default function Immeuble({ tab, detail, status, nbAppels, setNbAppels, g
           </Secours>
         </Panneau>
       )}
-      {annuaire && <Annuaire status={status} nbAppels={nbAppels} page={page} aller={(id) => { setAnnuaire(false); go(id); }} visiter={visiter} fermer={() => setAnnuaire(false)} simple={simple} onLogout={onLogout} voyants={voyants} />}
+      {annuaire && <Annuaire status={status} nbAppels={nbAppels} page={page} go={(...a) => { setAnnuaire(false); go(...a); }} ouvrir={ouvrir} viser={annuaire === true ? 0 : annuaire} visiter={visiter} fermer={() => setAnnuaire(false)} simple={simple} onLogout={onLogout} voyants={voyants} />}
     </div>
   );
 }
