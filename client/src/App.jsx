@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Chargement } from './ui.jsx';
 import Home from './pages/Home.jsx';
@@ -20,40 +20,16 @@ import Projets from './pages/Projets.jsx';
 import Com from './pages/Com.jsx';
 import Ines from './pages/Ines.jsx';
 import Settings from './pages/Settings.jsx';
+import { SECTIONS } from './rubriques.js';
+import { RAISONS, panne, tourVoulue, useMode } from './mode.js';
+import { defilerA } from './cadre.js';
+import Secours from './Secours.jsx';
 
-// 19 pages rangées en rubriques : une ligne de rubriques, puis les pages de la rubrique ouverte.
-// Les identifiants de page restent ceux d'avant (#review, #hunt…) : les liens et go('…') ne changent pas.
-const SECTIONS = [
-  { id: 'accueil', label: 'Accueil', pages: [['home', 'Accueil']] },
-  { id: 'equipe', label: 'Équipe', pages: [
-    ['office', 'Bureau', (s) => (s?.hunt.running ? '●' : null)],
-    ['ines', 'Inès', (s) => s?.ines?.questions || null],
-  ] },
-  { id: 'prospection', label: 'Prospection', pages: [
-    ['hunt', 'Chasse', (s) => (s?.hunt.running ? '…' : null)],
-    ['review', 'À valider', (s) => s?.stats.aValider],
-    ['linkedin', 'LinkedIn', (s) => s?.stats.linkedinAInviter],
-    ['calls', 'À appeler', (s, n) => n ?? s?.stats.aAppeler],
-    ['visits', 'À visiter'],
-    ['tracker', 'Suivi', (s) => s?.stats.aTraiter || null],
-    ['autopilot', 'Autopilote', (s) => (s?.autopilot.running ? 'ON' : null)],
-    ['results', 'Résultats'],
-  ] },
-  { id: 'ventes', label: 'Ventes', pages: [
-    ['appels', 'Rendez-vous', (s) => (s?.appels ? (s.appels.sansBrief + s.appels.aAnalyser) || null : null)],
-    ['comptes', 'Comptes'],
-    ['closing', 'Arguments'],
-  ] },
-  { id: 'clients', label: 'Clients', pages: [
-    ['gestion', 'Gestion'],
-    ['projets', 'Projets', (s) => (s?.projets ? (s.projets.aLancer + s.projets.aRelire) || null : null)],
-  ] },
-  { id: 'marketing', label: 'Marketing', pages: [
-    ['com', 'Communication', (s) => s?.communication?.aRelire || null],
-    ['marche', 'Marché'],
-  ] },
-];
-const PAGES = { home: Home, office: Office, ines: Ines, hunt: Hunt, review: Review, linkedin: LinkedIn, calls: Calls, visits: Visits, tracker: Tracker, autopilot: Autopilot, results: Results, appels: Appels, comptes: Comptes, closing: Closing, gestion: Gestion, projets: Projets, com: Com, marche: Marche, settings: Settings };
+// Chargée à part : la version simple ne porte pas le poids de la tour.
+const Immeuble = lazy(() => import('./office/siege/Immeuble.jsx'));
+
+const PAGES = { home: Home, office: Office, ines: Ines, hunt: Hunt, review: Review, linkedin: LinkedIn, calls: Calls, visits: Visits, tracker: Tracker, autopilot: Autopilot, results: Results, appels: Appels, comptes: Comptes, closing: Closing, gestion: Gestion, projets: Projets, com: Com, marche: Marche, settings: Settings,
+  jour: Home }; // la liste du jour : c'est l'accueil de la version simple, et une page comme une autre dans la tour
 const sectionOf = (page) => SECTIONS.find((sec) => sec.pages.some(([id]) => id === page)) || null;
 // L'adresse dit où l'on est : #tracker, ou #tracker/<fiche> pour une fiche ouverte. #prospection (rubrique) ouvre sa
 // première page ; un identifiant inconnu ramène à l'accueil.
@@ -69,7 +45,9 @@ const lireDernieres = () => { try { return JSON.parse(sessionStorage.getItem(DER
 const vide = (b) => b === null || b === undefined || b === 0 || b === false || b === '';
 
 export default function App({ user, onLogout }) {
-  const [{ page: tab, detail }, setRoute] = useState(lireAdresse);
+  const [{ page: demandee, detail }, setRoute] = useState(lireAdresse);
+  const mode = useMode();
+  const tab = !mode.tour && demandee === 'jour' ? 'home' : demandee;
   // Taille réelle de la liste d'appels, dès qu'une page l'a lue ; au bout d'une demi-heure, on revient au compte du statut.
   const [nbAppels, setNb] = useState(null);
   const perime = useRef(null);
@@ -109,7 +87,7 @@ export default function App({ user, onLogout }) {
     if (retour && history.state?.avant === adresse) { history.back(); return; }
     if (location.hash !== adresse) history[replace || retour ? 'replaceState' : 'pushState'](replace || retour ? history.state : { avant: ecrireAdresse(lireAdresse()) }, '', adresse);
     setRoute((r) => (r.page === route.page && r.detail === route.detail ? r : route));
-    if (!replace && !retour) window.scrollTo(0, 0);
+    if (!replace && !retour) defilerA(0);
   }, []);
   // Mémorise la page ouverte dans sa rubrique, quelle que soit la façon d'y arriver (clic, lien, adresse).
   useEffect(() => {
@@ -134,9 +112,50 @@ export default function App({ user, onLogout }) {
     document.querySelectorAll('.nav .on, .subnav .on').forEach((el) => el.scrollIntoView({ block: 'nearest', inline: 'center' }));
   }, [tab, !!status]); // eslint-disable-line react-hooks/exhaustive-deps -- les compteurs élargissent la ligne quand ils arrivent
   const section = sectionOf(tab);
+
+  // La tour peine ou plante : la version simple prend le relais. Demandée à la main, elle reste, et on propose le relais.
+  const { choisir, relais } = mode;
+  const revenir = useCallback((raison) => { if (raison === 'reseau') location.reload(); else choisir(true); }, [choisir]);
+  const lent = useCallback((raison) => {
+    if (raison === 'lent' && tourVoulue()) { notify('La tour rame un peu sur cet appareil.', false, { label: 'Version simple', run: () => relais('lent') }); return; }
+    relais(raison);
+    notify(`Te voilà en version simple : ${RAISONS[raison]}.`, false, { label: 'Revenir à la tour', run: () => revenir(raison) });
+  }, [relais, revenir, notify]);
   const Page = PAGES[tab] || Home;
   const ctx = { status, rules, refresh, notify, go, detail, setNbAppels };
   const ap = status?.autopilot;
+
+  const voyants = status && (
+    <div className="health">
+      <span className="pill"><span className={`dot ${ap?.running ? 'on' : ''}`} /> Autopilote {ap?.running ? (ap.dryRun ? 'en test' : 'actif') : 'arrêté'}</span>
+      <span className="pill"><span className={`dot ${status.ai.configured ? 'on' : 'off'}`} /> IA {status.ai.label}</span>
+      <span className="pill"><span className={`dot ${ap?.smtp ? 'on' : 'off'}`} /> E-mail</span>
+      {status.coutIA && <PastilleCout c={status.coutIA} onClick={() => go('settings')} />}
+    </div>
+  );
+  const coupure = apiError && rules && <div className="notice row between" role="alert"><span>{apiError.message}</span><button className="btn sm" onClick={refresh}>Réessayer</button></div>;
+  const contenu = (props) => (rules ? <Page {...ctx} {...props} /> : <Chargement erreur={apiError} onRetry={() => Promise.all([lireRegles(), refresh()])} quoi="le QG" />);
+  const message = toast && (
+    <div className={`toast ${toast.err ? 'err' : ''}`} role="status">
+      {toast.msg}
+      {toast.action && <button className="btn sm toast-action" onClick={() => { const a = toast.action; setToast(null); a.run(); }}>{toast.action.label}</button>}
+    </div>
+  );
+
+  if (mode.tour) {
+    return (
+      <>
+        <Secours surErreur={(e) => lent(panne(e))}>
+          <Suspense fallback={<div className="immeuble" />}>
+            <Immeuble tab={tab} detail={detail} status={status} nbAppels={nbAppels} setNbAppels={setNbAppels} go={go} simple={() => choisir(false)} lent={lent} onLogout={user ? onLogout : null} voyants={voyants}>
+              {(accueil) => <>{coupure}{contenu(accueil ? { accueil } : null)}</>}
+            </Immeuble>
+          </Suspense>
+        </Secours>
+        {message}
+      </>
+    );
+  }
 
   return (
     <div className={`shell${rules ? ` page-${tab}${tab === 'tracker' && detail ? ' avec-fiche' : ''}` : ''}`}>
@@ -145,15 +164,9 @@ export default function App({ user, onLogout }) {
           <img src="/sk-mark.png" alt="SK Automation" />
           <span>Le QG</span>
         </a>
-        {status && (
-          <div className="health">
-            <span className="pill"><span className={`dot ${ap?.running ? 'on' : ''}`} /> Autopilote {ap?.running ? (ap.dryRun ? 'en test' : 'actif') : 'arrêté'}</span>
-            <span className="pill"><span className={`dot ${status.ai.configured ? 'on' : 'off'}`} /> IA {status.ai.label}</span>
-            <span className="pill"><span className={`dot ${ap?.smtp ? 'on' : 'off'}`} /> E-mail</span>
-            {status.coutIA && <PastilleCout c={status.coutIA} onClick={() => go('settings')} />}
-          </div>
-        )}
+        {voyants}
         <div className="topbar-actions">
+          <button className="btn sm ghost" title={mode.raison ? `Version simple : ${RAISONS[mode.raison]}` : undefined} onClick={() => revenir(mode.raison)}>Voir la tour</button>
           <button className={`btn sm ghost ${tab === 'settings' ? 'on' : ''}`} aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => go('settings')}>Réglages</button>
           {user && <button className="btn sm ghost" title={user.email} onClick={onLogout}>Déconnexion</button>}
         </div>
@@ -183,20 +196,15 @@ export default function App({ user, onLogout }) {
           })}
         </nav>
       )}
-      {apiError && rules && <div className="notice row between" role="alert" style={{ marginTop: 20 }}><span>{apiError.message}</span><button className="btn sm" onClick={refresh}>Réessayer</button></div>}
+      {coupure && <div style={{ marginTop: 20 }}>{coupure}</div>}
       <main className="page">
-        {rules ? <Page {...ctx} /> : <Chargement erreur={apiError} onRetry={() => Promise.all([lireRegles(), refresh()])} quoi="le QG" />}
+        {contenu()}
       </main>
       <div className="footer-line">
         <span>BTP · Immobilier · PME</span>
         <span>Sites web · CRM · Automatisations</span>
       </div>
-      {toast && (
-        <div className={`toast ${toast.err ? 'err' : ''}`} role="status">
-          {toast.msg}
-          {toast.action && <button className="btn sm toast-action" onClick={() => { const a = toast.action; setToast(null); a.run(); }}>{toast.action.label}</button>}
-        </div>
-      )}
+      {message}
     </div>
   );
 }

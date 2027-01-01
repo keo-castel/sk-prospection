@@ -33,15 +33,15 @@ beforeEach(async () => {
   for (const s of [origine, sk]) { s.mode = 'ok'; s.recus.length = 0; }
   await demarrer();
 });
-// Tâches du matin notées comme faites. Sinon, un jour ouvré après 8 h, tick() met l'entretien des fiches en file (les
-// envois l'attendent, c'est voulu) et envoie le bilan de la semaine : le résultat dépendrait du jour où le test tourne.
-const matinFait = () => { const { ymd } = localParts(new Date()); return { entretienFait: ymd, lastBilanSemaine: lundiDe(ymd) }; };
 // Base neuve, autopilote en marche. Renvoie le stockage, pour y simuler une panne.
+// Entretien du jour et bilan de la semaine déjà faits : sinon, un jour ouvré après 8 h, l'un passe avant les envois, l'autre
+// ajoute un e-mail aux alertes, et les tests dépendraient de l'heure.
 async function demarrer(options) {
   const m = memoire(null, options);
   db.useStore(m);
   await db.updateSettings({ sender, dryRun: false, autoRelance: true, warmup: false, joursOuvres: false, activeFrom: 0, activeTo: 24, dailyHunt: { enabled: false }, alertes: { email: 'alertes@exemple-equipe.test', parEmail: true, resume: false } });
-  await db.setState('autopilot', { running: true, nextAt: 0, ...matinFait() });
+  const { ymd } = localParts(new Date());
+  await db.setState('autopilot', { running: true, nextAt: 0, entretienFait: ymd, lastBilanSemaine: lundiDe(ymd) });
   await db.setState('supervision', { derniereRonde: Date.now() });
   return m;
 }

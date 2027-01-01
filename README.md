@@ -28,7 +28,8 @@ Le QG : l'assistant de prospection B2B de SK Automation, inspiré de sm-agency-a
   - classe les réponses claires des prospects (STOP, « pas intéressé ») et vous signale celles qui demandent un humain ;
   - surveille la gestion (devis sans réponse depuis 5 jours, acomptes à envoyer, factures en retard).
   Ses questions arrivent dans l'onglet **Inès**, et par e-mail quand c'est urgent. Ce qu'elle a le droit de faire seule se règle dans ce même onglet.
-- Le **Bureau** montre toute l'équipe en 3D (ou 2D) : chaque action réelle de l'outil fait bouger quelqu'un.
+- Le QG s'ouvre sur **la tour SK** : chaque page a sa place dans une pièce, chez l'agent qui s'en occupe (clic sur quelqu'un, ou « Annuaire » pour aller droit à une page). La **version simple**, avec les menus, reste à un clic et prend le relais toute seule si l'appareil est trop lent ou si la tour plante.
+- Le **Bureau** montre toute l'équipe sur un plan (ou en 3D) : chaque action réelle de l'outil fait bouger quelqu'un.
 
 ## Projets (Karim) : le développement avec Claude Code
 

@@ -3,7 +3,7 @@ import React, { useCallback, useState } from 'react';
 import { api, fmtTime } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
 import { Spinner, Empty, Pill } from '../ui.jsx';
-import Chibi from '../office/Chibi.jsx';
+import Tete from '../office/siege/Tete.jsx';
 import { BY_ID } from '../office/team.js';
 
 const TYPES = { message: 'Message à valider', reponse: 'Réponse de prospect', envoi: 'Envoi à vérifier', devis: 'Devis sans réponse', acompte: "Facture d'acompte", retard: 'Paiement en retard', facture: 'Facture à envoyer', seuil: 'Seuil à surveiller', urssaf: 'Déclaration Urssaf', projet: 'Projet à lancer', projet_fin: 'Session de Karim', projet_relu: 'Projet à relire' };
@@ -64,7 +64,7 @@ export default function Ines({ notify, refresh, go }) {
     <div className="stack" style={{ gap: 22 }}>
       <div className="row between">
         <div className="row" style={{ gap: 14 }}>
-          <div style={{ width: 56 }}><Chibi look={ines.look} /></div>
+          <Tete id="superviseur" />
           <div>
             <h1 className="title" style={{ margin: 0 }}>Inès, <em>ta superviseure</em></h1>
             <p className="subtitle" style={{ margin: 0 }}>Elle valide ce qui est sans risque à ta place, et te demande quand il y a un vrai choix à faire.</p>

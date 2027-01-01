@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, download, STATUT_LABELS, CANAL_LABELS, fmtDate, fmtTime, annulerStatut, adresseValide, couper } from '../api.js';
 import { StatutPill, ScorePill, Pill, Field, Spinner, copy, Empty, Chargement } from '../ui.jsx';
+import { defilement, defilerA, largeur } from '../cadre.js';
 import { CompanyCard, AuditCard, ApercuCard, MessageEditor, History } from '../Prospect.jsx';
 import { quand, heure, agenda, champ } from '../rdv.js';
 import { Lieu } from '../Demande.jsx';
@@ -153,8 +154,8 @@ export default function Tracker({ rules, notify, refresh, go, detail }) {
 
   // Au retour, la liste reprend là où on l'avait laissée.
   const defil = useRef(0);
-  const ouvrir = (id) => { defil.current = window.scrollY; go('tracker', id); };
-  useLayoutEffect(() => { if (!detail && defil.current) { window.scrollTo(0, defil.current); defil.current = 0; } }, [detail]);
+  const ouvrir = (id) => { defil.current = defilement(); go('tracker', id); };
+  useLayoutEffect(() => { if (!detail && defil.current) { defilerA(defil.current); defil.current = 0; } }, [detail]);
 
   const maj = (p) => setSel((x) => (x?.id === p.id ? { ...x, ...p } : x));
   const patch = async (body, ok) => {
@@ -232,7 +233,7 @@ export default function Tracker({ rules, notify, refresh, go, detail }) {
                         </Field>
                       )}
                       {sel.statut === 'erreur' && <div className="row" style={{ margin: '10px 0 14px' }}><button className="btn primary" onClick={remettreEnFile}>Renvoyer</button></div>}
-                      <details className="technique" open={window.innerWidth > 640 || undefined}>
+                      <details className="technique" open={largeur() > 640 || undefined}>
                         <summary>Relire le message</summary>
                         <div className="mail">
                           {sel.canal === 'sms' ? <div className="pre">{sel.sms}</div> : <><div className="subject">{sel.objet}</div><div className="pre">{sel.message}</div></>}
