@@ -1,6 +1,7 @@
 // Bout en bout, sans réseau : annuaire et sites simulés, boîte d'envoi factice, stockage en mémoire.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { localParts } from './calendrier.js';
 
 process.env.SMTP_HOST = 'json';
 process.env.SMTP_USER = 'keo@sk-automation.fr';
@@ -47,6 +48,8 @@ before(async () => {
   mailer = await import('./mailer.js');
   pipeline = await import('./pipeline.js');
   await db.updateSettings({ sender: { nom: 'Kéo Castel' } });
+  // Entretien du jour déjà fait : sinon, un jour ouvré après 8 h, il passe avant les envois et les tests dépendraient de l'heure.
+  await db.setState('autopilot', { entretienFait: localParts(new Date()).ymd });
 });
 
 test('ajout par le site : SIREN lu dans les mentions, audit, e-mail, message, approbation auto', async () => {
