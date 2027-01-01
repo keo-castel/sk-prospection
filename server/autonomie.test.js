@@ -3,6 +3,7 @@
 // Sans réseau : boîte d'envoi factice, fausses boîtes IMAP, stockage en mémoire, pas d'IA. Tous les noms sont inventés.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { localParts, apresJoursOuvres, instant } from './calendrier.js';
 
 process.env.SMTP_HOST = 'json';
 process.env.SMTP_USER = 'contact@sk-automation.fr';
@@ -148,7 +149,9 @@ test('Inès envoie seule une réponse après le délai, sauf si tu as déjà ré
   const b = await mk('Pradex');
   const c = await mk('Quenzo');
   const d = await mk('Rubexo');
-  const plusTard = new Date(Date.now() + 3600_000).toISOString();
+  // Prochain jour ouvré à 10 h : Inès ne répond ni le week-end ni un jour férié, le test ne doit pas dépendre du jour.
+  const now = instant(apresJoursOuvres(localParts(new Date()).ymd, 1), 10);
+  const plusTard = new Date(now.getTime() + 3600_000).toISOString();
   const qa = await questionReponse(a, texteReponse, jours(0.01));
   const qb = await questionReponse(b, texteReponse, plusTard);
   const qc = await questionReponse(c, texteReponse, plusTard);
@@ -157,7 +160,7 @@ test('Inès envoie seule une réponse après le délai, sauf si tu as déjà ré
 
   // a : rien dans les envoyés → la réponse part, dans le même fil, et Kéo reçoit une copie.
   const avant = mailer.sentForTests.length;
-  assert.equal(await ines.envoyerReponsesAuto({ client: fauxEnvoyes() }), 1);
+  assert.equal(await ines.envoyerReponsesAuto({ now, client: fauxEnvoyes() }), 1);
   const partis = mailer.sentForTests.slice(avant);
   const versA = partis.find((m) => m.to[0].address === 'contact@orvalis-exemple.fr');
   assert.ok(versA);
@@ -172,7 +175,7 @@ test('Inès envoie seule une réponse après le délai, sauf si tu as déjà ré
   // b : tu lui as écrit toi-même après sa réponse → rien ne part, la question se referme.
   await echeance(qb);
   const n1 = mailer.sentForTests.length;
-  await ines.envoyerReponsesAuto({ client: fauxEnvoyes({ envoyes: [{ to: 'contact@pradex-exemple.fr', date: jours(0.1) }] }) });
+  await ines.envoyerReponsesAuto({ now, client: fauxEnvoyes({ envoyes: [{ to: 'contact@pradex-exemple.fr', date: jours(0.1) }] }) });
   assert.ok(!mailer.sentForTests.slice(n1).some((m) => m.to[0].address === 'contact@pradex-exemple.fr'));
   assert.ok(!(await call('GET', '/ines')).questions.some((q) => q.id === qb.id));
   assert.ok((await db.getProspect(b.id)).suite_le);
@@ -180,7 +183,7 @@ test('Inès envoie seule une réponse après le délai, sauf si tu as déjà ré
   // c : la boîte d'envoi ne peut pas être lue → rien ne part, la question reste à toi (sans envoi programmé).
   await echeance(qc);
   const n2 = mailer.sentForTests.length;
-  await ines.envoyerReponsesAuto({ client: fauxEnvoyes({ dossier: false }) });
+  await ines.envoyerReponsesAuto({ now, client: fauxEnvoyes({ dossier: false }) });
   assert.ok(!mailer.sentForTests.slice(n2).some((m) => m.to[0].address === 'contact@quenzo-exemple.fr'));
   const resteC = (await call('GET', '/ines')).questions.find((q) => q.id === qc.id);
   assert.ok(resteC && !resteC.auto_at);
