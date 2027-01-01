@@ -106,6 +106,12 @@ export const telLisible = (tel) => {
   return /^0\d{9}$/.test(d) ? d.replace(/(\d{2})(?=\d)/g, '$1 ') : String(tel || '').trim();
 };
 
+// Un numéro tapé dans la recherche, quelle que soit son écriture (+33 2 35…, 02.35…) : ses chiffres, ou null.
+export const chiffresTel = (q) => {
+  const d = String(q || '').replace(/\(0\)/g, '').replace(/[\s.()-]/g, '').replace(/^(?:\+|00)33/, '0');
+  return /^\d{6,}$/.test(d) ? d : null;
+};
+
 export function signature(sender = DEFAULT_SENDER) {
   return [sender.nom, [sender.fonction, sender.societe].filter(Boolean).join(' · '), telLisible(sender.telephone), sender.site].filter(Boolean).join('\n');
 }

@@ -36,3 +36,4 @@ const HORS = [['jour', 'À faire'], ['settings', 'Réglages']];
 const PAR_PAGE = Object.fromEntries([...SECTIONS.flatMap((sec) => sec.pages), ...HORS].map(([id, label, badge]) => [id, { id, label, badge }]));
 // Nom d'une page et sa pastille du moment (null : rien à montrer).
 export const pageDuQG = (id, status, nbAppels = null) => { const p = PAR_PAGE[id]; const n = p?.badge?.(status, nbAppels); return { id, label: p?.label || id, n: n || null }; };
+export const toutesLesPages = () => Object.keys(PAR_PAGE);

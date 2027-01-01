@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, fmtTime } from '../api.js';
 import { useRafraichir } from '../rafraichir.js';
+import { noterVisite, resume } from '../absence.js';
 import { Stat, Chargement, Technique } from '../ui.jsx';
 import { quand, heure, telHref, agenda } from '../rdv.js';
 
@@ -18,7 +19,7 @@ const Bloc = ({ titre, ton = '', children }) => <section className={`card faire 
 export function useAccueil(setNbAppels, actif = true) {
   const [v, setV] = useState(null);
   const [erreur, setErreur] = useState(null);
-  const load = useCallback(() => { if (actif) api.get('/accueil').then((r) => { setV(r); setErreur(null); }).catch(setErreur); }, [actif]);
+  const load = useCallback(() => { if (!actif) return; const d = noterVisite(); api.get(`/accueil${d ? `?depuis=${d}` : ''}`).then((r) => { setV(r); setErreur(null); }).catch(setErreur); }, [actif]);
   useRafraichir(load, 120000);
   useEffect(() => { if (v) setNbAppels?.(v.appels.total); }, [v, setNbAppels]);
   return { v, erreur, load };
@@ -48,6 +49,7 @@ export default function Home({ status, go, setNbAppels, accueil = null }) {
     <div className="stack accueil">
       <div>
         <h1 className="title" style={{ margin: 0 }}>À faire <em>maintenant</em></h1>
+        {v?.absence && resume(v.absence) && <p className="subtitle" style={{ margin: '8px 0 0' }}>{resume(v.absence)}</p>}
       </div>
 
       {!v ? <Chargement erreur={erreur} onRetry={load} quoi="ce qu'il y a à faire" /> : (

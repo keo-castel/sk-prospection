@@ -11,7 +11,7 @@ const LARGE = 'qg-panneau-large';
 // Cadre commun au panneau d'une page et à l'annuaire.
 export function Feuille({ classe = '', nom, tete, fermer, large = null, children }) {
   const boite = useRef(null);
-  useEffect(() => { boite.current.focus({ preventScroll: true }); }, [nom]);
+  useEffect(() => { if (!boite.current.contains(document.activeElement)) boite.current.focus({ preventScroll: true }); }, [nom]);
   return (
     <section ref={boite} className={`panneau ${classe}`} tabIndex={-1} aria-label={nom}>
       <header className="panneau-tete">

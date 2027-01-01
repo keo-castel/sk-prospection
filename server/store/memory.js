@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { relanceDue } from '../rules.js';
+import { chiffresTel, relanceDue } from '../rules.js';
 
 // latence (tests) : durée d'attente en millisecondes, tirée à chaque accès. Les lectures et les écritures ne sont alors
 // plus instantanées, comme avec la base en ligne : deux fonctions qui modifient la même fiche se croisent vraiment.
@@ -64,8 +64,8 @@ export function createMemoryStore(dataDir, { latence = null } = {}) {
     if (f.has_linkedin != null && !!p.linkedin_url !== f.has_linkedin) return false;
     if (f.not_id && p.id === f.not_id) return false;
     if (f.q) {
-      const n = lc(f.q);
-      if (![p.nom, p.ville, p.email, p.site, p.siren, p.dirigeant?.nom].some((v) => lc(v).includes(n))) return false;
+      const n = lc(f.q); const tel = chiffresTel(f.q);
+      if (![p.nom, p.ville, p.email, p.site, p.siren, p.dirigeant?.nom].some((v) => lc(v).includes(n)) && !(tel && (chiffresTel(p.telephone)?.includes(tel) || p.siren === tel))) return false;
     }
     return true;
   }

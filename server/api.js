@@ -96,7 +96,7 @@ route('GET', '/status', async () => {
 });
 
 // Accueil : tout ce qu'il y a à faire maintenant, en un seul appel.
-route('GET', '/accueil', () => accueil.vue());
+route('GET', '/accueil', ({ query }) => accueil.vue({ depuis: query.depuis }));
 
 // Coût de l'IA calculé par le QG (jetons × grille officielle) ; la facture qui fait foi est dans la console Anthropic.
 route('GET', '/ia/couts', async () => {

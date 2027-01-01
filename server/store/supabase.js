@@ -1,6 +1,7 @@
 // Stockage en ligne : Supabase (Postgres), avec la clé serveur (service_role). Schéma : supabase/schema.sql.
 // Même interface que store/memory.js.
 import { createClient } from '@supabase/supabase-js';
+import { chiffresTel } from '../rules.js';
 
 // Colonnes réelles (filtres, tri) ; le reste de la fiche va dans `data` (JSON), l'audit et l'historique à part.
 const COLS = ['siren', 'statut', 'secteur', 'canal', 'score', 'email', 'site_domain', 'date_envoi', 'linkedin_statut', 'a_repondu'];
@@ -72,7 +73,9 @@ export function createSupabaseStore({ url, key }) {
     if (f.not_id) query = query.neq('id', f.not_id);
     if (f.q && clean(f.q)) {
       const q = clean(f.q);
-      query = query.or(`data->>nom.ilike.*${q}*,data->>ville.ilike.*${q}*,email.ilike.*${q}*,siren.ilike.*${q}*,data->>site.ilike.*${q}*`);
+      // Numéro de téléphone : mêmes chiffres dans le même ordre, avec ou sans espaces dans la fiche.
+      const tel = chiffresTel(f.q);
+      query = query.or(`data->>nom.ilike.*${q}*,data->>ville.ilike.*${q}*,email.ilike.*${q}*,siren.ilike.*${q}*,data->>site.ilike.*${q}*,data->dirigeant->>nom.ilike.*${q}*${tel ? `,data->>telephone.ilike.*${[...tel].join('*')}*,siren.eq.${tel}` : ''}`);
     }
     return query;
   }
